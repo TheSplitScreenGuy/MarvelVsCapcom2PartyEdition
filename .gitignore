@@ -1,0 +1,106 @@
+# Strict allowlist for a future public GitHub repo (2026-12-19, see docs\github-publish-list.md).
+# Everything is ignored first; only the code, the editor and the curated docs come back in.
+# Before any push, also run the user-folder check in docs\github-publish-list.md (must print nothing).
+
+/*
+!/.gitignore
+!/README.md
+!/LICENSE*
+
+# ---- source code ----
+!/src/
+/src/*
+!/src/party/
+!/src/early/
+!/src/editor/
+!/src/installer/
+!/src/monitor/
+!/src/tools/
+
+# tools: only what the builds use, plus the generators of checked-in files (2026-12-20).
+# Test drivers, memory / reverse-engineering probes and one-off stage scripts stay out.
+/src/tools/*
+# the mod / installer builds and the scripts they run
+!/src/tools/makeinstaller.ps1
+!/src/tools/makelinuxinstaller.ps1
+!/src/tools/gamepath.ps1
+!/src/tools/gamepath.py
+!/src/tools/arcpack.py
+!/src/tools/bossface.py
+!/src/tools/bosswinner.py
+!/src/tools/carousel8.py
+!/src/tools/gui.py
+!/src/tools/menuarc_dual.py
+!/src/tools/menupatch.py
+!/src/tools/monitorart.py
+!/src/tools/namedpalettes.py
+!/src/tools/packfiles.py
+!/src/tools/partytile.py
+# stage recipes (the installer rebuilds stages from the player's own game files)
+!/src/tools/stagerecipe.py
+!/src/tools/stagescene.py
+!/src/tools/stagemotion.py
+!/src/tools/stagederive.py
+!/src/tools/detmath.py
+!/src/tools/pilport.py
+!/src/tools/mvc2rom.py
+!/src/tools/mvc2spr.py
+!/src/tools/cps2recipe.py
+!/src/tools/cotarom.py
+!/src/tools/cps2decode.py
+!/src/tools/cps2decode_data.py
+!/src/tools/cps2gfx.py
+!/src/tools/cps2stage.py
+!/src/tools/cps2dis.py
+# generators of checked-in files (font_atlas.h, colltracks.inc)
+!/src/tools/makefontatlas.py
+!/src/tools/colltracks.py
+# the editor's Guide: its articles and the script that puts them into src\editor\index.html
+!/src/tools/guide/
+/src/tools/guide/shots.ps1
+
+# shader headers: build.ps1 makes them with fxc every build
+/src/party/fighter_ps.h
+/src/party/fighter_pal_ps.h
+/src/party/rim_vs.h
+/src/party/rim_ps.h
+/src/party/rim_tint_ps.h
+/src/party/normal_h_ps.h
+/src/party/normal_l_ps.h
+
+# ---- docs: only the guides ----
+!/docs/
+/docs/*
+!/docs/editor-guide-notes.md
+
+# ---- never, anywhere ----
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.pyc
+*.pkl
+*.arc
+*.arc.orig
+*.tex
+*.bin
+*.dmp
+*.log
+*.bak
+*~
+obj/
+bin/
+# game screenshots and game-derived pictures (src\stages\stage_XX.bmp and friends)
+*.bmp
+# pictures in the tool folders are captures; the editor guide and the original art are allowed back below
+/src/tools/**/*.png
+/src/tools/**/*.jpg
+!/src/editor/guide/*.jpg
+!/src/party/art/*.png
+# the Abyss winner pictures are TheSplitScreenGuy's own art: installer / releases only
+/src/party/art/abyss*_winner.png
+!/src/monitor/*.png
+!/src/installer/fonts/*

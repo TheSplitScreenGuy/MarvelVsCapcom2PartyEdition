@@ -1,0 +1,387 @@
+[
+    {
+        "t":  "What is MvC2 Party Edition?",
+        "img":  "game-hero-clash.jpg",
+        "cap":  "A six-player Hero Clash match: everyone on one big stage, with a player panel for each fighter along the bottom."
+    },
+    {
+        "t":  "Installing with MvC2PartySetup.exe",
+        "img":  "installer.jpg",
+        "cap":  "The MvC2PartySetup.exe window: the game folder, the boxes for what to install, and the Install, Uninstall and Close buttons."
+    },
+    {
+        "t":  "Reinstalling, replacing stages and uninstalling",
+        "img":  "installer.jpg",
+        "cap":  "The same setup window: run it again to add parts, tick Replace stages I already have, or press Uninstall."
+    },
+    {
+        "t":  "Opening the Party Editor",
+        "img":  "sprite-simple.jpg",
+        "cap":  "The Party Editor as it opens: the menu on the left, the character list, the sprite view and the Colors \u0026 skins panel."
+    },
+    {
+        "t":  "Finding your way around the editor",
+        "img":  "guide-window.jpg",
+        "cap":  "The Guide window (Guide in the menu) with a search for \"floor break\": matching articles on the left, the open article on the right."
+    },
+    {
+        "t":  "Starting a Party Edition game",
+        "img":  "game-versus-settings.jpg",
+        "cap":  "Versus Settings in the game: Players set to Hero Clash, then CPU Opponents and Lives."
+    },
+    {
+        "t":  "Hero Clash: everyone against everyone",
+        "img":  "game-hero-clash.jpg",
+        "cap":  "Hero Clash on Club Hotfoot: six fighters at once, each player panel showing health or KO."
+    },
+    {
+        "t":  "Team Play",
+        "img":  "game-team-play.jpg",
+        "cap":  "Team Play, two against two: the 1P..4P markers over the fighters and the team panels along the bottom."
+    },
+    {
+        "t":  "Simultaneous matches and two monitors",
+        "img":  "game-simultaneous.jpg",
+        "cap":  "Simultaneous on one screen: three matches side by side, each pair of players in their own fight."
+    },
+    {
+        "t":  "Simultaneous matches and two monitors",
+        "img":  "game-two-monitors.jpg",
+        "cap":  "Simultaneous across two monitors: 1P vs 2P on the main screen (left), the other pairs on screen 2 (right)."
+    },
+    {
+        "t":  "Character select: presets, skins and random colours",
+        "img":  "game-character-select.jpg",
+        "cap":  "Character select with each player's SKIN menu open: built-in colours, saved skins and RANDOM COLOURS."
+    },
+    {
+        "t":  "Picking skins in the game",
+        "img":  "game-character-select.jpg",
+        "cap":  "The SKIN menus at character select: move up / down to pick a colour or a saved skin for each fighter."
+    },
+    {
+        "t":  "Stage and music selectors",
+        "img":  "game-stage-selector.jpg",
+        "cap":  "The SELECT STAGE screen: stage pictures in a grid, with the tabs (MVC2, CUSTOM ...) at the top, switched with LB / RB."
+    },
+    {
+        "t":  "Stage and music selectors",
+        "img":  "game-music-selector.jpg",
+        "cap":  "The SELECT MUSIC screen after the stage: STAGE DEFAULT, RANDOM and every song, with the game tabs at the top."
+    },
+    {
+        "t":  "Choosing the music for a stage",
+        "img":  "game-music-selector.jpg",
+        "cap":  "The SELECT MUSIC screen: STAGE DEFAULT plays the stage's own song; the tabs list songs from each game."
+    },
+    {
+        "t":  "Your own buttons and the results screen",
+        "img":  "game-results.jpg",
+        "cap":  "The Versus Mode Results screen: wins for every player, the winner marked, and the Rematch choice at the bottom."
+    },
+    {
+        "t":  "The Game settings page",
+        "img":  "game-settings.jpg",
+        "cap":  "Game settings: the Global settings (shadows, atmosphere, lights, Simultaneous and Hero Clash)."
+    },
+    {
+        "t":  "Shadows, lighting and atmosphere",
+        "img":  "game-settings.jpg",
+        "cap":  "The Graphics part of Game settings: Character shadows, Stage atmosphere and its strength, Special move light."
+    },
+    {
+        "t":  "Hyper combos, Hero Clash and party settings",
+        "img":  "game-settings-hyper.jpg",
+        "cap":  "Game settings scrolled to Hyper combo background and Hyper combo effects, with the Hero Clash choices next to them."
+    },
+    {
+        "t":  "Making and editing presets in the editor",
+        "img":  "presets-page.jpg",
+        "cap":  "The Presets page: the 1 vs 1, 2 vs 2 and 3 vs 3 lists, each preset with its characters, skins and assist types, and + New preset."
+    },
+    {
+        "t":  "Music in the Party Edition",
+        "img":  "music-page.jpg",
+        "cap":  "The Music page: Your songs at the top, the MvC2 tracks with where they play, and Songs from the other games."
+    },
+    {
+        "t":  "Adding your own songs",
+        "img":  "music-page.jpg",
+        "cap":  "+ Add songs at the top of the Music page; added songs appear under Your songs with their volume slider."
+    },
+    {
+        "t":  "Songs from the other games in the collection",
+        "img":  "music-page.jpg",
+        "cap":  "Songs from the other games, at the bottom of the Music page: Load songs from the other games."
+    },
+    {
+        "t":  "The Characters pages: an overview",
+        "img":  "sprite-simple.jpg",
+        "cap":  "The Sprite editor: Characters menu (Sprite editor, Moves, Sounds, Character art), the character list, the sprite view and the Colors \u0026 skins panel."
+    },
+    {
+        "t":  "Simple and Advanced mode",
+        "img":  "sprite-simple.jpg",
+        "cap":  "Simple mode (the switch above the sprite): colours and skins only, without the pixel tools."
+    },
+    {
+        "t":  "Simple and Advanced mode",
+        "img":  "sprite-advanced.jpg",
+        "cap":  "Advanced mode: Edit pixels, Ghost frames and Show original appear around the sprite."
+    },
+    {
+        "t":  "Finding your way around the Sprite editor",
+        "img":  "sprite-advanced.jpg",
+        "cap":  "The Sprite editor in Advanced mode: the sprite view, the Frames strip, Play and Zoom, the animation list and the Colors \u0026 skins panel."
+    },
+    {
+        "t":  "Palettes and colours explained",
+        "img":  "palette-panel.jpg",
+        "cap":  "The palette panel: Start from LP / LK / HP / HK / A1 / A2, the colour rows 0..7, then Effect colours, Adjust selection and Labels."
+    },
+    {
+        "t":  "How to: make your own colour skin",
+        "img":  "palette-panel.jpg",
+        "cap":  "Pick colours in the palette, change them with Hue / Saturation / Lightness under Adjust selection, then save under Skins."
+    },
+    {
+        "t":  "Saving and managing skins",
+        "img":  "skins-panel.jpg",
+        "cap":  "The Skins box: type a Skin name and press Save; saved skins show below it, with Import package... at the top."
+    },
+    {
+        "t":  "Named palettes",
+        "img":  "skins-panel.jpg",
+        "cap":  "Named palettes under the Skins box: ready-made colour schemes like Night Patrol and Stealth Suit; click one to load it."
+    },
+    {
+        "t":  "Random palettes and the RANDOM COLOURS skin",
+        "img":  "palette-panel.jpg",
+        "cap":  "Adjust selection: the Random palette and Random FX palette buttons, with keep skin."
+    },
+    {
+        "t":  "Effect colours: what glows in the game",
+        "img":  "palette-panel.jpg",
+        "cap":  "The Effect colours box under the palette: Mark effect colours, Show on sprite, Auto-detect and Back to default."
+    },
+    {
+        "t":  "Editing pixels",
+        "img":  "sprite-pixel-edit.jpg",
+        "cap":  "Advanced mode with Edit pixels on: the pixel tool bar under the sprite and the Saved pixels panel on the right of it."
+    },
+    {
+        "t":  "Editing pixels",
+        "img":  "pixel-toolbar.jpg",
+        "cap":  "The pixel tool bar: Pencil, Eraser, Pick color, Select, Shape and Color; Show pieces, Reset piece, Reset all pixels and Redraw this frame."
+    },
+    {
+        "t":  "Redraw this frame and Clear this frame",
+        "img":  "pixel-toolbar.jpg",
+        "cap":  "Redraw this frame, at the end of the pixel tool bar (Clear this frame is the button at the top left of the sprite view)."
+    },
+    {
+        "t":  "Moving pixels, Saved pixels and Pin to piece",
+        "img":  "saved-pixels.jpg",
+        "cap":  "The Saved pixels panel (Pixels / Sheets tabs, Import image...) next to the sprite while Edit pixels is on."
+    },
+    {
+        "t":  "The Frames strip, ghost frames and tracing",
+        "img":  "frames-strip.jpg",
+        "cap":  "The Frames strip: every drawing of the animation, the current one outlined in yellow."
+    },
+    {
+        "t":  "Exporting frames and sprite sheets as PNG",
+        "img":  "export-png.jpg",
+        "cap":  "The Export as PNG window: Which version, What (this frame, this animation, whole character), Palettes, Sheet layout and File name."
+    },
+    {
+        "t":  "The Moves page and frame data",
+        "img":  "moves-page.jpg",
+        "cap":  "The Moves page on a kick: the boxes on the sprite, the step timeline (red = attack out), and startup / active / recovery on the right."
+    },
+    {
+        "t":  "How to: check a move",
+        "img":  "moves-page.jpg",
+        "cap":  "Find a move or tick Only moves that hit, click it, then click a step in the timeline to see its boxes and frame data."
+    },
+    {
+        "t":  "Changing hit and hurt boxes",
+        "img":  "moves-page.jpg",
+        "cap":  "This step's boxes on the right (Forward, Up, Width, Height) with + Hurt, + Attack, + Throwable, and Save boxes / Game's boxes."
+    },
+    {
+        "t":  "The Sounds page: listen and give a skin its own sounds",
+        "img":  "sounds-page.jpg",
+        "cap":  "The Sounds page: every voice clip and sound effect of the character with its wave, and the skin's sounds on the right."
+    },
+    {
+        "t":  "The Character art page: portraits and icons",
+        "img":  "character-art.jpg",
+        "cap":  "The Character art page: the VERSUS hexagon portrait and the other art, each with Upload art..."
+    },
+    {
+        "t":  "Sharing skins (packages)",
+        "img":  "skins-panel.jpg",
+        "cap":  "Import package... at the top of the Skins box brings in skins someone shared as a .mvc2pkg file."
+    },
+    {
+        "t":  "The stage editor at a glance",
+        "img":  "stage-editor.jpg",
+        "cap":  "The stage editor on Club Hotfoot: the head bar, the view buttons and preview heroes, the preview with its timeline, and the Layers tab on the right."
+    },
+    {
+        "t":  "Finding your stages (All stages)",
+        "img":  "stages-all.jpg",
+        "cap":  "All stages: + New stage, Import package..., Export everything..., Find a stage and Group by, then the stage cards."
+    },
+    {
+        "t":  "Stage card menu: duplicate, export, disable, delete",
+        "img":  "stage-card-menu.jpg",
+        "cap":  "A stage card's ... menu open: Duplicate, Export..., Disable and Delete...."
+    },
+    {
+        "t":  "Locked stages and unlocking",
+        "img":  "locked-stage-popup.jpg",
+        "cap":  "The \"This stage is locked\" popup: Keep locked or Unlock and edit."
+    },
+    {
+        "t":  "Locked stages and unlocking",
+        "img":  "locked-stage-bar.jpg",
+        "cap":  "A locked stage open in the editor: \"Locked: tuned for Party Edition\" with the Unlock... button at the top."
+    },
+    {
+        "t":  "Making a new stage",
+        "img":  "stages-all.jpg",
+        "cap":  "+ New stage, the first button on the All stages page, asks for a name and opens the new, empty stage."
+    },
+    {
+        "t":  "Saving, undo and redo",
+        "img":  "stage-head-bar.jpg",
+        "cap":  "The stage head bar: All stages, the stage name, Built on, Undo, Redo, Save, Load in match and Delete stage."
+    },
+    {
+        "t":  "The preview: Regular and Hero Clash views",
+        "img":  "stage-hero-clash-view.jpg",
+        "cap":  "The preview switched to Hero Clash: the whole wide stage with six example player panels; Regular, Hero Clash and 3D above it."
+    },
+    {
+        "t":  "Follow camera (Hero Clash)",
+        "img":  "stage-follow-camera.jpg",
+        "cap":  "Follow camera on in the Hero Clash view: the view moves and zooms like the game's camera."
+    },
+    {
+        "t":  "Looking around the whole stage (Free pan)",
+        "img":  "stage-free-pan.jpg",
+        "cap":  "Free pan turned on (next to 3D): drag the view anywhere and zoom with the mouse wheel."
+    },
+    {
+        "t":  "Layers: what they are and how depth works",
+        "img":  "stage-3d-view.jpg",
+        "cap":  "The 3D view: every layer as a card at its depth, the game camera's view outlined in yellow."
+    },
+    {
+        "t":  "The Layers tab and layer cards",
+        "img":  "stage-layer-card.jpg",
+        "cap":  "A layer card on the Layers tab: Depth, X, Y, Scale, Stretch and Opacity, then Loose parts, Keyframes and Motion \u0026 colour."
+    },
+    {
+        "t":  "Placing a layer: depth, position, size, tilt, opacity",
+        "img":  "stage-layer-card.jpg",
+        "cap":  "The value rows of a layer card: drag the slider, use - / +, type a number, or reset with the round arrow."
+    },
+    {
+        "t":  "The Stage tab: name, music, background and floor",
+        "img":  "stage-tab.jpg",
+        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Hero Clash camera and Haze."
+    },
+    {
+        "t":  "Where a stage shows: Tabs and Plays in",
+        "img":  "stage-tab.jpg",
+        "cap":  "Plays in (Both, Regular matches only, Hero Clash only) and the Tabs boxes (MVC2, X-MEN, MSH ... CUSTOM) on the Stage tab."
+    },
+    {
+        "t":  "Hero Clash camera: Max width, Stage width, Stage centre",
+        "img":  "stage-clash-camera.jpg",
+        "cap":  "Hero Clash view with the Hero Clash camera rows: the cyan box is the widest view, the red lines the stage's ends."
+    },
+    {
+        "t":  "Trying a stage in a running match (Load in match)",
+        "img":  "stage-head-bar.jpg",
+        "cap":  "Load in match in the head bar: saves, then puts this stage into the match running in the game."
+    },
+    {
+        "t":  "Stage lights",
+        "img":  "stage-lighting-effects.jpg",
+        "cap":  "The lights list on the Lighting \u0026 effects tab: each light's kind, colour, strength and place; + Add for a new one."
+    },
+    {
+        "t":  "Effects kit: rain, snow, petals and more",
+        "img":  "stage-lighting-effects.jpg",
+        "cap":  "Effects at the top of the Lighting \u0026 effects tab: pick a kit (lava, cave mist, petals, storm, snow ...)."
+    },
+    {
+        "t":  "Fighter shadows: the light, and changing it in a round",
+        "img":  "stage-shadows-tint.jpg",
+        "cap":  "The Stage tab's Fighter shadows rows (Light from, Light height, Darkness, Usual light) and Fighter tint below."
+    },
+    {
+        "t":  "3D model layers: adding a model",
+        "img":  "stage-model-keyframes.jpg",
+        "cap":  "A model layer card: Depth, X, Y, Z nudge, Scale, Turn, Tilt, Roll, Stage light, then Keyframes \u0026 parent."
+    },
+    {
+        "t":  "Keyframes: making a model move",
+        "img":  "stage-model-keyframes.jpg",
+        "cap":  "Keyframes \u0026 parent on a model card: Animation, Parent, Loop and the key rows (time, Smooth), + Key and Clear keys."
+    },
+    {
+        "t":  "Triggers: things that happen during a round",
+        "img":  "stage-triggers.jpg",
+        "cap":  "The Triggers tab: Round, Reset and + Trigger at the top, then each trigger with its kind and effects."
+    },
+    {
+        "t":  "Trigger effects: what a trigger can change",
+        "img":  "stage-triggers.jpg",
+        "cap":  "A trigger's effect rows: Layer (opacity, tint, scale, animation ...), each removable with x."
+    },
+    {
+        "t":  "Breaking floors: setting one up",
+        "img":  "floor-break-settings.jpg",
+        "cap":  "Breaking floor, under Advanced on the Stage tab: The floor breaks after hard landings, then Landings, Breaks, Drop, Fall height and the options below."
+    },
+    {
+        "t":  "Breaking floors: cracks, effects and previewing the fall",
+        "img":  "floor-break-fall.jpg",
+        "cap":  "Previewing the fall on Tollforge Deep: Preview floor and the Fall slider (bottom right) stop the view part-way between floors."
+    },
+    {
+        "t":  "Platforms fighters can stand on",
+        "img":  "stage-platform-card.jpg",
+        "cap":  "A ledge layer's card with Platform (Hero Clash) ticked, Standing line and Platform starts off."
+    },
+    {
+        "t":  "Platforms fighters can stand on",
+        "img":  "stage-platforms.jpg",
+        "cap":  "Squarewood Dig, a stage whose ledges are platform layers."
+    },
+    {
+        "t":  "Stage lights: lighting the MvC2 stages",
+        "img":  "stage-lights-page.jpg",
+        "cap":  "The Stage lights page: the MvC2 stages on the left, the chosen stage with its light markers, and its light list."
+    },
+    {
+        "t":  "Stage lights: kinds of light and their settings",
+        "img":  "stage-lights-page.jpg",
+        "cap":  "Each light's row: On, kind (Point light ...), colour, Pulse, Strength, Stage x, Height, Reach, Remove; + Add light at the top."
+    },
+    {
+        "t":  "Danger Room: choosing its stages",
+        "img":  "danger-room-page.jpg",
+        "cap":  "The Danger Room page: tick the stages it switches between, Time per stage, Platforms, Transition, Tick all / Untick all, then Confirm."
+    },
+    {
+        "t":  "Danger Room: a stage that cycles through others",
+        "img":  "danger-room-page.jpg",
+        "cap":  "The Danger Room page lists the stages the Danger Room cycles through; ticked ones are used."
+    }
+]

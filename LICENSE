@@ -1,0 +1,93 @@
+Marvel Vs. Capcom 2: Party Edition - Source-Available License
+Version 1.0
+
+Copyright (c) 2026 TheSplitScreenGuy. All rights reserved.
+
+This project is source-available, not open source. You can read the code,
+but the rights below are the only ones you get. Anything this license does
+not allow needs written permission from the copyright holder.
+
+"The Mod" means everything in this repository and everything in the official
+releases: source code, the editor, the installers, built files, stages, art,
+music, sounds and documentation, unless a file says otherwise.
+
+"Official sources" means:
+  - this GitHub repository and its Releases page, and
+  - the mod's page on Nexus Mods,
+plus any other place the copyright holder names in the README.
+
+
+1. WHAT YOU MAY DO
+
+  a. Read and study the source code and the stage files.
+  b. Download the Mod from an official source, build it, install it and use
+     it on your own computers for your own play, including local play with
+     friends, streaming and making videos of it.
+  c. Make changes to the Mod for your own personal use.
+  d. Fork this repository on GitHub, as GitHub's Terms of Service allow, to
+     prepare changes and offer them back through pull requests.
+  e. Link to an official source.
+
+
+2. WHAT YOU MAY NOT DO WITHOUT WRITTEN PERMISSION
+
+  a. Upload, host, mirror or share the Mod, its installers, its built files
+     or its source code anywhere other than an official source. This
+     includes other mod sites, file hosts, Discord servers and modpacks.
+  b. Publish or distribute a modified version of the Mod, or any part of it.
+  c. Sell the Mod, or charge for access to it, in whole or in part.
+  d. Reuse the Mod's code, art, stages, music or sounds in another project.
+  e. Remove or change this license or the copyright notices.
+
+
+3. YOUR OWN CREATIONS
+
+Stages, skins, palettes and other content that you make yourself with the
+Mod's editor belong to you. You may share them however you like, as long as
+you don't include the Mod itself, its installers or the Mod's own stages,
+art, music or sounds with them. The Mod's share-package format is fine to
+use for this.
+
+
+4. CONTRIBUTIONS
+
+If you send a pull request or other contribution, you agree that the
+copyright holder may use, change and distribute it as part of the Mod under
+this license or any later license for the Mod. You also confirm that the
+contribution is your own work and that you have the right to give it.
+
+
+5. THIRD-PARTY PARTS
+
+Some files are made by others and keep their own licenses, which this
+license does not change. For example, the fonts in src/installer/fonts are
+under the SIL Open Font License (see the license file in that folder).
+
+
+6. THE GAME
+
+The Mod needs a legally owned copy of MARVEL vs. CAPCOM Fighting Collection.
+The Mod does not include the game or its files, and it builds what it needs
+from your own copy on your computer.
+
+This is an unofficial fan project. It is not made, approved or supported by
+Capcom, Marvel or Valve. All game names, characters and trademarks belong to
+their owners. This license covers only the work made for the Mod.
+
+
+7. NO WARRANTY
+
+The Mod is provided "as is", without any warranty. The copyright holder is
+not responsible for any damage, data loss or other problem that comes from
+using it. Back up your files before installing.
+
+
+8. ENDING
+
+If you break this license, your rights under it end straight away. The
+copyright holder may update this license for future releases. A release
+stays under the license it came with.
+
+
+Questions or permission requests: contact TheSplitScreenGuy through the
+GitHub repository or the Nexus Mods page.

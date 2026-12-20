@@ -1,0 +1,126 @@
+# Marvel Vs. Capcom 2: Party Edition
+
+A fan mod for **MARVEL vs. CAPCOM Fighting Collection: Arcade Classics** (Steam) that turns Marvel vs. Capcom 2
+into a party game for up to **six players**.
+
+The mod adds a new entry to the collection's Select Game screen, **Marvel Vs. Capcom 2: Party Edition**. The normal
+Marvel vs. Capcom 2 entry stays exactly as it was.
+
+> **You need your own copy of MARVEL vs. CAPCOM Fighting Collection on Steam.** This repository contains no game
+> files, and the mod does not include any. Everything it rebuilds (stages, sprites, music) comes from the copy of the
+> game on your own PC.
+
+## Features
+
+- **Up to six players**, each on their own controller. Teams from 1 vs 1 up to 3 vs 3, including uneven ones like
+  1 vs 2 or 2 vs 3.
+- **Hero Clash:** a free-for-all where up to six heroes fight on one big stage, with a zooming camera and, if you
+  like, several lives each.
+- **Team Play:** two teams, with everyone on screen at once and no tagging.
+- **Simultaneous:** every pair of players fights its own match at the same time, in split screen or across two
+  monitors.
+- **Presets:** saved teams you load at character select with one button.
+- **Custom stages:** new stages made for the mod, stages from the collection's other games rebuilt for MvC2, and
+  your own.
+- **Skins:** recolour the fighters, redraw their sprites, and give them new art and voices.
+- **Music:** pick the song after the stage, add your own songs, or play songs from the other games in the collection.
+- **The Party Editor:** the mod's own editor for all of the above. It runs in your web browser and works with or
+  without the game running.
+
+The Party Edition is for **local play only**. It is offered from the collection's offline menus, not from Online Play.
+
+## Installing
+
+Download the installer from the mod's official release page (GitHub Releases or Nexus Mods).
+
+**Windows**
+
+1. Close the game and the Party Editor if they are open.
+2. Run `MvC2PartySetup.exe`. It finds the Fighting Collection through Steam by itself. If it can't, press
+   **Browse...** and pick the folder that contains `MarvelVsCapcomFightingCollection.exe`.
+3. Tick the parts you want (stage sets, named palettes, a desktop shortcut) and press **Install**.
+4. Start the game from Steam and pick **Party Edition** on the Select Game screen.
+
+You can run the installer again at any time to add parts or to uninstall. Your skins, music and settings are never
+touched by an install.
+
+**Steam Deck / Linux**
+
+Run `MvC2PartySetup-SteamDeck` from Desktop Mode. It installs the same files as the Windows installer.
+
+The full guide, page by page, is built into the Party Editor (the **Guide** button).
+
+## Building from source
+
+The release installers include the mod's custom stages. This repository has the code, the editor and the tools, but
+not the stages (see [What's not in this repository](#whats-not-in-this-repository)).
+
+**You need**
+
+- Windows 10 or 11 and your own copy of the game.
+- Visual Studio 2019 (Community is fine) with the C++ desktop workload and the Windows 10 SDK (10.0.18362, for
+  `fxc.exe`). The paths are set at the top of `src\party\build.ps1`.
+- Python 3 with `numpy`, `Pillow` and `capstone`, for the tools and the installer build.
+- [Zig](https://ziglang.org/) 0.17, only for the Steam Deck / Linux installer.
+
+**Build the mod**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File src\party\build.ps1
+```
+
+This builds `build\xinput1_3.dll` (the mod), `build\dinput8.dll` (its early loader) and `build\party_editor.exe`
+(the offline editor). Add `-Install` to copy them into the game folder (close the game first).
+
+**Build the installers**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File src\tools\makeinstaller.ps1
+```
+
+This makes `build\MvC2PartySetup.exe` and `build\MvC2PartySetup-SteamDeck`.
+
+**Finding the game folder**
+
+The scripts find the game through Steam. To use a different folder, set the `MVC2_GAME` environment variable to the
+Fighting Collection's folder. Tools that make backups write them to `backups\` in the project, or to the folder in
+`MVC2_BACKUP` if you set it.
+
+## Project layout
+
+| Folder | What it is |
+|---|---|
+| `src/party` | The mod itself (`xinput1_3.dll`): game hooks, the six-player modes, stages, skins, music and the editor server |
+| `src/early` | The early loader (`dinput8.dll`) |
+| `src/editor` | The Party Editor (HTML / JavaScript) and its guide |
+| `src/installer` | The Windows and Steam Deck / Linux installers |
+| `src/monitor` | Pictures for the second-monitor screen |
+| `src/tools` | The installer build scripts and the tools they use (stage recipes, palettes, menu art) |
+| `src/tools/guide` | The editor's Guide articles; `build-guide.ps1` puts them into `src/editor/index.html` |
+| `docs` | Guides for making stages and notes for the editor guide |
+
+## What's not in this repository
+
+- **Game files:** no game data, sprites, music or anything extracted from the game. The installer rebuilds what it
+  needs from your own copy.
+- **The custom stages and their generator scripts:** these ship in the release installers only.
+- **Some artwork:** the Abyss boss winner pictures ship in the release installers only.
+
+## Credits
+
+Developed with **Claude Code** (Anthropic's AI coding tool), directed, designed and tested by **TheSplitScreenGuy**.
+Some sprite art was made with Gemini, and some music with ACE-Step.
+
+## License
+
+**Source available, not open source.** You may read the code, build it, use it yourself, make changes for your own
+use, and fork it on GitHub to send pull requests. You may **not** re-upload the mod or its files elsewhere, publish
+modified versions, sell it, or reuse its assets without written permission. Stages, skins and other things you make
+with the editor are yours.
+
+See [LICENSE](LICENSE) for the full terms. The fonts in `src/installer/fonts` are under the SIL Open Font License.
+
+## Disclaimer
+
+This is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Capcom, Marvel or Valve.
+MARVEL vs. CAPCOM, Marvel vs. Capcom 2 and all related characters, names and art belong to their owners.

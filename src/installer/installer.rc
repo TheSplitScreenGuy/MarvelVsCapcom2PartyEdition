@@ -1,0 +1,2 @@
+// The installer's icon: the Party Editor's (resource id 1, loaded by installer.cpp).
+1 ICON "..\\editor\\party_editor.ico"
