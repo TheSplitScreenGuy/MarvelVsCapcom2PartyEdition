@@ -503,7 +503,8 @@ void Install() {
             if (want) {
                 std::string why;
                 const int k = menupatch::Install(game + L"\\nativeDX11x64\\arc\\pc\\menu.arc", patch, why);
-                if (k > 0) Log(L"  Select Game menu: the Party Edition tile is in (your own menu.arc is kept as menu.arc.orig).");
+                if (k == 2) Log(L"  Select Game menu: the Party Edition tile is updated.");
+                else if (k > 0) Log(L"  Select Game menu: the Party Edition tile is in (your own menu.arc is kept as menu.arc.orig).");
                 else Log(L"  " + Widen(why) + (k == 0 ? L": the 8-tile menu is skipped (Party Edition is still on the list)." : L""));
             }
             continue;

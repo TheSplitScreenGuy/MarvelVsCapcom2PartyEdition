@@ -130,14 +130,20 @@ inline void Remove(const std::wstring& p) {
 #endif
 }
 
-struct Header { uint32_t size = 0, crc = 0; };
+// "MVC2MNP2" (2026-12-20): + size and crc32 of the 8-tile menu.arc the installers shipped whole before 2026-12-19
+// (the "old Party menu"). A player who installed one of those has it as menu.arc and no original to patch, so the
+// patch is applied to it instead: entries it already has are replaced in place (the tile), nothing else changes.
+struct Header { uint32_t size = 0, crc = 0, oldSize = 0, oldCrc = 0; };
 inline bool ReadHeader(const Bytes& patch, Header& h) {
-    if (patch.size() < 20 || memcmp(patch.data(), "MVC2MNP1", 8) != 0) return false;
+    if (patch.size() < 28 || memcmp(patch.data(), "MVC2MNP2", 8) != 0) return false;
     h.size = rebuild::At<uint32_t>(&patch[8]);
     h.crc = rebuild::At<uint32_t>(&patch[12]);
+    h.oldSize = rebuild::At<uint32_t>(&patch[16]);
+    h.oldCrc = rebuild::At<uint32_t>(&patch[20]);
     return true;
 }
 inline bool Matches(const Bytes& arc, const Header& h) { return arc.size() == h.size && rebuild::Crc32(arc.data(), arc.size()) == h.crc; }
+inline bool MatchesOld(const Bytes& arc, const Header& h) { return h.oldSize && arc.size() == h.oldSize && rebuild::Crc32(arc.data(), arc.size()) == h.oldCrc; }
 
 struct Entry { std::string name; uint32_t type = 0, flags = 0, size = 0; const uint8_t* comp = nullptr; size_t clen = 0; Bytes own; };
 
@@ -166,7 +172,8 @@ inline void StoredZlib(const Bytes& raw, Bytes& out) {
 inline std::string Apply(const Bytes& arc, const Bytes& patch, Bytes& out) {
     Header h;
     if (!ReadHeader(patch, h)) return "the menu patch in this installer is damaged";
-    if (!Matches(arc, h)) return "the game's menu.arc isn't the version the mod was made for (game updated?)";
+    const bool upgrade = !Matches(arc, h) && MatchesOld(arc, h);
+    if (!Matches(arc, h) && !upgrade) return "the game's menu.arc isn't the version the mod was made for (game updated?)";
     if (arc.size() < 8 || memcmp(arc.data(), "ARC\0", 4) != 0) return "menu.arc couldn't be read";
     const uint16_t ver = rebuild::At<uint16_t>(&arc[4]), n = rebuild::At<uint16_t>(&arc[6]);
     if (8 + size_t(n) * 80 > arc.size()) return "menu.arc couldn't be read";
@@ -185,7 +192,7 @@ inline std::string Apply(const Bytes& arc, const Bytes& patch, Bytes& out) {
         x.comp = &arc[off];
         first = (std::min)(first, off);
     }
-    rebuild::Cur c{patch.data() + 16, patch.size() - 16};
+    rebuild::Cur c{patch.data() + 24, patch.size() - 24};
     auto name = [&]() { const uint16_t l = c.Get<uint16_t>(); const uint8_t* p = c.Take(l); return p ? std::string(reinterpret_cast<const char*>(p), l) : std::string(); };
     const uint32_t adds = c.Get<uint32_t>();
     for (uint32_t a = 0; a < adds && c.ok; a++) {
@@ -240,7 +247,12 @@ inline std::string Apply(const Bytes& arc, const Bytes& patch, Bytes& out) {
                 StoredZlib(tex, x.own);
         } else return "the menu patch in this installer is damaged";
         x.comp = x.own.data(); x.clen = x.own.size();
-        if (after.empty()) ents.push_back(std::move(x));
+        auto have = std::find_if(ents.begin(), ents.end(), [&](const Entry& e) { return e.name == x.name; });
+        if (have != ents.end()) {   // the old Party menu already has it: replace it where it is
+            if (!upgrade) return "menu.arc already has " + x.name;
+            *have = std::move(x);
+            have->comp = have->own.data(); have->clen = have->own.size();
+        } else if (after.empty()) ents.push_back(std::move(x));
         else {
             auto it = std::find_if(ents.begin(), ents.end(), [&](const Entry& e) { return e.name == after; });
             if (it == ents.end()) return "menu.arc has no " + after;
@@ -270,9 +282,10 @@ inline std::string Apply(const Bytes& arc, const Bytes& patch, Bytes& out) {
     return "";
 }
 
-// The installer's step. 1 = the 8-tile menu is in, 0 = skipped (why says why), -1 = failed (why).
+// The installer's step. 1 = the 8-tile menu is in, 2 = the old Party menu updated (no original to keep),
+// 0 = skipped (why says why), -1 = failed (why).
 // arc = <game>\nativeDX11x64\arc\pc\menu.arc. Source: menu.arc.orig if it's the game's original (a re-install), else
-// menu.arc if it is (it's backed up as menu.arc.orig first).
+// menu.arc if it is (it's backed up as menu.arc.orig first), else menu.arc if it's the old Party menu (2026-12-20).
 inline int Install(const std::wstring& arc, const Bytes& patch, std::string& why) {
     Header h;
     if (!ReadHeader(patch, h)) { why = "the menu patch in this installer is damaged"; return -1; }
@@ -280,15 +293,17 @@ inline int Install(const std::wstring& arc, const Bytes& patch, std::string& why
     Bytes src, out;
     const bool haveOrig = ReadAll(orig, src);
     if (haveOrig && !Matches(src, h)) { why = "menu.arc.orig isn't the game's original menu (game updated?): the menu was left as it is"; return 0; }
+    bool upgrade = false;
     if (!haveOrig) {
         if (!ReadAll(arc, src)) { why = "menu.arc isn't there (is the game fully installed?)"; return 0; }
-        if (!Matches(src, h)) { why = "the game's menu.arc isn't the version the mod was made for (game updated?)"; return 0; }
-        if (!rebuild::WriteFileAll(orig, src.data(), src.size())) { why = "couldn't back up menu.arc: the menu was left as it is"; return -1; }
+        upgrade = !Matches(src, h) && MatchesOld(src, h);
+        if (!Matches(src, h) && !upgrade) { why = "the game's menu.arc isn't the version the mod was made for (game updated?)"; return 0; }
+        if (!upgrade && !rebuild::WriteFileAll(orig, src.data(), src.size())) { why = "couldn't back up menu.arc: the menu was left as it is"; return -1; }
     }
     why = Apply(src, patch, out);
     if (!why.empty()) return -1;
     if (!rebuild::WriteFileAll(tmp, out.data(), out.size()) || !Replace(tmp, arc)) { Remove(tmp); why = "couldn't write menu.arc"; return -1; }
-    return 1;
+    return upgrade ? 2 : 1;
 }
 
 }  // namespace menupatch

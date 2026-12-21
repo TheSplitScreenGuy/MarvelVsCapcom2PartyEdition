@@ -14,8 +14,10 @@ Every other entry is the player's own, copied as it is. The layout of the file i
   menupatch.py apply <orig menu.arc> <patch> <out menu.arc>      the installer's job (reference for src\\installer\\menupatch.h)
   menupatch.py check <orig menu.arc> <8-tile menu.arc> <tile.tex> <patch>   apply + compare every entry (unpacked)
 
-Patch file "MVC2MNP1":
+Patch file "MVC2MNP2" (MNP1 + the old Party menu's size and crc, 2026-12-20):
   u32 size of the original menu.arc, u32 crc32 of it (a different file = an updated game: the installer skips the menu)
+  u32 size, u32 crc32 of the 8-tile menu.arc the installers shipped whole before 2026-12-19 (the <8-tile> argument):
+      a player who has that as menu.arc gets the patch applied to it, entries it already has replaced in place
   u32 entries to add, each:
     u16 + name, u16 + name of the entry to insert it after ("" = at the end), u32 type, u32 flags (0x40000000 ...),
     u32 unpacked size, u8 kind:
@@ -40,7 +42,7 @@ GUI8 = 'ui\\1_menu\\13_gameSelect\\game_select_8'
 GUI2 = 'ui\\1_menu\\13_gameSelect\\game_select_2'
 TILE = 'ui\\1_menu\\13_gameSelect\\tex\\gSel_Jacket20_BM'
 TEX_TYPE = 0x241F5DEB
-MAGIC = b'MVC2MNP1'
+MAGIC = b'MVC2MNP2'
 
 
 def s16(s): b = s.encode('ascii'); return struct.pack('<H', len(b)) + b
@@ -93,7 +95,8 @@ def make(orig, eight, tile, out, overlay=None):
     ops = delta(src, g8)
     lit = sum(len(o[1]) for o in ops if o[0] == 1)
     t = open(tile, 'rb').read()
-    p = bytearray(MAGIC) + struct.pack('<III', len(od), zlib.crc32(od), 2)
+    old = open(eight, 'rb').read()
+    p = bytearray(MAGIC) + struct.pack('<IIIII', len(od), zlib.crc32(od), len(old), zlib.crc32(old), 2)
     e8 = en[GUI8]
     p += s16(GUI8) + s16(GUI2) + struct.pack('<IIIB', e8['type'], e8['flags'], len(g8), 1)
     p += s16(GUI2) + struct.pack('<II', zlib.crc32(src), len(ops))
@@ -124,8 +127,9 @@ def apply(orig, patch, out):
     od = open(orig, 'rb').read(); p = open(patch, 'rb').read()
     assert p[:8] == MAGIC
     r = Rd(p); r.o = 8
-    size, crc, n = r.get('III')
-    if len(od) != size or zlib.crc32(od) != crc: raise SystemExit('not the menu.arc the patch was made for')
+    size, crc, osize, ocrc, n = r.get('IIIII')
+    upgrade = (len(od), zlib.crc32(od)) == (osize, ocrc)
+    if (len(od), zlib.crc32(od)) != (size, crc) and not upgrade: raise SystemExit('not the menu.arc the patch was made for')
     ver, ents, first = ap.read(orig)
     for _ in range(n):
         name, after = r.name(), r.name()
@@ -155,7 +159,10 @@ def apply(orig, patch, out):
             assert len(raw) == usize
             comp = stored_zlib(bytes(raw))
         e = dict(name=name, type=typ, flags=flags, size=usize, comp=comp)
-        if after:
+        have = [i for i, x in enumerate(ents) if x['name'] == name]
+        if have:   # the old Party menu already has it: replace it where it is
+            assert upgrade, name; ents[have[0]] = e
+        elif after:
             k = next(i for i, x in enumerate(ents) if x['name'] == after); ents.insert(k + 1, e)
         else:
             ents.append(e)
