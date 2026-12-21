@@ -23,6 +23,13 @@ Patch file "MVC2MNP1":
       1 = delta: u16 + source entry name, u32 crc32 of the source entry unpacked, u32 ops, each:
           u8 0 = copy: u32 offset in the source, u32 length;  u8 1 = literal: u32 n + n bytes
           (the result is stored in the archive as zlib with stored blocks)
+      2 = generated tile (2026-12-20): u16 + source entry name (the player's gSel_Jacket05_BM, the MvC2 box art),
+          u32 crc32 of its mip 0 decoded to 512 x 512 RGBA, u32 n + zlib of the 512 x 512 RGBA overlay (our text),
+          u32 n + zlib of the fallback TEX (party_tile.png, used if the box art can't be read or decodes differently).
+          The tile = the box art tinted + the overlay, 9 box-filtered mips, BC7 mode 6 (partytile.py generated(),
+          menupatch.h MakeTile); stored as zlib with stored blocks.
+
+  menupatch.py make <orig> <8-tile> <tile.tex> <out.patch> [overlay.png]   (with the overlay: kind 2 for the tile)
 """
 import struct, sys, zlib, os
 
@@ -69,7 +76,16 @@ def stored_zlib(raw):
     return bytes(out + struct.pack('>I', zlib.adler32(raw)))
 
 
-def make(orig, eight, tile, out):
+JACKET = 'ui\\1_menu\\13_gameSelect\\tex\\gSel_Jacket05_BM'
+
+
+def jacket_crc(ents):
+    import partytile
+    j = zlib.decompress(next(e for e in ents if e['name'] == JACKET)['comp'])
+    return zlib.crc32(partytile.jacket_rgba(j).tobytes())
+
+
+def make(orig, eight, tile, out, overlay=None):
     od = open(orig, 'rb').read()
     _, oe, _ = ap.read(orig); _, ee, _ = ap.read(eight)
     on = {e['name']: e for e in oe}; en = {e['name']: e for e in ee}
@@ -84,7 +100,14 @@ def make(orig, eight, tile, out):
     for o in ops:
         p += struct.pack('<BII', 0, o[1], o[2]) if o[0] == 0 else struct.pack('<BI', 1, len(o[1])) + o[1]
     tc = zlib.compress(t, 9)
-    p += s16(TILE) + s16('') + struct.pack('<IIIB', TEX_TYPE, 0x40000000, len(t), 0) + struct.pack('<I', len(tc)) + tc
+    if overlay:
+        from PIL import Image
+        ov = Image.open(overlay).convert('RGBA'); assert ov.size == (512, 512)
+        oc = zlib.compress(ov.tobytes(), 9)
+        p += s16(TILE) + s16('') + struct.pack('<IIIB', TEX_TYPE, 0x40000000, len(t), 2)
+        p += s16(JACKET) + struct.pack('<II', jacket_crc(oe), len(oc)) + oc + struct.pack('<I', len(tc)) + tc
+    else:
+        p += s16(TILE) + s16('') + struct.pack('<IIIB', TEX_TYPE, 0x40000000, len(t), 0) + struct.pack('<I', len(tc)) + tc
     open(out, 'wb').write(p)
     print('patch %s: %d bytes; game_select_8 = %d ops, %d literal bytes of %d (%.1f %%); tile %d -> %d bytes' %
           (out, len(p), len(ops), lit, len(g8), 100.0 * lit / len(g8), len(t), len(tc)))
@@ -109,6 +132,17 @@ def apply(orig, patch, out):
         typ, flags, usize, kind = r.get('IIIB')
         if kind == 0:
             comp = r.raw(r.get('I')[0])
+        elif kind == 2:
+            import numpy as np, partytile
+            sname = r.name(); scrc, = r.get('I')
+            ov = np.frombuffer(zlib.decompress(r.raw(r.get('I')[0])), np.uint8).reshape(512, 512, 4)
+            comp = r.raw(r.get('I')[0])
+            j = zlib.decompress(next(e for e in ents if e['name'] == sname)['comp'])
+            if zlib.crc32(partytile.jacket_rgba(j).tobytes()) == scrc:
+                raw = partytile.generated(j, ov)[0]; assert len(raw) == usize
+                comp = stored_zlib(raw)
+            else:
+                print('the box art decodes differently: the fallback tile')
         else:
             sname = r.name(); scrc, nops = r.get('II')
             src = zlib.decompress(next(e for e in ents if e['name'] == sname)['comp'])
@@ -129,12 +163,18 @@ def apply(orig, patch, out):
     ap.write(out, ver, ents, first)
 
 
-def check(orig, eight, tile, patch):
+def check(orig, eight, tile, patch, overlay=None):
     import tempfile
     tmp = os.path.join(tempfile.mkdtemp(), 'menu.arc')
     apply(orig, patch, tmp)
     _, a, _ = ap.read(tmp); _, b, _ = ap.read(eight)
     t = open(tile, 'rb').read()
+    if overlay:   # the generated tile instead of the fallback
+        import numpy as np, partytile
+        from PIL import Image
+        _, oe, _ = ap.read(orig)
+        j = zlib.decompress(next(e for e in oe if e['name'] == JACKET)['comp'])
+        t = partytile.generated(j, np.array(Image.open(overlay).convert('RGBA')))[0]
     assert [e['name'] for e in a] == [e['name'] for e in b], 'entry order differs'
     for x, y in zip(a, b):
         ux = zlib.decompress(x['comp'])
@@ -145,7 +185,7 @@ def check(orig, eight, tile, patch):
 
 if __name__ == '__main__':
     c = sys.argv[1]
-    if c == 'make': make(*sys.argv[2:6])
+    if c == 'make': make(*sys.argv[2:7])
     elif c == 'apply': apply(*sys.argv[2:5])
-    elif c == 'check': check(*sys.argv[2:6])
+    elif c == 'check': check(*sys.argv[2:7])
     else: raise SystemExit(__doc__)

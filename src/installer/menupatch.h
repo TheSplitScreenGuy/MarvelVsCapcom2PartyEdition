@@ -4,11 +4,87 @@
 // game_select_2, written uncompressed: zlib stored blocks) and our Party tile picture. Everything else is copied as it is.
 // The game's own file is kept as menu.arc.orig (uninstall puts it back); a re-install patches menu.arc.orig again.
 // Shared by installer.cpp and installer_linux.cpp (after rebuild.h).
+// (2026-12-20) The Party tile is made here too (patch entry kind 2, MakeTile): the player's own MvC2 box art
+// (gSel_Jacket05_BM), tinted with six diagonal rainbow bands, with our "Party Edition" text (shipped as a 512 x 512
+// overlay) over it. Reference: src\tools\partytile.py generated(). If the box art can't be read or doesn't decode to
+// the picture the patch was made from (crc), the placeholder tile shipped in the patch goes in instead.
 #pragma once
+#include <cmath>
 #include "rebuild.h"
+#include "bc7.h"
 
 namespace menupatch {
 using rebuild::Bytes;
+
+// ---- the Party tile from the box art (partytile.py tint / over / box_mips / tex_from_levels)
+inline bool MakeTile(const Bytes& jtex, uint32_t wantCrc, const Bytes& ov, Bytes& tex) {
+    const int S = 512;
+    if (jtex.size() < 24 || memcmp(jtex.data(), "TEX\0", 4) != 0 || rebuild::At<uint32_t>(&jtex[12]) != 0x13601) return false;
+    const uint32_t hw = rebuild::At<uint32_t>(&jtex[8]);
+    if ((hw >> 6 & 0x1FFF) != uint32_t(S) || (hw >> 19 & 0x1FFF) != uint32_t(S)) return false;
+    const uint64_t off = rebuild::At<uint64_t>(&jtex[16]);
+    if (off > jtex.size() || jtex.size() - off < uint64_t(S) * S || ov.size() != size_t(S) * S * 4) return false;
+    std::vector<uint8_t> img;
+    bc7::Decode(&jtex[size_t(off)], S, S, img);
+    if (rebuild::Crc32(img.data(), img.size()) != wantCrc) return false;
+    static const double kBand[6][3] = {{1.0, 0.16, 0.30}, {0.95, 0.2, 1.0}, {0.20, 0.45, 1.0},
+                                       {0.1, 0.9, 1.0}, {0.15, 1.0, 0.45}, {1.0, 0.85, 0.15}};
+    const double soft = 0.45, strength = 0.85;
+    for (int y = 0; y < S; y++)
+        for (int x = 0; x < S; x++) {
+            uint8_t* p = &img[(size_t(y) * S + x) * 4];
+            const double r = p[0] / 255.0, g = p[1] / 255.0, b = p[2] / 255.0;
+            double l = r * 0.299 + g * 0.587 + b * 0.114;
+            l = (l - 0.08) / 0.85; l = l < 0 ? 0 : l > 1 ? 1 : l;
+            const double t = (x - y * 0.6) / S * 0.75 + 0.3;
+            const double xb = (t - std::floor(t)) * 6;
+            const int i = int(std::floor(xb)) % 6, j = (i + 1) % 6;
+            double w = (xb - std::floor(xb) - (1 - soft)) / soft; w = w < 0 ? 0 : w > 1 ? 1 : w;
+            const double l22 = std::pow(l, 2.2);
+            const double src[3] = {r, g, b};
+            for (int c = 0; c < 3; c++) {
+                const double col = kBand[i][c] * (1 - w) + kBand[j][c] * w;
+                double o = (l * col * 1.25 + l22 * 0.25) * strength + src[c] * (1 - strength);
+                o = o < 0 ? 0 : o > 1 ? 1 : o;
+                p[c] = uint8_t(o * 255);   // truncated, as the approved preview was
+            }
+            const uint8_t* q = &ov[(size_t(y) * S + x) * 4];   // our text over it
+            const int a = q[3];
+            for (int c = 0; c < 3; c++) p[c] = uint8_t((q[c] * a + p[c] * (255 - a) + 127) / 255);
+            if (q[3] > p[3]) p[3] = q[3];
+        }
+    // 9 levels 512 .. 2 (2 x 2 averages), BC7 mode 6; the 2 x 2 level padded to 4 x 4 with its edge pixels
+    std::vector<std::vector<uint8_t>> blocks;
+    std::vector<uint8_t> lv = img, nx, enc;
+    for (int s = S; blocks.size() < 9; s /= 2) {
+        if (s >= 4) bc7::Encode6(lv.data(), s, s, enc);
+        else {
+            std::vector<uint8_t> pad(64);
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 4; x++) memcpy(&pad[(y * 4 + x) * 4], &lv[((y < s ? y : s - 1) * s + (x < s ? x : s - 1)) * 4], 4);
+            bc7::Encode6(pad.data(), 4, 4, enc);
+        }
+        blocks.push_back(enc);
+        if (s < 2) break;
+        const int h = s / 2;
+        nx.assign(size_t(h) * h * 4, 0);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < h; x++)
+                for (int c = 0; c < 4; c++) {
+                    auto at = [&](int yy, int xx) { return int(lv[(size_t(yy) * s + xx) * 4 + c]); };
+                    nx[(size_t(y) * h + x) * 4 + c] = uint8_t((at(2 * y, 2 * x) + at(2 * y + 1, 2 * x) + at(2 * y, 2 * x + 1) + at(2 * y + 1, 2 * x + 1) + 2) / 4);
+                }
+        lv.swap(nx);
+    }
+    const uint32_t mips = uint32_t(blocks.size());
+    const uint32_t head[4] = {0x00584554u /* "TEX\0" */, 0x200090A3u, mips | uint32_t(S) << 6 | uint32_t(S) << 19 | 1u << 28, 0x13601u};
+    tex.assign(16 + 8 * mips, 0);
+    memcpy(tex.data(), head, 16);
+    uint64_t o = tex.size();
+    for (uint32_t k = 0; k < mips; k++) { memcpy(&tex[16 + 8 * k], &o, 8); o += blocks[k].size(); }
+    for (const auto& b : blocks) tex.insert(tex.end(), b.begin(), b.end());
+    return true;
+}
 
 inline bool ReadAll(const std::wstring& path, Bytes& out) {
     out.clear();
@@ -148,6 +224,20 @@ inline std::string Apply(const Bytes& arc, const Bytes& patch, Bytes& out) {
             }
             if (!c.ok || raw.size() != x.size) return "the menu patch in this installer is damaged";
             StoredZlib(raw, x.own);
+        } else if (kind == 2) {   // (2026-12-20) the Party tile made from the player's box art; else the placeholder
+            const std::string src = name();
+            const uint32_t scrc = c.Get<uint32_t>();
+            const uint32_t ol = c.Get<uint32_t>();
+            const uint8_t* op = c.Take(ol);
+            const uint32_t fl = c.Get<uint32_t>();
+            const uint8_t* fp = c.Take(fl);
+            if (!op || !fp) break;
+            x.own.assign(fp, fp + fl);
+            auto it = std::find_if(ents.begin(), ents.end(), [&](const Entry& e) { return e.name == src; });
+            Bytes j, ov, tex;
+            if (it != ents.end() && rebuild::Inflate(it->comp, it->clen, j, it->size) && rebuild::Inflate(op, ol, ov, 512 * 512 * 4) &&
+                MakeTile(j, scrc, ov, tex) && tex.size() == x.size)
+                StoredZlib(tex, x.own);
         } else return "the menu patch in this installer is damaged";
         x.comp = x.own.data(); x.clen = x.own.size();
         if (after.empty()) ents.push_back(std::move(x));

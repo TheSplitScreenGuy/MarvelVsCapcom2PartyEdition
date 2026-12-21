@@ -879,17 +879,17 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 #labels .chip:hover i { color: var(--bad); }
 #saved { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 #named { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 320px; overflow-y: auto; }
-.sp { border: 1px solid var(--line); border-radius: 8px; padding: 6px; cursor: pointer; background: var(--panel2); }
+.sp { border: 1px solid var(--line); border-radius: 8px; padding: 6px; cursor: pointer; background: var(--panel2); min-width: 0; }
 .sp:hover { border-color: var(--dim); }
 .sp.cur { border-color: var(--accent); }
 .sp .strip { display: grid; grid-template-columns: repeat(8, 1fr); height: 14px; border-radius: 3px; overflow: hidden; margin-bottom: 4px; }
-.sp .nm { display: flex; justify-content: space-between; gap: 4px; }
-.sp .nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sp .nm i { font-style: normal; color: var(--dim); }
-.sp .nm i:hover { color: var(--bad); }
-.sp .nm b.exp, .sp .nm b.ren, .sp .nm b.dupS { font-weight: normal; color: var(--dim); cursor: pointer; margin-left: 4px; }
+.sp .nm { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px; }
+.sp .nm span { flex: 1 1 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }   /* the name gets its own line, the buttons go under it */
+/* the skin's rename / duplicate / export / delete buttons: real 26 px targets (TheSplitScreenGuy 2026-12-20: "they're pretty small") */
+.sp .nm b.exp, .sp .nm b.ren, .sp .nm b.dupS, .sp .nm i { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; font-size: 18px; line-height: 1; font-weight: normal; font-style: normal; color: var(--dim); cursor: pointer; }
 .sp .nm b.ren { margin-left: auto; }
-.sp .nm b.exp:hover, .sp .nm b.ren:hover, .sp .nm b.dupS:hover { color: var(--accent, #5ad1ff); }
+.sp .nm b.exp:hover, .sp .nm b.ren:hover, .sp .nm b.dupS:hover { color: var(--accent, #5ad1ff); background: var(--line); }
+.sp .nm i:hover { color: var(--bad); background: var(--line); }
 .muted { color: var(--dim); }
 #status { position: fixed; right: 16px; bottom: 16px; max-width: 460px; z-index: 40; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #status.show { opacity: 1; }

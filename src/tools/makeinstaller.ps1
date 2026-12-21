@@ -111,9 +111,14 @@ if ((Test-Path $menu) -and (Test-Path $menuOrig)) {
     $tile = Join-Path $obj 'party_tile.tex'; $menuPatch = Join-Path $obj 'menu.arc.partypatch'
     python (Join-Path $PSScriptRoot 'partytile.py') $tile | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'partytile.py failed: installer not built' }
-    python (Join-Path $PSScriptRoot 'menupatch.py') make $menuOrig $menu $tile $menuPatch
+    # (2026-12-20) the real tile is made on the player's PC from their own box art + our text overlay (partytile.py);
+    # party_tile.tex above is the fallback
+    $overlay = Join-Path $obj 'party_tile_overlay.png'
+    python (Join-Path $PSScriptRoot 'partytile.py') --overlay $overlay | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'partytile.py --overlay failed: installer not built' }
+    python (Join-Path $PSScriptRoot 'menupatch.py') make $menuOrig $menu $tile $menuPatch $overlay
     if ($LASTEXITCODE -ne 0) { throw 'menupatch.py make failed: installer not built' }
-    python (Join-Path $PSScriptRoot 'menupatch.py') check $menuOrig $menu $tile $menuPatch
+    python (Join-Path $PSScriptRoot 'menupatch.py') check $menuOrig $menu $tile $menuPatch $overlay
     if ($LASTEXITCODE -ne 0) { throw 'the menu patch does not rebuild the 8-tile menu: installer not built' }
 }
 
