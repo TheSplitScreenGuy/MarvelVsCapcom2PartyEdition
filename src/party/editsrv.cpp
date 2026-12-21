@@ -32,6 +32,7 @@
 #include "testkeys.h"
 #include "game.h"
 #endif
+#include "platdefaults.h"   // (also in the offline editor: header only)
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -134,6 +135,23 @@ bool EtagMatches(const std::string& headers, const std::string& etag) {
     return !inm.empty() && !bare.empty() && (inm == "*" || inm.find(bare) != std::string::npos);
 }
 // ,"team1Color":"#rrggbb","team1Custom":0|1,... (the colour in use; custom = set in the editor, else the player colour)
+// Advanced / performance switches (party.ini [debug]): ,"perfWine":0|1,"perf":{"<key>":{"v":-1|0|1,"d":0|1},...}
+// v -1 = not in party.ini (this platform's default d applies, platdefaults.h).
+std::string PerfJson() {
+    const std::wstring ini = g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini";
+    std::string s = std::string(",\"perfWine\":") + (plat::OnWine() ? "1" : "0") + ",\"perf\":{";
+    const struct { const char* k; const wchar_t* wk; int d; } keys[] = {
+        {"noMerge", L"noMerge", plat::DefNoMerge()}, {"gpuOverlap", L"gpuOverlap", plat::DefGpuOverlap()},
+        {"maskUnbind", L"maskUnbind", plat::DefMaskUnbind()}, {"mrtToggle", L"mrtToggle", plat::DefMrtToggle()}};
+    bool first = true;
+    for (const auto& k : keys) {
+        int v = int(GetPrivateProfileIntW(L"debug", k.wk, -1, ini.c_str()));
+        if (v != -1) v = v ? 1 : 0;
+        s += std::string(first ? "" : ",") + "\"" + k.k + "\":{\"v\":" + std::to_string(v) + ",\"d\":" + std::to_string(k.d) + "}";
+        first = false;
+    }
+    return s + "}";
+}
 std::string TeamColorsJson() {
     std::string o;
     for (int tm = 0; tm < 2; tm++) {
@@ -1528,8 +1546,25 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
                   ",\"hyperBgClash\":" + std::to_string(hyperbg::ClashModeSetting()) +
                   ",\"hyperParts\":" + std::to_string(hyperbg::PartsSetting()) +
                   ",\"hyperPartsClash\":" + std::to_string(hyperbg::ClashPartsSetting()) + ",\"randomPalette\":" + (skins::RandomPaletteSetting() ? "1" : "0") + ",\"teamArrows\":" + (selgame::TeamArrows() ? "1" : "0") + ",\"songBanner\":" + (music::SongBanner() ? "1" : "0") + ",\"sphereFx\":" + (selfx::Enabled() ? "1" : "0") + TeamColorsJson() +
+                  PerfJson() +
                   ",\"vanillaKey\":" + std::to_string(GetPrivateProfileIntW(L"keys", L"vanillaKey", 45,
                       (g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini").c_str())) + "}", "application/json");
+        return;
+    }
+    // POST /api/settings/perf/<noMerge|gpuOverlap|maskUnbind|mrtToggle>/<auto|0|1> -> party.ini [debug] <key>
+    // (Advanced / performance, 2026-12-20). auto = the key removed: this platform's default (platdefaults.h). The game
+    // reads them again by itself (mask switches every 2 s, the other two every 10 s).
+    if (post && path.rfind("/api/settings/perf/", 0) == 0) {
+        const std::string rest = path.substr(strlen("/api/settings/perf/"));
+        const size_t sl = rest.find('/');
+        const std::string key = sl == std::string::npos ? "" : rest.substr(0, sl), val = sl == std::string::npos ? "" : rest.substr(sl + 1);
+        const bool keyOk = key == "noMerge" || key == "gpuOverlap" || key == "maskUnbind" || key == "mrtToggle";
+        if (!keyOk || (val != "auto" && val != "0" && val != "1")) { ReplyText(c, 400, "bad setting", "text/plain"); return; }
+        std::wstring ini = g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini";
+        const std::wstring wkey(key.begin(), key.end());
+        bool ok = WritePrivateProfileStringW(L"debug", wkey.c_str(), val == "auto" ? nullptr : val == "1" ? L"1" : L"0", ini.c_str()) != FALSE;
+        Logf("editsrv: setting [debug] %s = %s%s", key.c_str(), val.c_str(), ok ? "" : " (party.ini not written)");
+        ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
         return;
     }
     // POST /api/settings/vanillaKey/<0..255> -> [keys] vanillaKey: the key that turns the visual extras off / on

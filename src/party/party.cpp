@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 #include "gpuab.h"
+#include "platdefaults.h"
 #include "game.h"
 #include "cursor.h"
 #include "gfx.h"
@@ -4548,7 +4549,7 @@ int StageNow() {
 // state = the same picture, one draw. Strips (0x2000 / 0x2002) never join. In place (the stream only shrinks).
 // Up to 3000 vertices a draw (customstage's model chunk size, known good). [debug] noMerge=1 = off (A/B).
 volatile LONG g_mgPackets = 0, g_mgJoined = 0, g_mgFrames = 0;
-bool g_mgOff = false;
+bool g_mgOff = plat::DefNoMerge() != 0;
 void MergeDraws(std::vector<uint8_t>& out, int& outBytes, int& outCount) {
     if (g_mgOff || outBytes <= 0 || size_t(outBytes) > out.size()) return;
     uint8_t* b = out.data();
@@ -4592,7 +4593,7 @@ bool RewriteChain(const uint8_t* buf, int bytes, int count, int slot, std::vecto
             at = now;
             const LONG f = InterlockedExchange(&g_mgFrames, 0), p = InterlockedExchange(&g_mgPackets, 0), j = InterlockedExchange(&g_mgJoined, 0);
             if (f && p && InMatch()) Log("merge: commands a frame %.0f, draws joined to the one before %.0f%s", double(p) / f, double(j) / f, g_mgOff ? " (off: noMerge=1)" : "");
-            g_mgOff = !input::IniPath().empty() && GetPrivateProfileIntW(L"debug", L"noMerge", 0, input::IniPath().c_str()) != 0;
+            g_mgOff = input::IniPath().empty() ? plat::DefNoMerge() != 0 : GetPrivateProfileIntW(L"debug", L"noMerge", plat::DefNoMerge(), input::IniPath().c_str()) != 0;
         }
     }
     return r;
@@ -4893,9 +4894,21 @@ void OnRender() {
 
 // (The renderer's vertex arena size, 2026-12-08: patched at process start by the early loader, src\early\early.cpp.)
 
+// Which [debug] render defaults this platform gets (platdefaults.h); party.ini [debug] values override them.
+void LogRenderDefaults() {
+    const std::wstring ini = input::IniPath();
+    auto val = [&](const wchar_t* k, int def) { return ini.empty() ? def : int(GetPrivateProfileIntW(L"debug", k, def, ini.c_str())); };
+    Log("render defaults: %s -> noMerge=%d gpuOverlap=%d maskUnbind=%d mrtToggle=%d | in use (party.ini wins): noMerge=%d gpuOverlap=%d maskUnbind=%d mrtToggle=%d",
+        plat::OnWine() ? "Wine/Proton (Steam Deck): new paths" : "Windows: old paths (user 2026-12-20)",
+        plat::DefNoMerge(), plat::DefGpuOverlap(), plat::DefMaskUnbind(), plat::DefMrtToggle(),
+        val(L"noMerge", plat::DefNoMerge()), val(L"gpuOverlap", plat::DefGpuOverlap()),
+        val(L"maskUnbind", plat::DefMaskUnbind()), val(L"mrtToggle", plat::DefMrtToggle()));
+}
+
 // Background thread: (re)install the step-pointer swap whenever MvC2 is the loaded game.
 DWORD WINAPI Watcher(LPVOID) {
     Log("watcher started");
+    LogRenderDefaults();
     // In-game shaders: hook D3D11 before the game makes its device, so its shaders are seen (shaderfx.cpp).
     shaderfx::SetLog(LogLine);
     shaderfx::Install();

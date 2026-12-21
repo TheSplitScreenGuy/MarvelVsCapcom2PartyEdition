@@ -1,5 +1,6 @@
 #include "shaderfx.h"
 #include "gpuab.h"
+#include "platdefaults.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -836,9 +837,9 @@ struct Swap { ID3D11PixelShader* ps = nullptr; ID3D11RenderTargetView* rt = null
 // targets change only where a swapped draw meets another kind of draw. The real bound state is read back each time
 // (no flag that a missed OMSetRenderTargets could make stale). party.ini [debug] mrtToggle=1 = the old way (A/B).
 bool MrtToggle() {
-    static ULONGLONG readAt = 0; static bool on = false;
+    static ULONGLONG readAt = 0; static bool on = plat::DefMrtToggle() != 0;
     const ULONGLONG now = GetTickCount64();
-    if (now - readAt > 2000 && !input::IniPath().empty()) { readAt = now; on = GetPrivateProfileIntW(L"debug", L"mrtToggle", 0, input::IniPath().c_str()) != 0; }
+    if (now - readAt > 2000 && !input::IniPath().empty()) { readAt = now; on = GetPrivateProfileIntW(L"debug", L"mrtToggle", plat::DefMrtToggle(), input::IniPath().c_str()) != 0; }
     return on;
 }
 // Before a draw that isn't ours: if the mask is still bound as target 1, drop it (the game's shader doesn't write it).
@@ -846,9 +847,9 @@ bool MrtToggle() {
 // this frame keeps the mask on - the game's shaders have no second output, so they leave it as it is (DXVK masks the
 // writes of outputs a shader lacks) - and only a draw into another target drops it. [debug] maskUnbind=1 = the old way.
 bool MaskUnbindOld() {
-    static ULONGLONG readAt = 0; static bool on = false;
+    static ULONGLONG readAt = 0; static bool on = plat::DefMaskUnbind() != 0;
     const ULONGLONG now = GetTickCount64();
-    if (now - readAt > 2000 && !input::IniPath().empty()) { readAt = now; on = GetPrivateProfileIntW(L"debug", L"maskUnbind", 0, input::IniPath().c_str()) != 0; }
+    if (now - readAt > 2000 && !input::IniPath().empty()) { readAt = now; on = GetPrivateProfileIntW(L"debug", L"maskUnbind", plat::DefMaskUnbind(), input::IniPath().c_str()) != 0; }
     return on;
 }
 void UnbindMask(ID3D11DeviceContext* c) {
@@ -1153,7 +1154,7 @@ QInfo g_q[32];
 int g_qN = 0;
 ID3D11Asynchronous* g_evCur = nullptr; LONG g_evCurFrame = -1;
 ID3D11Asynchronous* g_evPrevFrame = nullptr;   // the last event query ended in an earlier frame
-bool g_overlap = true;
+bool g_overlap = plat::DefGpuOverlap() != 0;
 ID3D11DeviceContext* g_immCtx = nullptr;   // the game's immediate context (HookGameDevice): queries are tracked there only
 long g_ovFaked = 0, g_ovPolls = 0;
 QInfo* QOf(ID3D11Asynchronous* a) {
@@ -1235,7 +1236,7 @@ void LogQueries(int frames) {
     for (int i = 0; i < g_qN; i++) { g_q[i].polls = g_q[i].falses = g_q[i].faked = 0; g_q[i].ageSum = 0; }
     g_ovFaked = g_ovPolls = 0;
     const std::wstring ini = input::IniPath();
-    g_overlap = ini.empty() || GetPrivateProfileIntW(L"debug", L"gpuOverlap", 1, ini.c_str()) != 0;
+    g_overlap = ini.empty() ? plat::DefGpuOverlap() != 0 : GetPrivateProfileIntW(L"debug", L"gpuOverlap", plat::DefGpuOverlap(), ini.c_str()) != 0;
 }
 void STDMETHODCALLTYPE HkCopyRes(ID3D11DeviceContext* c, ID3D11Resource* d, ID3D11Resource* s) {
     const long long t0 = Qpc(); Orig<CopyResFn>(c, 47)(c, d, s); StAdd(kStCopyRes, Qpc() - t0);

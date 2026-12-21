@@ -1573,6 +1573,45 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
             </span>
           </div>
         </div>
+        <div class="gsGroup" id="gsPerfGroup">
+          <h3>Advanced / performance</h3>
+          <p class="muted" style="margin:0 0 8px">Ways of drawing that change speed, mostly on the Steam Deck. Automatic picks
+          what suits this machine (<span id="gsPerfPlat">…</span>). They are saved in party.ini's [debug] section and the game
+          picks them up by itself within 10 seconds.</p>
+          <div class="gsRow">
+            <select id="gsPerfOverlap" data-key="gpuOverlap" data-on="1"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
+            <span>
+              <b>Don't wait for the graphics chip each frame</b>
+              <span class="muted">The game stops every frame until the graphics chip has finished, only to time it. On: that
+              wait is skipped, so the processor and the graphics chip work at the same time. A big help on the Steam Deck
+              (it lets it reach 60 fps without a fixed GPU clock). Automatic: on for the Steam Deck, off on PC.</span>
+            </span>
+          </div>
+          <div class="gsRow">
+            <select id="gsPerfMerge" data-key="noMerge" data-on="0"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
+            <span>
+              <b>Join stage draws</b>
+              <span class="muted">Draws the stage's pieces in fewer, bigger batches. Faster on the Steam Deck. On PC it was one
+              of the switches tried against an after-image on the fighters, so Automatic is off there.</span>
+            </span>
+          </div>
+          <div class="gsRow">
+            <select id="gsPerfMaskKeep" data-key="maskUnbind" data-on="0"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
+            <span>
+              <b>Keep the fighter-light mask on between draws</b>
+              <span class="muted">Only with the fighter shaders on. Saves work on the Steam Deck. On a PC graphics card it can
+              leave a faint after-image (ghost) on the fighters, so Automatic is off on PC.</span>
+            </span>
+          </div>
+          <div class="gsRow">
+            <select id="gsPerfMaskBatch" data-key="mrtToggle" data-on="0"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
+            <span>
+              <b>Fewer fighter-light switches</b>
+              <span class="muted">Only with the fighter shaders on. Keeps the mask from one fighter sprite to the next instead of
+              setting it up again for each one. Faster on the Steam Deck; Automatic is off on PC.</span>
+            </span>
+          </div>
+        </div>
         </div>
         </details>
         <!-- (2026-12-19: the "Per stage" cards are gone - they set the 17 built-in stages, which the stage selector
@@ -8068,7 +8107,8 @@ const gsCtrls = () => [$("gsCollapse"), $("gsDelay"), $("gsAnim"), $("gsFacing")
 // (QoL review 2026-12-19). A control is reset by setting it and firing its own change handler, which saves it.
 const GS_DEF = { gsCollapse: false, gsDelay: "10", gsAnim: true, gsFacing: "2", gsShadows: "2", gsShadowFollow: "1", gsStageFx: true, gsStageLight: true,
   gsShaders: true, gsRandomPal: true, gsTeamArrows: true, gsSongBanner: true, gsSphereFx: true, gsStageFxSpace: "0", gsFighterLight: "2", gsRimStyle: "1",
-  gsHyperBg: "1", gsHyperBgClash: "2", gsStageFxAmt: "100", gsStageLightAmt: "100", gsNormalSmooth: "80", gsMoveLight: "100", gsMoveShadows: "100" };
+  gsHyperBg: "1", gsHyperBgClash: "2", gsStageFxAmt: "100", gsStageLightAmt: "100", gsNormalSmooth: "80", gsMoveLight: "100", gsMoveShadows: "100",
+  gsPerfOverlap: "auto", gsPerfMerge: "auto", gsPerfMaskKeep: "auto", gsPerfMaskBatch: "auto" };
 const gsIsDef = id => { const c = $(id); return c.type === "checkbox" ? c.checked === GS_DEF[id] : c.value === GS_DEF[id]; };
 function gsSetDef(id) {
   const c = $(id); if (gsIsDef(id)) return;
@@ -8123,6 +8163,7 @@ async function renderGameSettings() {
     $("gsSongBanner").checked = s.songBanner !== 0;
     $("gsSphereFx").checked = s.sphereFx !== 0;
     gsVkShow(s.vanillaKey ?? 45);
+    gsPerfShow(s);
     for (const k of [1, 2]) {
       const inp = $("gsTeam" + k + "Col"), def = $("gsTeam" + k + "Def");
       inp.value = s["team" + k + "Color"] || (k === 1 ? "#ff00ff" : "#66ccff");
@@ -8214,6 +8255,28 @@ $("gsVanillaKey").onclick = () => {
     gsVkSave(vk);
   };
   document.addEventListener("keydown", gsVkWait, true);
+};
+// Advanced / performance (party.ini [debug], 2026-12-20): each select is auto / on / off; data-key is the ini key and
+// data-on the ini value that means "on" (noMerge, maskUnbind, mrtToggle are named the other way round).
+// Automatic = the key removed: the platform default (Windows: old paths; Steam Deck / Proton: the fast paths).
+const GS_PERF = ["gsPerfOverlap", "gsPerfMerge", "gsPerfMaskKeep", "gsPerfMaskBatch"];
+function gsPerfShow(s) {
+  const p = s.perf || {};
+  $("gsPerfPlat").textContent = s.perfWine ? "this is the Steam Deck / Proton" : "this is Windows";
+  for (const id of GS_PERF) {
+    const c = $(id), e = p[c.dataset.key] || { v: -1, d: 0 };
+    const defOn = String(e.d) === c.dataset.on;
+    c.options[0].textContent = "Automatic (" + (defOn ? "on" : "off") + " here)";
+    c.value = e.v === -1 ? "auto" : String(e.v) === c.dataset.on ? "on" : "off";
+    c.dataset.saved = c.value;
+  }
+}
+for (const id of GS_PERF) $(id).onchange = e => {
+  const c = e.target, back = c.dataset.saved;
+  const off = c.dataset.on === "1" ? "0" : "1";
+  c.dataset.saved = c.value;
+  gsSave("perf/" + c.dataset.key + "/" + (c.value === "auto" ? "auto" : c.value === "on" ? c.dataset.on : off), c,
+         () => { c.value = back; c.dataset.saved = back; });
 };
 $("gsVanillaKeyDef").onclick = () => gsVkSave(45);
 $("gsVanillaKeyOff").onclick = () => gsVkSave(0);

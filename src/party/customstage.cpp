@@ -3,6 +3,7 @@
 #include "customstage.h"
 #define NOMINMAX
 #include <windows.h>
+#include "platdefaults.h"
 #include <wincodec.h>
 #include <psapi.h>
 #include <algorithm>
@@ -2045,7 +2046,7 @@ constexpr uint32_t kMergeMax = 1020;
 size_t g_mergeAt = SIZE_MAX;              // where the last stage draw's header starts in the stream being built
 const std::vector<uint8_t>* g_mergeVec = nullptr;
 volatile LONG g_cntDraws = 0, g_cntMerged = 0;   // stage draws asked for / joined to the one before (10 s log)
-bool g_noMerge = false;
+bool g_noMerge = plat::DefNoMerge() != 0;
 void Cmd(std::vector<uint8_t>& o, int& n, uint32_t kind, const void* data, uint32_t size, uint32_t count, uint32_t tex) {
     if (kind == 0x2003) {
         g_cntDraws++;
@@ -4275,7 +4276,7 @@ void TakeSnapshot(int slot, bool valid) {
                 if (ok) Logf("customstage: stage draws a frame %.0f, joined to the one before %.0f -> %.0f draws%s", double(dr) / ok, double(mg) / ok,
                              double(dr - mg) / ok, g_noMerge ? " (merging off: noMerge=1)" : "");
                 const std::wstring ini = input::IniPath();
-                g_noMerge = !ini.empty() && GetPrivateProfileIntW(L"debug", L"noMerge", 0, ini.c_str()) != 0;
+                g_noMerge = ini.empty() ? plat::DefNoMerge() != 0 : GetPrivateProfileIntW(L"debug", L"noMerge", plat::DefNoMerge(), ini.c_str()) != 0;
             }
             if (ff || nf || sd) Logf("customstage: front layers at the sprite block's end (no fighter tile) %ld, no sprite block at all %ld; replayed base-stage 3D draws dropped %ld", ff, nf, sd);
             if (box || ns || nc || hn || lt || ex) Logf("customstage: frames drawn %ld, hyper box %ld (of them hyper flag without the box %ld), no base stage %ld, no camera %ld, stage in a later 3D block %ld, errors %ld", ok, box, hn, ns, nc, lt, ex);

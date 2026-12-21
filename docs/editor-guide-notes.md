@@ -868,3 +868,6 @@ There is a second installer for the Deck: **MvC2PartySetup-SteamDeck** (one file
 - The file that ships now is a plain placeholder: a purple square with "PARTY EDITION" on it.
 - To use your own art: replace the file, then build the installer again (`src\tools\makeinstaller.ps1`). The build turns it into the game's texture format (BC7, 9 mips) and puts it in the menu patch.
 - Use only art you own: it ships in the installer.
+
+## Game settings: Advanced / performance (2026-12-20)
+Four ways of drawing that mostly matter for speed on the Steam Deck. Leave them on Automatic: the PC gets the safe ones (no fighter after-image), the Steam Deck the fast ones. Change one only to compare: "Don't wait for the graphics chip each frame" is the big one on the Deck (60 fps without a fixed GPU clock). If fighters show a faint ghost on PC with shaders on, check that "Keep the fighter-light mask on between draws" is off. Saved in party.ini [debug]; the game picks a change up within 10 seconds.
