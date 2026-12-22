@@ -845,6 +845,11 @@ void ModeUpdateInner(uint8_t* o) {
         if (o[8] == 2) {                   // confirmed -> the Controllers screen first (launch on P1's Start)
             o[8] = 1; o[9] = 0;
             const VsMode& vm = kVsModes[g_val[kRowTeams] >= 0 && g_val[kRowTeams] < kVsCount ? g_val[kRowTeams] : kVsDefault];
+            // (TheSplitScreenGuy 2026-12-20: after a Team Play 2 vs 2, Hero Clash couldn't take more fighters: the last launch's Team Play
+            // count (g_teamPlay, read by ClashFighters) stayed until the next launch, so the Controllers screen kept 4 seats.
+            // The launch sets them again from the settings.)
+            InterlockedExchange(&g_teamPlay, 0);
+            InterlockedExchange(&g_arcBrawlLive, 0);
             assign::Open(vm.left, vm.right, SimulChosen(), g_training, g_val[kRowTeams] == kVsHeroClash, TeamPlayChosen());
         } else if (o[8] == 4) {            // back -> Arcade / Versus / Training again
             o[8] = 1; o[9] = 0;

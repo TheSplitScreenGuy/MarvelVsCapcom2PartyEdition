@@ -100,6 +100,9 @@ struct VState {
         // still arrive (the list is read in the background)
         int msel = -1; bool mpend = false;
         int fsel = -1, fmsel = -1;   // FAVORITES tab's own cursor (as sel / msel; -1 = its first stage)
+        // floor panel (TheSplitScreenGuy 2026-12-21): a floor-break stage picked -> choose the floor the match starts on (not remembered):
+        // fpN floors (> 1 = open) of TabStages(fpTab)[fpIdx], fpSel the cursor (0 = floor 1)
+        int fpN = 0, fpSel = 0, fpTab = 0, fpIdx = 0, fpFrames = 0;
         uint32_t prev[6] = {};
         int hold[6] = {};
     } stage;
@@ -751,7 +754,8 @@ std::vector<int> DrSongs(int game) {
     for (int i = 0; i < int(tr.size()); i++) if (tr[size_t(i)].game == game) v.push_back(i);
     return v;
 }
-constexpr int kDrOptRows = 4;   // STAGES page: floor breaks, favourites, time per stage, platforms (TheSplitScreenGuy 2026-12-19)
+constexpr int kDrOptRows = 5;   // STAGES page: floor breaks, favourites, time per stage, platforms (TheSplitScreenGuy 2026-12-19), start floor (2026-12-21)
+const char* kDrStartFloor[2] = {"FLOOR 1", "RANDOM FLOOR"};
 const char* kDrPlat[3] = {"ON", "OFF", "RANDOM PER STAGE"};
 int DrOptRows(int page) { return page == 0 ? kDrOptRows : 2; }   // MUSIC page: when the song changes (TheSplitScreenGuy 2026-12-19), favourites only
 const char* kDrSwitch[2] = {"WHEN THE SONG ENDS", "WHEN THE STAGE CHANGES"};
@@ -788,6 +792,7 @@ std::vector<DrRow> BuildDrRows(int page, int sub) {
         r.push_back({"FAVOURITES ONLY", g_dr.favOnly ? "ON" : "OFF", -1, false, false});
         r.push_back({"TIME PER STAGE", SecsName(g_dr.secs), -1, false, false});
         r.push_back({"PLATFORMS", kDrPlat[g_dr.platforms], -1, false, false});
+        r.push_back({"START FLOOR", kDrStartFloor[g_dr.startFloor ? 1 : 0], -1, false, false});
         for (int t : tabs) {
             int on = 0, all = 0, listed = 0;
             for (const auto* e : c) {
@@ -886,6 +891,7 @@ void DrStart() {
     music::SetDangerRoomOff(g_dr.offGames, g_dr.offSongs, g_dr.musicFavOnly);
     music::SetCycleOnStage(g_dr.musicSwitch == 1);
     customstage::SetDangerPlatforms(g_dr.platforms);
+    customstage::SetDangerStartFloor(g_dr.startFloor);
     music::Choose(music::kDangerRoom);
     m.open = false;
     m.dr = false;
@@ -970,6 +976,7 @@ void DrUpdate() {
             if (m.drSel == 0) g_dr.floor = (g_dr.floor + 3 + step) % 3;
             else if (m.drSel == 1) g_dr.favOnly = !g_dr.favOnly;
             else if (m.drSel == 3) g_dr.platforms = (g_dr.platforms + 3 + step) % 3;
+            else if (m.drSel == 4) g_dr.startFloor = g_dr.startFloor ? 0 : 1;
             else {
                 int k = 0;
                 for (int q = 0; q < drset::kSecsN; q++) if (drset::kSecsChoices[q] == g_dr.secs) k = q;
@@ -1268,6 +1275,7 @@ void OpenStage(int side) {
     g.open = true;
     g.frames = 0;
     g.mover = -1;
+    g.fpN = 0;   // (the floor panel starts closed)
     int mem = g_stageMem[selgame::TrainingLaunch() ? 1 : 0];
     g.sel = mem >= 0 && mem < kStageN ? mem : stages::IndexOf(stages::kTraining);
     // Tests: party.ini [debug] testStage = <stage id, decimal> puts the cursor on that stage (scripts then just confirm)
@@ -1388,6 +1396,7 @@ void StageUpdate() {
     auto& g = g_s->stage;
     if (!g.open) return;
     g.frames++;
+    if (g.fpN > 1) g.fpFrames++;
     int leads[2] = {Lead(0), Lead(1)};
     if (leads[0] < 0 && leads[1] < 0)
         for (int p = 0; p < 6; p++) if (input::Connected(p)) { leads[0] = p; break; }
@@ -1402,6 +1411,7 @@ void StageUpdate() {
             std::string rc;
             int id = RandomStage(&rc);
             customstage::SetMatchStage(rc);
+            customstage::SetStartFloor("", 0);
             g_s->forceStage = id;
             g_s->forceSince = GetTickCount();
             if (Instance() == 0) g_lastStage = id;
@@ -1441,13 +1451,13 @@ void StageUpdate() {
             for (int q = 0; q < nt; q++) ok |= tabs[q] == g.tab;
             if (!ok) g.tab = 0;
         }
-        if ((raw & input::kPadY) && selgame::HeroClash() && g.tab != customstage::kTabDangerRoom) {   // Hero Clash: platforms on / off (TheSplitScreenGuy 2026-12-13; not on the DANGER ROOM tab: its STAGES page has its own)
+        if (g.fpN <= 1 && (raw & input::kPadY) && selgame::HeroClash() && g.tab != customstage::kTabDangerRoom) {   // Hero Clash: platforms on / off (TheSplitScreenGuy 2026-12-13; not on the DANGER ROOM tab: its STAGES page has its own)
             customstage::SetPlatformsOn(!customstage::PlatformsOn());
             g.mover = p;
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
             continue;
         }
-        if (raw & (input::kPadLB | input::kPadRB)) {   // MVC2 / the games' tabs / CUSTOM
+        if (g.fpN <= 1 && (raw & (input::kPadLB | input::kPadRB))) {   // MVC2 / the games' tabs / CUSTOM
             int k = 0;
             for (int q = 0; q < nt; q++) if (tabs[q] == g.tab) k = q;
             g.tab = tabs[(k + ((raw & input::kPadRB) ? 1 : nt - 1)) % nt];
@@ -1461,13 +1471,24 @@ void StageUpdate() {
             Logf("stage: tab %s", StageTabName(g.tab));
             continue;
         }
-        auto pickCustom = [&](const customstage::Entry& e) {
+        // floor < 0: a floor-break stage opens the floor panel first (-> false, nothing picked yet)
+        auto pickCustom = [&](const customstage::Entry& e, int floor) {
+            if (floor < 0 && e.floorN > 1) {
+                const auto& tl = TabStages(g.tab);
+                for (int k = 0; k < int(tl.size()); k++) if (tl[size_t(k)].id == e.id) { g.fpIdx = k; break; }
+                g.fpN = e.floorN; g.fpSel = 0; g.fpTab = g.tab; g.fpFrames = 0;
+                g.mover = p;
+                sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
+                Logf("stage: floor panel for \"%s\" (%d floors)", e.id.c_str(), e.floorN);
+                return false;
+            }
             g.mover = p;
             g.open = false;
             g.chosen = true;
             const int id = stages::IndexOf(e.base) > 0 ? e.base : stages::kTraining;
             g_customMem[mi] = e.id;
             customstage::SetMatchStage(e.id);
+            customstage::SetStartFloor(e.id, floor > 0 ? floor : 0);
             g_s->forceStage = id;
             g_s->forceSince = GetTickCount();
             if (Instance() == 0) g_lastStage = id;
@@ -1475,7 +1496,29 @@ void StageUpdate() {
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick);
             Logf("stage: player %d chose custom stage \"%s\" (%s) on stage %02X %s (instance %d)", input::RealPlayer(p) + 1,
                  e.name.c_str(), e.id.c_str(), id, stages::Name(id), Instance());
+            if (floor > 0) Logf("stage: starting on floor %d", floor + 1);
+            return true;
         };
+        if (g.fpN > 1) {   // the floor panel: left / right (up / down) moves, A picks, B goes back to the stages
+            const auto& fl = TabStages(g.fpTab);
+            if (g.fpIdx >= int(fl.size()) || fl[size_t(g.fpIdx)].floorN != g.fpN) { g.fpN = 0; continue; }   // (the list changed under it)
+            if (fire && (dirs & (game::kLeft | game::kUp))) { g.fpSel = (g.fpSel + g.fpN - 1) % g.fpN; g.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Move); }
+            else if (fire && (dirs & (game::kRight | game::kDown))) { g.fpSel = (g.fpSel + 1) % g.fpN; g.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Move); }
+            if (raw & input::kPadB) { g.fpN = 0; g.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Move); continue; }
+            if ((raw & input::kPadY) && selgame::HeroClash() && g.fpTab != customstage::kTabDangerRoom) {   // platforms on / off here too (TheSplitScreenGuy 2026-12-21)
+                customstage::SetPlatformsOn(!customstage::PlatformsOn());
+                g.mover = p;
+                sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
+                continue;
+            }
+            if (g.fpFrames > 10 && ((raw & input::kPadA) || (down & kAttack))) {
+                const int fsel = g.fpSel;
+                g.fpN = 0;
+                pickCustom(fl[size_t(g.fpIdx)], fsel);
+                return;
+            }
+            continue;
+        }
         if (g.tab != 0 && g.tab != kTabFav) {   // a game's tab / CUSTOM: its custom stages in the same grid
             const auto& list = TabStages(g.tab);
             const int cn = int(list.size());
@@ -1498,7 +1541,7 @@ void StageUpdate() {
                 continue;
             }
             if (cn > 0 && ((raw & input::kPadA) || (down & kAttack))) {
-                pickCustom(list[size_t(g.csel)]);
+                pickCustom(list[size_t(g.csel)], -1);
                 return;
             }
             continue;
@@ -1535,7 +1578,7 @@ void StageUpdate() {
         }
         if (ms >= 0 && ((raw & input::kPadA) || (down & kAttack))) {
             if (!fav) g_stageMem[mi] = -2;   // (-2: a custom stage under MVC2 - reopens on it: OpenStage mpend)
-            pickCustom(ml[size_t(ms)]);
+            pickCustom(ml[size_t(ms)], -1);
             return;
         }
         if ((raw & input::kPadA) || (down & kAttack)) {
@@ -1545,6 +1588,7 @@ void StageUpdate() {
             std::string rc;   // (RANDOM may land on a decoded MvC2 stage of the MVC2 tab)
             int id = s == 0 ? RandomStage(&rc) : stages::kList[s - 1].id;
             customstage::SetMatchStage(rc);   // "" = an MvC2 stage: no custom one
+            customstage::SetStartFloor("", 0);
             g_stageMem[selgame::TrainingLaunch() ? 1 : 0] = s;
             g_s->forceStage = id;
             g_s->forceSince = GetTickCount();
@@ -2616,6 +2660,7 @@ StageView Stage() {
     r.mover = g.mover;
     r.leads[0] = Lead(0);
     r.leads[1] = Lead(1);
+    r.floorN = g.fpN; r.floorSel = g.fpSel; r.floorTab = g.fpTab; r.floorIdx = g.fpIdx; r.floorFrames = g.fpFrames;
     return r;
 }
 

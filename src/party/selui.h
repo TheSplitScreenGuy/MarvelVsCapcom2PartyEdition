@@ -26,6 +26,8 @@ const char* const* GlyphRows(char c);
 void SetTeamWin(bool on);
 // Hero Clash: the winner screen shows the one winning player ("nP / WINS", only their portrait).
 void SetPlayerWin(bool on);
+void SetVanillaWin(bool on);
+void SetWinStyle(bool on);     // test until approved: MvC2-style "nP WIN" (the game's own WIN letters kept)   // test: the game's own win logo (no "nP WINS" / results drawn)
 // Skin panel size factor (Simultaneous split cells are drawn at about half size: ~1.7). 1 = normal.
 void SetPanelBoost(float f);
 // The current instance (Simultaneous cell) has shown the winner screen since its select (fight over,

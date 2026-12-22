@@ -255,11 +255,24 @@ struct Layer {
     std::vector<std::vector<double>> boxes;
     std::vector<Key> keys;
     std::vector<std::string> poses;
+    std::vector<const J*> anims;   // "anims": its other animations ({name, keys, loop, once}; a trigger's "anim" picks one)
+    double tOver = NAN;            // a trigger restarted its animation long ago (thumb_floor<n>.png): its time, ms
 };
 
 inline void ReadNums(const J* v, std::vector<double>& out) {
     out.clear();
     if (v && v->t == J::Arr) for (const J& q : v->a) out.push_back(JNum(&q, 0));
+}
+inline void ReadKeys(const J* ks, std::vector<Key>& out) {
+    out.clear();
+    if (ks && ks->t == J::Arr) for (const J& q : ks->a) {
+        Key k;
+        k.t = JNum(q.Get("t"), 0);
+        if (std::isnan(k.t)) k.t = 0;
+        for (int i = 0; i < 7; i++) { const J* v = q.Get(kKeyNames[i]); if (v) { k.has[i] = true; k.v[i] = JNum(v, 0); } }
+        k.ease = Str(q.Get("ease"));
+        out.push_back(k);
+    }
 }
 inline Layer ParseLayer(const J& j, int idx) {
     Layer L;
@@ -301,14 +314,8 @@ inline Layer ParseLayer(const J& j, int idx) {
     ReadNums(g("order"), L.order);
     { const J* v = g("poseMs"); if (v && v->t == J::Arr) ReadNums(v, L.poseMs); else if (JNum(v, 0) > 0) L.poseMs.push_back(JNum(v, 0)); }
     if (const J* b = g("boxes")) if (b->t == J::Arr) for (const J& q : b->a) { std::vector<double> r; ReadNums(&q, r); while (r.size() < 6) r.push_back(0); L.boxes.push_back(r); }
-    if (const J* ks = g("keys")) if (ks->t == J::Arr) for (const J& q : ks->a) {
-        Key k;
-        k.t = JNum(q.Get("t"), 0);
-        if (std::isnan(k.t)) k.t = 0;
-        for (int i = 0; i < 7; i++) { const J* v = q.Get(kKeyNames[i]); if (v) { k.has[i] = true; k.v[i] = JNum(v, 0); } }
-        k.ease = Str(q.Get("ease"));
-        L.keys.push_back(k);
-    }
+    ReadKeys(g("keys"), L.keys);
+    if (const J* an = g("anims")) if (an->t == J::Arr) for (const J& q : an->a) if (q.t == J::Obj) L.anims.push_back(&q);
     if (const J* ps = g("poses")) if (ps->t == J::Arr) for (const J& q : ps->a) if (q.t == J::Str) L.poses.push_back(q.s);
     return L;
 }
@@ -495,8 +502,11 @@ struct Stage {
     double tcX = 0, tcT = 0;
     const J* tcCam = nullptr;
     double maxWidth = 0, stageWidth = 0, stageCenter = 0;
-    bool fbOn = false, fbRepeatYPerFloor = false;
+    bool fbOn = false, fbRepeatYPerFloor = false, fbMoveModels = false;
     double fbDrop = 3379.2;
+    int fbBreaks = 3;
+    bool cycle = false;   // a Danger Room (playlist) stage: no floor pictures
+    double fbPrev = 0;    // the floor drawn (cs.fbPrev: 0 = the top, thumb.png; thumb_floor<n>.png = n - 1; 2026-12-21)
     std::map<std::string, std::unique_ptr<Pic>> pics;        // file -> picture (null: missing / unreadable)
     std::map<std::string, std::unique_ptr<Model>> models;    // file -> model (null: missing / unreadable)
     std::map<int, std::unique_ptr<Pic>> baked;               // layer index -> its texture with the normal map baked in
@@ -577,7 +587,13 @@ inline bool LoadStage(const std::wstring& dir, Stage& st, std::string& why) {
         st.fbOn = true;
         st.fbRepeatYPerFloor = Truthy(fb->Get("repeatYPerFloor"));
         st.fbDrop = Qq(fb->Get("drop"), 3379.2);
+        st.fbMoveModels = Truthy(fb->Get("moveModels"));
+        const J* br = fb->Get("breaks");
+        if (!br || br->t == J::Null) br = fb->Get("floors");
+        const double nb = std::round(Qq(br, 3));
+        st.fbBreaks = (std::max)(1, (std::min)(10, std::isnan(nb) || nb == 0 ? 3 : int(nb)));   // (as csFloorThumbs: breaks ?? floors ?? 3)
     }
+    st.cycle = Truthy(r.Get("cycle"));
     for (auto& v : {&st.maxWidth, &st.stageWidth, &st.stageCenter}) if (std::isnan(*v)) *v = 0;
     return true;
 }
@@ -661,11 +677,12 @@ struct Frame {
     }
     // csModelT: the animation time (ms); "once": held short of its last key
     double ModelT(const Layer& L) const {
-        if (!L.once) return t;
+        const double lt = std::isnan(L.tOver) ? t : L.tOver;   // (thumb_floor: restarted long ago)
+        if (!L.once) return lt;
         double mx = 0;
         bool any = false;
         for (const Key& k : L.keys) { mx = any ? (std::max)(mx, k.t) : k.t; any = true; }
-        return (std::max)(0.0, (std::min)(t, any ? mx * 1000 - 0.1 : 0.0));
+        return (std::max)(0.0, (std::min)(lt, any ? mx * 1000 - 0.1 : 0.0));
     }
     double BobAt(const Layer& L, double tt) const {
         if (!(L.bobFrom > 0)) return std::sin(2 * kPi * (tt / 1000 / L.bobT + L.bobPhase));
@@ -736,6 +753,7 @@ struct Frame {
         const double ox0 = L->scrollX != 0 && w > 1 ? JsMod(L->scrollX * kUpt * k * t / 1000, pitch) : 0;
         double oy = L->scrollY != 0 && h > 1 ? JsMod(L->scrollY * kUpt * k * t / 1000, h) : 0;
         if (L->bob != 0) oy += L->bob * kUpt * k * BobAt(*L, t);
+        if (st.fbPrev != 0 && st.fbOn) oy += st.fbPrev * st.fbDrop * L->dropRate * k;
         double rx, ry;
         RepShift(*L, upt, w, h, pitch, rx, ry);
         const double ox = JsMod(ox0 + rx, pitch != 0 ? pitch : 1);
@@ -829,7 +847,7 @@ struct Frame {
         double ox = L.scrollX != 0 && w > 1 ? JsMod(L.scrollX * kUpt * k * t / 1000, pitch) : 0;
         double oy = L.scrollY != 0 && h > 1 ? JsMod(L.scrollY * kUpt * k * t / 1000, h) : 0;
         if (L.bob != 0) oy += L.bob * kUpt * k * BobAt(L, t);
-        const double fbOy = 0;   // (cs.fbPrev: the preview's floor-break floor; 0 for the thumbnail)
+        const double fbOy = st.fbPrev != 0 && st.fbOn ? st.fbPrev * st.fbDrop * L.dropRate * k : 0;   // (cs.fbPrev: the preview's floor-break floor; 0 for thumb.png)
         oy += fbOy;
         double rsx, shY;
         RepShift(L, upt, w, h, pitch, rsx, shY);
@@ -1021,9 +1039,10 @@ struct Frame {
         memcpy(r, q, sizeof q);
         for (int i = 0; i < 3; i++) r[i * 4 + 3] = -(r[i * 4] * m[3] + r[i * 4 + 1] * m[7] + r[i * 4 + 2] * m[11]);
     }
-    static void PoseMat(const Layer& L, double sec, bool rest, double O[12]) {   // csPoseMat
+    static void PoseMat(const Layer& L, double sec, bool rest, double O[12], double fbDy = 0) {   // csPoseMat (fbDy: csFbModelDy)
         double v[7];
         SampleKeys(L, rest ? 0 : sec, v);
+        if (!rest) v[KY] += fbDy;
         double yaw = v[KYAW], pitch = v[KPITCH], roll = v[KROLL], by = 0;
         if (!rest) {
             yaw += JsMod(L.spin * sec, 360); pitch += JsMod(L.spinX * sec, 360); roll += JsMod(L.spinZ * sec, 360);
@@ -1059,16 +1078,18 @@ struct Frame {
         }
         const double I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         memcpy(W, I, sizeof I);
-        for (const Layer* P : ps) {
+        auto fbDy = [&](const Layer& M) { return st.fbOn && st.fbMoveModels && st.fbPrev != 0 ? st.fbPrev * st.fbDrop * M.dropRate : 0.0; };   // (csFbModelDy: on the top parent only)
+        for (size_t q = 0; q < ps.size(); q++) {
+            const Layer* P = ps[q];
             double a[12], b[12], inv[12], ab[12];
-            PoseMat(*P, sec, false, a);
+            PoseMat(*P, sec, false, a, q == 0 ? fbDy(*P) : 0.0);
             PoseMat(*P, 0, true, b);
             InvM(b, inv);
             MulM(a, inv, ab);
             MulM(W, ab, W);
         }
         double own[12];
-        PoseMat(L, sec, false, own);
+        PoseMat(L, sec, false, own, ps.empty() ? fbDy(L) : 0.0);
         MulM(W, own, W);
     }
     struct VOut { double w[3], col[3], uv[2]; };
@@ -1484,7 +1505,125 @@ inline bool HasPlat(const Stage& st) {
     return false;
 }
 
+// thumb_floor<n>.png (2026-12-21): the floors above's crack / break / landing triggers as fired long ago, in order (as the editor's
+// csFloorThumbs and customstage.cpp PreFireSkipped): their lasting effects (hold -1: layer opacity / tint / brightness / move, sky,
+// haze, lights) fully on, the short ones over; a trigger's "anim" / "play" restarted long ago ("once" animations at their end).
+// Their "after" chains follow. (csFxNow with every envelope at 1 or 0.)
+inline bool NameHit(const std::string& pat, const std::string& nm) {   // csNameHit
+    const size_t i = pat.find('*');
+    if (i == std::string::npos) return nm == pat;
+    const std::string a = pat.substr(0, i), b = pat.substr(i + 1);
+    return nm.size() >= pat.size() - 1 && nm.compare(0, a.size(), a) == 0 && nm.compare(nm.size() - b.size(), b.size(), b) == 0;
+}
+inline std::string HexOf(const double c[3]) {
+    char s[8];
+    snprintf(s, sizeof s, "#%02x%02x%02x", int((std::max)(0.0, (std::min)(255.0, std::round(c[0])))), int((std::max)(0.0, (std::min)(255.0, std::round(c[1])))),
+             int((std::max)(0.0, (std::min)(255.0, std::round(c[2])))));
+    return s;
+}
+inline void ApplyFloorFx(Stage& st, int floors) {
+    const J* T = st.root.Get("triggers");
+    if (!T || T->t != J::Arr || floors <= 0) return;
+    const size_t n = T->a.size();
+    std::vector<double> F(n, -1.0);
+    auto idx = [&](const std::string& nm) -> int {
+        for (size_t i = 0; i < n; i++) if (T->a[i].t == J::Obj && Str(T->a[i].Get("name")) == nm) return int(i);
+        return -1;
+    };
+    double at = 1.0;
+    auto mark = [&](const std::string& nm) { const int i = idx(nm); if (i >= 0 && F[size_t(i)] < 0) { F[size_t(i)] = at; at += 1.0; } };
+    for (int k = 1; k <= floors; k++) {
+        for (int h = 1; h <= 30; h++) mark("Floor crack " + std::to_string(k) + "-" + std::to_string(h));
+        mark("Floor break " + std::to_string(k));
+        mark("Floor landed " + std::to_string(k + 1));
+    }
+    for (int pass = 0; pass < 4; pass++)   // "after" chains (csTrigRun)
+        for (size_t i = 0; i < n; i++) {
+            const J& t = T->a[i];
+            if (t.t != J::Obj || Str(t.Get("when")) != "after" || F[i] >= 0) continue;
+            const std::string need = Str(t.Get("need"));
+            if (!need.empty()) { const int q = idx(need); if (q < 0 || F[size_t(q)] < 0) continue; }
+            const int o = idx(Str(t.Get("of")));
+            if (o >= 0 && F[size_t(o)] >= 0) F[i] = F[size_t(o)] + Or(t.Get("value"), 0) * 1000.0;
+        }
+    std::vector<size_t> ord;
+    for (size_t i = 0; i < n; i++) if (F[i] >= 0) ord.push_back(i);
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return F[a] < F[b]; });
+    const double kLongAgo = 6e8;   // (ms: "once" animations at their end)
+    struct Rgb { bool set = false; double c[3] = {255, 255, 255}; };
+    std::vector<Rgb> rgb(st.layers.size());
+    for (size_t i : ord) {
+        const J* ef = T->a[i].Get("effects");
+        if (!ef || ef->t != J::Arr) continue;
+        for (const J& f : ef->a) {
+            if (f.t != J::Obj) continue;
+            std::string tg = Str(f.Get("target"));
+            if (tg.empty()) tg = "layer";
+            const bool lasting = Qq(f.Get("hold"), -1) < 0;
+            if (tg == "layer") {
+                const bool playing = Truthy(f.Get("play")) || Truthy(f.Get("anim"));
+                if (!lasting && !playing) continue;
+                const std::string pat = Str(f.Get("layer")), anim = Str(f.Get("anim"));
+                for (size_t li = 0; li < st.layers.size(); li++) {
+                    Layer& L = st.layers[li];
+                    if (!NameHit(pat, L.name.empty() ? L.image : L.name)) continue;
+                    if (playing) L.tOver = kLongAgo;
+                    if (playing && !anim.empty())
+                        for (const J* A : L.anims)
+                            if (Str(A->Get("name")) == anim) { ReadKeys(A->Get("keys"), L.keys); L.loop = Or(A->Get("loop"), 0); L.once = Truthy(A->Get("once")); break; }
+                    if (!lasting) continue;
+                    if (const J* o = f.Get("opacity"); o && o->t != J::Null) { L.opacity = JNum(o, 1); L.opacityHas = true; }
+                    const J* tn = f.Get("tint"); const J* br = f.Get("bright");
+                    if ((tn && Truthy(tn)) || (br && br->t != J::Null)) {
+                        Rgb& R = rgb[li];
+                        if (!R.set) { HexW(L.tint, R.c); for (double& v : R.c) v *= L.bright; R.set = true; }
+                        if (tn && Truthy(tn)) HexW(Str(tn), R.c);
+                        if (br && br->t != J::Null) for (double& v : R.c) v *= JNum(br, 1);
+                    }
+                    const bool posed = L.isModel || !L.keys.empty() || !L.anims.empty();
+                    if (posed) continue;   // (keyframed pictures / models: the editor moves them on top of their keys; not drawn here)
+                    if (const J* s = f.Get("scale"); s && s->t != J::Null) L.scaleOr *= JNum(s, 1), L.scaleQq *= JNum(s, 1);
+                    L.x += Or(f.Get("dx"), 0) * kUpt;
+                    L.y += Or(f.Get("dy"), 0) * kUpt;
+                }
+            } else if (!lasting) continue;
+            else if (tg == "haze") {
+                st.haze.on = true;
+                if (Truthy(f.Get("color"))) st.haze.color = Str(f.Get("color"));
+                if (const J* a = f.Get("amount"); a && a->t != J::Null) st.haze.amount = JNum(a, 0);
+            } else if (tg == "sky") {
+                if (Truthy(f.Get("color"))) st.bg = Str(f.Get("color"));
+            } else if (tg == "light") {
+                const int li = int(Or(f.Get("light"), 1)) - 1;
+                if (li < 0 || li >= int(st.lights.size())) continue;
+                Light& l = st.lights[size_t(li)];
+                if (Truthy(f.Get("color"))) HexW(Str(f.Get("color")), l.col);
+                if (const J* v = f.Get("intensity"); v && v->t != J::Null) { l.off = false; l.intensity = JNum(v, 1); }
+                if (const J* v = f.Get("radius"); v && v->t != J::Null) l.radius = JNum(v, 0);
+            }
+        }
+    }
+    for (size_t li = 0; li < st.layers.size(); li++)   // colour -> tint, brightness 1 (as csFxNow: coarse steps)
+        if (rgb[li].set) {
+            double c[3];
+            for (int k = 0; k < 3; k++) c[k] = std::round(rgb[li].c[k] / 12) * 12;
+            st.layers[li].tint = HexOf(c); st.layers[li].bright = 1;
+        }
+}
+inline bool RenderStageNow(Stage& st, int mode, std::vector<uint8_t>& out, std::string& why);
 inline bool RenderStage(Stage& st, int mode, std::vector<uint8_t>& out, std::string& why) {
+    if (mode < 3) return RenderStageNow(st, mode, out, why);
+    const std::vector<Layer> layers = st.layers;   // (the triggers' changes are for this picture only)
+    const std::vector<Light> lights = st.lights;
+    const Haze haze = st.haze;
+    const std::string bg = st.bg;
+    ApplyFloorFx(st, (mode - 3) / 3 + 1);
+    const bool ok = RenderStageNow(st, mode, out, why);
+    st.layers = layers; st.lights = lights; st.haze = haze; st.bg = bg;
+    return ok;
+}
+inline bool RenderStageNow(Stage& st, int mode, std::vector<uint8_t>& out, std::string& why) {
+    st.fbPrev = mode >= 3 ? (mode - 3) / 3 + 1 : 0;   // (thumb_floor<n>[_plat|_noplat].png: modes 3 (n - 1) + 0 / 1 / 2, the stage after n - 1 breaks)
     Frame fr(st);
     // the camera (csDraw stageOnly): the chosen thumbnail view, else Hero Clash's widest view at the centre
     {
@@ -1522,7 +1661,7 @@ inline bool RenderStage(Stage& st, int mode, std::vector<uint8_t>& out, std::str
         Hex(st.bg, bg, white);
         for (size_t i = 0; i < cv.c.size(); i += 3) { cv.c[i] = float(bg[0]); cv.c[i + 1] = float(bg[1]); cv.c[i + 2] = float(bg[2]); }
     }
-    const bool noPlat = mode == 2;
+    const bool noPlat = mode < 3 ? mode == 2 : (mode - 3) % 3 == 2;
     auto fxL = [&](const Layer& L) {
         if (DebugOnly() >= 0 && L.idx != DebugOnly()) return;
         if (noPlat && L.platform && !L.isModel) return;
@@ -1584,7 +1723,7 @@ inline Stage* Load(const std::wstring& dir, std::string& why) {
 }
 }  // namespace detail
 
-// mode 0 = thumb.png, 1 = thumb_plat.png, 2 = thumb_noplat.png. out = 256*144*4 RGBA8 (straight alpha, opaque), top row first.
+// mode 0 = thumb.png, 1 = thumb_plat.png, 2 = thumb_noplat.png, 3 (n - 1) + 0 / 1 / 2 = thumb_floor<n>.png / thumb_floor<n>_plat.png / thumb_floor<n>_noplat.png (n = 2 .. FloorPictures + 1). out = 256*144*4 RGBA8 (straight alpha, opaque), top row first.
 inline bool Render(const std::wstring& stageDir, int mode, std::vector<uint8_t>& out, std::string& why) {
     detail::Stage* st = detail::Load(stageDir, why);
     if (!st) return false;
@@ -1595,6 +1734,13 @@ inline bool HasPlatforms(const std::wstring& stageDir) {
     std::string why;
     detail::Stage* st = detail::Load(stageDir, why);
     return st && detail::HasPlat(*st);
+}
+// thumb_floor<n>.png (2026-12-21, the stage selector's floor panel; as csFloorThumbs): how many lower floors get a picture - a floor-break
+// stage's breaks; 0 for a playlist stage
+inline int FloorPictures(const std::wstring& stageDir) {
+    std::string why;
+    detail::Stage* st = detail::Load(stageDir, why);
+    return st && st->fbOn && !st->cycle ? st->fbBreaks : 0;
 }
 // frees the last stage's pictures and models
 inline void ClearCache() { detail::Cached().reset(); }

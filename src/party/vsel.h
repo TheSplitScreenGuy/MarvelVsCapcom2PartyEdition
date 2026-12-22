@@ -144,6 +144,8 @@ struct StageView {
     int frames;       // frames since it opened (fade-in)
     int mover;        // player (0..5) who moved / confirmed last, -1 none yet
     int leads[2];     // players steering it (-1 none)
+    int floorN;       // floor panel (2026-12-21): > 1 = open on TabStages(floorTab)[floorIdx] with floorN floors, floorSel the cursor (0 = floor 1)
+    int floorSel, floorTab, floorIdx, floorFrames;
 };
 StageView Stage();
 // The stages this select offers (each stage's "plays" setting vs Hero Clash / not): MvC2 grid cells into out

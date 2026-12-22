@@ -145,9 +145,13 @@ void LogWriteNow(const std::string& text) {
     AcquireSRWLockExclusive(&g_logLock);
     // <game>\logs, or on the dev PC the folder <game>\party_logdir.txt names (logdir.h)
     static std::wstring path;
+    // A fresh log every launch (TheSplitScreenGuy 2026-12-21: "it should really clear it out every time the game
+    // launches"; it had grown to 100 MB): the first write of this run empties the file.
+    static bool fresh = true;
     if (path.empty()) path = partylog::Path(L"party.log");
-    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA | (fresh ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, fresh ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) fresh = false;
     if (f != INVALID_HANDLE_VALUE) {
         DWORD w;
         WriteFile(f, text.data(), (DWORD)text.size(), &w, nullptr);
@@ -2547,7 +2551,27 @@ void ReturnParked() {
             const bool moving = Read<float>(r + 0x78) != 0.f || Read<float>(r + 0x7C) != 0.f;
             bool frozenHit = b[0] && b[5] == 3 && moving && px == lastX[i] && py == lastY[i] && Read<uint8_t>(st + 0x324E6) == 0;
             lastX[i] = px; lastY[i] = py;
+            // A throw between the two teams is a real one, however long (TheSplitScreenGuy 2026-12-21: Rogue's long throw - her
+            // frame and the victim's hold for over 2 s, the check reset Rogue (log: "rec2 (ch 0A) stuck in a throw (+0x05 1,
+            // action 1E)") and the victim walked free, as if it broke out). The stuck throws were between teammates (records of
+            // the same parity: the game's throw code expects the other team and never finishes them). Thrower +0x240 = victim,
+            // victim +0x250 = thrower, both in their throw states: other team -> 10 s before stepping in (a safety net only).
+            int limit = 120;
+            if (throwState) {
+                const uintptr_t other = Read<uintptr_t>(r + (b[5] == 2 ? 0x250 : 0x240));
+                for (int t = 0; t < 6; t++) {
+                    const uintptr_t ro = Rec(st, t);
+                    if (t == i || !other || ro != other || !Read<uint8_t>(ro)) continue;
+                    const bool linked = Read<uintptr_t>(ro + (b[5] == 2 ? 0x240 : 0x250)) == r &&
+                                        Read<uint8_t>(ro + 5) == (b[5] == 2 ? 1 : 2);
+                    if (linked && (t & 1) != (i & 1)) limit = 600;
+                }
+            }
             still[i] = (throwState || frozenHit) && sig == lastSig[i] ? still[i] + 1 : 0;
+            if (throwState && still[i] < limit && still[i] >= 120) still[i] = 119;   // (a real throw: hold below the 2 s mark)
+            static int realHeld[6] = {};
+            realHeld[i] = throwState && limit > 120 && sig == lastSig[i] ? realHeld[i] + 1 : 0;
+            if (realHeld[i] >= limit) still[i] = 120;   // (10 s frozen even so: stuck after all)
             lastSig[i] = sig;
             bool stuck = false;
             if (b[0]) {
@@ -2558,6 +2582,7 @@ void ReturnParked() {
                     Log("clash: rec%d (ch %02X) stuck in a %s (+0x05 %d, action %02X) for 2 s", i, b[1], b[5] == 3 ? "frozen hit" : "throw", b[5], b[0x280]);
                 stuck = true;
                 still[i] = 0;
+                realHeld[i] = 0;
             }
             hidden[i] = 0;
             float keepX = Read<float>(r + 0x50);
@@ -2648,6 +2673,106 @@ void Lives() {
         Log("clash: respawn crashed (caught)");
     }
 }
+// Abyss forms stuck mid-fight (TheSplitScreenGuy 2026-12-20: Abyss 3 went into a pose - his win pose or a three-headed one -
+// in the middle of a Hero Clash and stayed in it the whole match). The boss code waits for things a free-for-all never
+// gives it (an opponent team's next point, the round's end). During the fight (phase 4) an Abyss form in its win pose
+// (action 0x15, seen 2026-12-21 in abysstest: s5 0 / action 15 at the real win) or holding any move with the same
+// animation frame for 4 s is put back to neutral (the game's own action 0, as Respawn does).
+void AbyssUnstick() {
+    static uint32_t lastSig[6] = {};
+    static int still[6] = {};
+    uintptr_t st = 0;
+    __try {
+        st = g_ffa && g_pointFix && FightPhase() ? Read<uintptr_t>(game::kStatePtr) : 0;
+        for (int i = 0; i < 6; i++) {
+            const uintptr_t r = st ? Rec(st, i) : 0;
+            if (!r || !Read<uint8_t>(r) || !vsel::IsBoss(Read<uint8_t>(r + 1)) || !Read<uint16_t>(r + game::kCharHealth)) { still[i] = 0; continue; }
+            uint8_t* b = reinterpret_cast<uint8_t*>(r);
+            const uint8_t act = b[0x280];
+            const uint32_t sig = uint32_t(act) | uint32_t(b[5]) << 8 | uint32_t(b[0x1A0]) << 16 | uint32_t(b[0x1A1]) << 24;
+            still[i] = act && b[5] != 2 && !b[0x310] && sig == lastSig[i] ? still[i] + 1 : 0;
+            lastSig[i] = sig;
+            // (the editor: Abyss 3's animation group 21 = its win poses, one ending on frame 183 held 255 ticks)
+            const bool winPose = (act == 0x15 || (b[1] == 0x1A && b[0x1A1] == 21)) && b[5] == 0;
+            // (TheSplitScreenGuy 2026-12-21: no "held one frame too long" rule - some frames legitimately hold; only the win pose)
+            if (!winPose) continue;
+            Log("clash: rec%d (ch %02X) in its win pose mid-fight (state %u, action %02X, anim %u/%u) -> back to neutral", i, b[1],
+                b[5], act, b[0x1A1], b[0x1A0]);
+            b[5] = 0;
+            reinterpret_cast<void (*)(uintptr_t, uint8_t)>(0x140635AD0)(r, 0);
+            still[i] = 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Hero Clash results (TheSplitScreenGuy 2026-12-20: "placings + stats"): per record, from the fight's start (phase 4) on,
+// damage taken (every health drop, each life counted), lives lost, and when it was out for good (health 0, no life left).
+// The places: still standing by lives + health (as selui WinningRecord), then the out ones, last out first.
+struct Stat { bool seat = false; int dmg = 0, livesLost = 0, outOrder = 0, prevHp = -1, startHp = 0, lives = 0; };   // lives: extra lives left, as last seen in the fight (Lives() refills them after it)
+Stat g_stat[6];
+int g_outCount = 0;
+void Stats() {
+    uintptr_t st = 0;
+    int ph = 0;
+    __try {
+        st = g_ffa && g_pointFix && InMatch() ? Read<uintptr_t>(game::kStatePtr) : 0;
+        ph = st ? Read<uint8_t>(st + 0x324E0) : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        st = 0;
+    }
+    // (kept after the fight: the winner screen reads them; cleared at the next fight's first frame)
+    static bool before = true;
+    if (!st || ph != 4) { if (st && ph < 4) before = true; return; }
+    if (before) {
+        before = false;
+        for (int i = 0; i < 6; i++) g_stat[i] = Stat();
+        g_outCount = 0;
+    }
+    __try {
+        for (int i = 0; i < 6; i++) {
+            Stat& s = g_stat[i];
+            const uintptr_t r = Rec(st, i);
+            const int hp = Read<uint16_t>(r + game::kCharHealth);
+            if (s.prevHp < 0) {   // first fight frame: who is in
+                s.seat = Read<uint8_t>(r) != 0 && hp > 0;
+                s.prevHp = hp; s.startHp = hp;
+                continue;
+            }
+            if (!s.seat) continue;
+            if (hp < s.prevHp) {
+                s.dmg += s.prevHp - hp;
+                if (hp == 0) {
+                    if (selgame::ClashLivesLeft(i) > 0) s.livesLost++;
+                    else if (!s.outOrder) { s.livesLost++; s.outOrder = ++g_outCount; }
+                }
+            }
+            s.prevHp = hp;
+            s.lives = selgame::ClashLivesLeft(i);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+}  // namespace clash
+// For selui's results table: record r's place (1 = winner; 0 = not in this fight), damage taken, health left, lives left.
+bool ClashResultImpl(int r, int* place, int* dmg, int* hp, int* lives) {
+    using namespace clash;
+    if (r < 0 || r >= 6 || !g_stat[r].seat) return false;
+    // (the health / lives seen in the fight's last frame: after it the game and Lives() change them)
+    int score[6];
+    for (int i = 0; i < 6; i++) {
+        const int h = g_stat[i].prevHp > 0 ? g_stat[i].prevHp : 0;
+        // still in: lives x 144 + health (a big base above any out one); out: the later out, the higher
+        score[i] = !g_stat[i].seat ? -1 : g_stat[i].outOrder ? g_stat[i].outOrder : 100000 + g_stat[i].lives * 144 + h;
+        if (i == r) *hp = h;
+    }
+    int p = 1;
+    for (int i = 0; i < 6; i++) if (i != r && score[i] > score[r]) p++;
+    *place = p;
+    *dmg = g_stat[r].dmg;
+    *lives = g_stat[r].lives;
+    return true;
+}
+namespace clash {
 void Force() {
     UndoHandOver();
     if (g_meterOn && InMatch()) {
@@ -2665,6 +2790,8 @@ void Force() {
     ClearKoed();
     ReturnParked();
     Lives();
+    Stats();
+    AbyssUnstick();
     KeepInView();
     if (!g_hold && !g_order0) return;
     if (!Enabled()) { g_hold = g_order0 = false; return; }
@@ -3689,6 +3816,10 @@ void Poll() {
             g_shiftY = static_cast<int>(pv) / 100.f;
         } else if (sscanf_s(line, "sprk %d", reinterpret_cast<int*>(&pv)) == 1) {
             g_sprYK = static_cast<int>(pv) / 100.f;
+        } else if (sscanf_s(line, "vanillawin %u", &pv) == 1) {   // test: the game's own win logo (screenshots vs ours)
+            selui::SetVanillaWin(pv != 0);
+        } else if (sscanf_s(line, "winstyle %u", &pv) == 1) {   // test: MvC2-style win text (until the user approves it)
+            selui::SetWinStyle(pv != 0);
         } else if (sscanf_s(line, "panel %u", &pv) == 1) {
             g_panel = pv != 0;
         } else if (sscanf_s(line, "ko %u", &pv) == 1 && pv < 6) {   // ko <record 0-5>: that fighter at 0 health (test)
@@ -5332,6 +5463,49 @@ void PartySetPlatforms(const float* p, int n) {
     if (n != clash::g_platN) for (int& d : clash::g_platDrop) d = -1;
     clash::g_platN = n;   // (Hero Clash only, TheSplitScreenGuy 2026-12-13: clash::PlatformFloor from the fighter-frame hook)
 }
+// A regular match on a custom stage: the camera held inside the stage's Hero Clash limits (TheSplitScreenGuy 2026-12-21: first
+// "limited by the max width", then "clamp the regular camera by the stage end instead"). The game's stage walls
+// S+0x69A0 / 69A4 (base stages +-1280; its camera target is held 320 inside them - camera x -960 at the -1280 wall -
+// and the fighters inside the screen) pulled in to the stage's ends as Hero Clash uses them:
+//  - "stageWidth" wider than the widest view (Hero Clash pans): stageCenter -/+ stageWidth / 2 (the editor's red lines);
+//  - else "maxWidth" under 1920: -/+ maxWidth / 2 around x 0 (the cyan box);
+//  - else (none, or 1920 = the editor's "no limit", stored by ~50 stages): the game's own walls.
+// Never wider than the match's own walls. Called every frame by customstage (normal match slot) with the applied
+// stage's values (all 0 = none): the walls the match started with come back when a stage without limits takes over
+// (Danger Room) and are forgotten between matches (the game sets them per stage).
+void PartyRegularWalls(float mw, float sw, float sc) {
+    static bool set = false;
+    static float origLo = 0.f, origHi = 0.f;
+    if (!InMatch()) { set = false; return; }
+    if (g_mode != Mode::Party || Online() || clash::Enabled()) return;
+    __try {
+        const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
+        if (!st) return;
+        float& lo = *reinterpret_cast<float*>(st + 0x69A0);
+        float& hi = *reinterpret_cast<float*>(st + 0x69A4);
+        const float view = mw >= 640.f && mw < 1920.f ? mw : 1920.f;   // Hero Clash's widest view (StageLimits)
+        float wlo = 0.f, whi = 0.f;
+        const char* why = nullptr;
+        if (sw > view + 1.f) { wlo = sc - sw * 0.5f; whi = sc + sw * 0.5f; why = "Stage width"; }
+        else if (view < 1920.f) { wlo = -view * 0.5f; whi = view * 0.5f; why = "Max width"; }
+        if (!why) {   // no limits: the match's own walls back
+            if (set) { lo = origLo; hi = origHi; set = false; Log("regular camera: stage walls back to %.0f..%.0f", lo, hi); }
+            return;
+        }
+        if (!set) {
+            if (!(lo < -320.f && hi > 320.f && lo > -10000.f && hi < 10000.f)) return;   // not a fight's walls yet
+            origLo = lo; origHi = hi; set = true;
+        }
+        float nlo = origLo > wlo ? origLo : wlo, nhi = origHi < whi ? origHi : whi;
+        if (nhi - nlo < 640.f) { nlo = origLo; nhi = origHi; }   // (less than one screen left: keep the game's)
+        if (lo != nlo || hi != nhi) {
+            lo = nlo; hi = nhi;
+            Log("regular camera: stage walls %.0f..%.0f (the stage's %s; Max width %.0f, Stage width %.0f, centre %.0f; the match's own %.0f..%.0f)",
+                nlo, nhi, why, mw, sw, sc, origLo, origHi);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 bool PartyFloorLift(float lift) {
     // Regular match (TheSplitScreenGuy 2026-12-16): the camera-update hook alone; the game's camera height is held from here on
     // (clash::RegFallCam) and rides the fall like the Hero Clash camera.
@@ -5366,6 +5540,9 @@ bool PartyFloorLift(float lift) {
             uint8_t& s5 = *reinterpret_cast<uint8_t*>(r + 5);
             const bool assist = !clash::g_dynCam && *reinterpret_cast<uint8_t*>(r + 0x569) != 0;
             const bool thrower = s5 == 1 && *reinterpret_cast<uint8_t*>(r + 0x280) == 0x1E;
+            // (TheSplitScreenGuy 2026-12-20: Abyss 3 stayed up in the sky at a break) the Abyss forms have no fall of their own: lifted,
+            // their move code never brings them down. Their move is left alone; PartyFallDrive moves them down itself.
+            if (vsel::IsBoss(*reinterpret_cast<uint8_t*>(r + 1))) continue;
             if (grounded && (s5 == 1 || s5 == 3) && !assist && !thrower && !*reinterpret_cast<uint8_t*>(r + 0x310)) s5 = 0;
             if (s5 == 0) {
                 *reinterpret_cast<uint8_t*>(r + 6) = 1;
@@ -5431,7 +5608,7 @@ void PartyFallGravity(float k) {
 // curve's speed, so MvC2 does the landing. Data only (record y / speed / gravity): no game code is changed.
 namespace falldrive {
 constexpr float kDriveC = 0.5f, kOwnGrav = 0.8036f;
-struct D { bool on = false; float y = 0.f, v = 0.f; };
+struct D { bool on = false, boss = false; float y = 0.f, v = 0.f, ownG = 0.f; };
 D g_d[6];
 float g_steps = 1.f;   // game steps per drawn frame (average)
 bool g_stepsKnown = false;
@@ -5457,10 +5634,20 @@ void PartyFallDrive(int phase, float k) {
             float& vy = *reinterpret_cast<float*>(r + 0x7C);
             float& g = *reinterpret_cast<float*>(r + 0x88);
             const bool alive = *reinterpret_cast<uint8_t*>(r) && *reinterpret_cast<uint16_t*>(r + game::kCharHealth) != 0;
-            if (phase == 0) { if (d.on && alive) Release(r, d); d.on = false; continue; }
-            if (phase == 1) {
+            if (phase == 0) {
+                if (d.on && d.boss) { if (alive) { y = 0.f; vy = 0.f; g = d.ownG; } d.on = false; d.boss = false; continue; }   // (an Abyss form: put on the floor)
+                if (d.on && alive) Release(r, d);
                 d.on = false;
+                continue;
+            }
+            if (phase == 1) {
+                d.on = false; d.boss = false;
                 if (i == 0) { g_steps = 1.f; g_stepsKnown = false; }
+                if (alive && y >= 1.f && vsel::IsBoss(*reinterpret_cast<uint8_t*>(r + 1))) {   // an Abyss form (PartyFloorLift): always moved by us
+                    d.on = true; d.boss = true; d.y = y; d.v = 0.f; d.ownG = g;
+                    g = 0.f; vy = 0.f;
+                    continue;
+                }
                 // (only heroes the lift put into the game's plain fall: action 03, no speed of their own)
                 if (!alive || y < 1.f || *reinterpret_cast<uint8_t*>(r + 0x280) != 3 || vy != 0.f) continue;
                 d.on = true; d.y = y; d.v = 0.f;
@@ -5468,6 +5655,14 @@ void PartyFallDrive(int phase, float k) {
                 continue;
             }
             if (!d.on) continue;
+            if (d.boss) {   // an Abyss form: the same curve every frame, down to the floor (no game fall to hand it to)
+                if (!alive) { d.on = false; d.boss = false; continue; }
+                d.v += kOwnGrav * k * g_steps * g_steps;
+                const float ny = d.y - d.v;
+                if (ny <= 0.f) { y = 0.f; vy = 0.f; g = d.ownG; d.on = false; d.boss = false; continue; }
+                d.y = ny; y = ny; vy = 0.f; g = 0.f;
+                continue;
+            }
             if (!alive || g != 0.f || vy != -kDriveC) { if (alive) Release(r, d); d.on = false; continue; }
             const float moved = d.y - y;   // what the game's own steps did since our last write
             const float steps = moved / kDriveC;
@@ -5507,3 +5702,5 @@ void PartySetFallCam(float c) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+// selui's results table (Hero Clash): ClashResultImpl, given outside the file's anonymous namespace
+bool ClashResult(int r, int* place, int* dmg, int* hp, int* lives) { return ClashResultImpl(r, place, dmg, hp, lives); }

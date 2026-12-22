@@ -146,8 +146,9 @@ int g_cGen[vsel::kInstances] = {-1, -1, -1};
 int g_cPage[vsel::kInstances] = {-1, -1, -1};
 bool CustomAtlas(int tab, int start) {
     const auto& list = vsel::TabStages(tab);   // the ones offered in this mode, in this tab
-    // (Hero Clash: a stage with platforms shows thumb_plat.png / thumb_noplat.png, as the match will look with PLATFORMS ON / OFF)
-    const bool hcT = selgame::HeroClash(), noPlat = hcT && !customstage::PlatformsOn();
+    // (a stage with platforms shows thumb_plat.png / thumb_noplat.png, as the match will look: Hero Clash with PLATFORMS ON /
+    // OFF; regular matches have none (2026-12-21, customstage::PlatformsHidden), so thumb_noplat.png there)
+    const bool noPlat = !selgame::HeroClash() || !customstage::PlatformsOn();
     const int gen = ((customstage::ListGen() * 4 + (selgame::HeroClash() ? 1 : 0) + (noPlat ? 2 : 0)) * 64 + tab) * 4096 + (tab == vsel::kTabFav ? vsel::FavGen() % 4096 : 0),
               k = vsel::Instance();
     void* obj = gfx::EngineTexture(kCustomTex);
@@ -161,7 +162,7 @@ bool CustomAtlas(int tab, int start) {
         const size_t i = size_t(start + c);
         if (i >= list.size() || list[i].thumb.size() != size_t(kTW) * kTH) continue;
         const auto& alt = noPlat ? list[i].thumbOff : list[i].thumbOn;
-        const auto& th = hcT && alt.size() == size_t(kTW) * kTH ? alt : list[i].thumb;
+        const auto& th = alt.size() == size_t(kTW) * kTH ? alt : list[i].thumb;
         const int ox = (c % kCols) * kTW, oy = (c / kCols) * kTH;
         for (int y = 0; y < kTH; y++)
             for (int x = 0; x < kTW; x++)
@@ -169,6 +170,47 @@ bool CustomAtlas(int tab, int start) {
     }
     if (!gfx::Write(obj, img)) { g_cTexObj[k] = nullptr; return false; }
     g_cTexObj[k] = obj; g_cGen[k] = gen; g_cPage[k] = start;
+    return true;
+}
+
+// Floor panel (TheSplitScreenGuy 2026-12-21): one picture per floor of the picked floor-break stage (thumb_floor<n>.png; floor 1
+// and a floor without its own picture use the stage's selector picture), up to 18 in one atlas.
+constexpr uint32_t kFloorTex = 0xFEE;
+void* g_fTexObj[vsel::kInstances] = {};
+std::string g_fKey[vsel::kInstances];
+bool FloorAtlas(const customstage::Entry& e, bool* own) {
+    const bool noPlat = !selgame::HeroClash() || !customstage::PlatformsOn();
+    const int k = vsel::Instance();
+    const std::string key = e.id + "|" + std::to_string(customstage::ListGen()) + (noPlat ? "|n" : "|p");
+    void* obj = gfx::EngineTexture(kFloorTex);
+    const size_t n = size_t(kTW) * kTH;
+    // (a floor's own picture: _noplat / _plat as the platforms are now, else the plain one)
+    auto pic = [&](int f) -> const std::vector<uint32_t>* {
+        if (f <= 0) return nullptr;
+        const auto& alt = noPlat ? e.floorThumbOff : e.floorThumbOn;
+        if (size_t(f) < alt.size() && alt[size_t(f)].size() == n) return &alt[size_t(f)];
+        if (size_t(f) < e.floorThumb.size() && e.floorThumb[size_t(f)].size() == n) return &e.floorThumb[size_t(f)];
+        return nullptr;
+    };
+    for (int f = 0; f < e.floorN && f < kCols * kRows; f++) own[f] = pic(f) != nullptr;
+    if (obj && obj == g_fTexObj[k] && g_fKey[k] == key) return true;
+    if (!obj) obj = gfx::CreateTexture(kFloorTex, kAtlasW, kAtlasH);
+    if (!obj) return false;
+    gfx::Image img;
+    img.width = kAtlasW; img.height = kAtlasH;
+    img.px.assign(size_t(kAtlasW) * kAtlasH, 0xFF382A2A);
+    const auto& alt = noPlat ? e.thumbOff : e.thumbOn;
+    const auto& top = alt.size() == n ? alt : e.thumb;
+    for (int f = 0; f < e.floorN && f < kCols * kRows; f++) {
+        const auto& th = own[f] ? *pic(f) : top;
+        if (th.size() != n) continue;
+        const int ox = (f % kCols) * kTW, oy = (f / kCols) * kTH;
+        for (int y = 0; y < kTH; y++)
+            for (int x = 0; x < kTW; x++)
+                img.px[size_t(kAtlasH - 1 - (oy + y)) * kAtlasW + ox + x] = th[size_t(y) * kTW + x] | 0xFF000000u;
+    }
+    if (!gfx::Write(obj, img)) { g_fTexObj[k] = nullptr; return false; }
+    g_fTexObj[k] = obj; g_fKey[k] = key;
     return true;
 }
 
@@ -620,6 +662,71 @@ void Draw(float boost) {
         x += TextW("PLATFORMS", fpx) + fpx * 3;
         const bool on = customstage::PlatformsOn();
         Chip(x, fy, on ? "ON" : "OFF", fpx, on ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
+    }
+
+    // The floor panel over it all (TheSplitScreenGuy 2026-12-21): the picked floor-break stage's floors, A starts the match there.
+    const auto& flist = vsel::TabStages(v.floorTab);
+    if (v.floorN > 1 && v.floorIdx >= 0 && v.floorIdx < int(flist.size())) {
+        const auto& e = flist[size_t(v.floorIdx)];
+        const int n = (std::min)(v.floorN, kCols * kRows), cols = (std::min)(n, kCols), rows = (n + kCols - 1) / kCols;
+        const float fa = (std::min)(1.f, (v.floorFrames + 1) / 6.f);
+        Q(x0, y0, x0 + pw, y0 + ph, Alpha(0xC8000000, fa));
+        const float lh = 2.2f * s * 9.f + 10.f, cellH = TH + lh + 14.f, bw = cols * CW - (CW - TW) + 2 * kPad;
+        const float bh = kPad + 64.f + rows * cellH + 56.f + kPad;
+        const float bx = (kAreaW - bw) / 2.f, by = (kAreaH - bh) / 2.f;
+        Q(bx - 4, by - 4, bx + bw + 4, by + bh + 4, Alpha(hi, fa));
+        Q(bx, by, bx + bw, by + bh, Alpha(kPanelBg, fa));
+        if (fa >= 0.99f) {
+            std::string nm = e.name;
+            for (auto& ch : nm) ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
+            const std::string head = "START ON WHICH FLOOR?";
+            T(bx + kPad, by + kPad, head.c_str(), 3.2f, 0xFFFFFFFF);
+            float npx = 2.4f;
+            const float room = bw - 2 * kPad - TextW(head.c_str(), 3.2f) - 30.f;
+            while (npx > 1.6f && TextW(nm.c_str(), npx) > room) npx -= 0.1f;
+            while (!nm.empty() && TextW(nm.c_str(), npx) > room) nm.pop_back();
+            T(bx + bw - kPad - TextW(nm.c_str(), npx), by + kPad + (3.2f - npx) * 3.5f, nm.c_str(), npx, kGold);
+            Q(bx + kPad, by + kPad + 40.f, bx + bw - kPad, by + kPad + 43.f, 0xFF404050);
+            bool own[kCols * kRows] = {};
+            const bool fat = FloorAtlas(e, own);
+            const float gy0 = by + kPad + 64.f;
+            for (int f = 0; f < n; f++) {
+                const float cx = bx + kPad + (f % kCols) * CW, cy = gy0 + (f / kCols) * cellH;
+                const bool sel = f == v.floorSel;
+                Q(cx, cy, cx + TW, cy + TH, kPlate);
+                if (fat) {
+                    const float u0 = float((f % kCols) * kTW) / kAtlasW, u1 = float((f % kCols + 1) * kTW) / kAtlasW;
+                    const float vt = 1.f - float((f / kCols) * kTH) / kAtlasH, vb = 1.f - float((f / kCols + 1) * kTH) / kAtlasH;
+                    overlay::TexQuadUV(X(cx), Y(cy), X(cx + TW), Y(cy + TH), kFloorTex, sel ? 0xFFFFFFFF : 0xFF909090, u0, vt, u1, vb);
+                }
+                if (f > 0 && !own[f]) {   // (no picture of this floor yet: the stage's own, its number big over it)
+                    char big[8]; snprintf(big, sizeof(big), "%d", f + 1);
+                    Q(cx, cy, cx + TW, cy + TH, 0x90000000);
+                    TC(cx + TW / 2, cy + TH / 2 - 3.5f * 8.f * s, big, 8.f * s, sel ? kGold : 0xFFB0B0C0);
+                }
+                char lab[24]; snprintf(lab, sizeof(lab), f == 0 ? "FLOOR 1 TOP" : f == n - 1 ? "FLOOR %d BOTTOM" : "FLOOR %d", f + 1);
+                T(cx, cy + TH + 8, lab, 2.2f * s, sel ? 0xFFFFFFFF : 0xFFA0A0B0);
+                if (sel) Frame(cx - 5, cy - 5, cx + TW + 5, cy + TH + 5, 4.f, hi);
+            }
+            const float qy = by + bh - kPad - fpx * 11;
+            float qx = bx + kPad;
+            Chip(qx, qy, "A", fpx, 0xFF60D060, 0xFF000000, &w);
+            qx += w + fpx * 2;
+            T(qx, qy + fpx * 2, "START HERE", fpx, 0xFFFFFFFF);
+            qx += TextW("START HERE", fpx) + fpx * 8;
+            Chip(qx, qy, "B", fpx, 0xFFE06060, 0xFF000000, &w);
+            qx += w + fpx * 2;
+            T(qx, qy + fpx * 2, "BACK", fpx, 0xFFFFFFFF);
+            if (selgame::HeroClash() && v.floorTab != customstage::kTabDangerRoom) {   // Y: platforms on / off here too (TheSplitScreenGuy 2026-12-21)
+                qx += TextW("BACK", fpx) + fpx * 8;
+                Chip(qx, qy, "Y", fpx, 0xFFE0C040, 0xFF000000, &w);
+                qx += w + fpx * 2;
+                T(qx, qy + fpx * 2, "PLATFORMS", fpx, 0xFFFFFFFF);
+                qx += TextW("PLATFORMS", fpx) + fpx * 3;
+                const bool pon = customstage::PlatformsOn();
+                Chip(qx, qy, pon ? "ON" : "OFF", fpx, pon ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
+            }
+        }
     }
 }
 

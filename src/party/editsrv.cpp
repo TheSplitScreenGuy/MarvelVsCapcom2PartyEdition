@@ -1748,7 +1748,10 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
     }
     // POST /api/settings/shaderDebug/0|1|2|3 -> debug view of the fighter shader (not saved; testing)
     if (post && path.rfind("/api/settings/shaderDebug/", 0) == 0) {
-        shaderfx::SetDebug(atoi(path.c_str() + strlen("/api/settings/shaderDebug/")));
+        const int dv = atoi(path.c_str() + strlen("/api/settings/shaderDebug/"));
+        if (dv == 99) shaderfx::RequestTrace();   // 99: log the next frame's draws (as Ctrl+F7)
+        else if (dv == 98) shaderfx::RequestSeq(300);   // 98: the draw order of the next 300 frames
+        else shaderfx::SetDebug(dv);
         ReplyText(c, 200, "ok", "text/plain");
         return;
     }

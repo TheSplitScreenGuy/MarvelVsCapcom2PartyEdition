@@ -454,6 +454,14 @@ its picture) and press Import. The copies land right below the selected layer, w
 copies are resized to fit this one. Two options: bring the lights fixed to those layers, and the triggers that only
 move those layers. To make borrowed art match its new home, use the layer's **Tint** and **Brightness**.
 
+## The regular camera stops at the stage's ends (2026-12-21)
+The Stage tab's camera section is now called **Camera** (it was "Hero Clash camera"), because its limits now apply to
+regular matches too. In a regular match the camera (and the fighters) stop at the stage's ends:
+- when **Stage width** is wider than Max width: at the red lines (Stage width, moved by Stage centre);
+- otherwise: at the edges of the **Max width** box (the cyan box, centred on the stage's middle; the regular view shows
+  640 at a time, so 640 = no scrolling);
+- no limits set (or Max width 1920 with no wider Stage width): the game's usual limits.
+
 ## Letting the camera travel across a wide stage
 On the Stages page, **Stage width** (next to Max width) is how far left and right the camera and the fighters can
 go in Hero Clash. Leave it empty and the fight stays inside one view (Max width). Make it wider than Max width and
@@ -467,7 +475,7 @@ number and drag left / right. Hold **Shift** while dragging for fine steps (a te
 the slider too. A plain click on the number still lets you type a value.
 
 ## Seeing Max width and Stage width
-Both are in the **Hero Clash camera** section of the Stage tab. Switch the preview to **Hero Clash**: a cyan dashed box shows the widest view the camera allows (Max width), and red
+Both are in the **Camera** section of the Stage tab. Switch the preview to **Hero Clash**: a cyan dashed box shows the widest view the camera allows (Max width), and red
 lines mark the stage's ends (Stage width) - the camera pans between them, and the darker area past them is never
 seen in a fight. Turn on **Follow camera** and drag the fighters' anchor to watch the camera move inside those limits.
 
@@ -718,7 +726,7 @@ Heroes stage). In the editor: **Drawn behind fighters** in the layer card's tick
   light (Light height) makes them long enough to climb it.
 ## Breaking floor (stage Advanced)
 Turn on "Breaking floor" to make the ground crack after hard landings and break, dropping the fighters to the next floor.
-- Hits: hard landings per break. Floors: how many breaks. Drop: how far each floor is below the last. Lift / Gap / Wait: fall height, time between counted landings, longest wait for lying heroes.
+- Hits: hard landings per break. Breaks: how many breaks (2 breaks = three floors; stage.json "breaks", old name "floors"). Drop: how far each floor is below the last. Lift / Gap / Wait: fall height, time between counted landings, longest wait for lying heroes.
 - Name triggers "Floor crack N-h", "Floor break N", "Floor landed N" to add effects; the Fire button on "Floor break N" forces a real break in a test match.
 - Each layer has "Floor break move": 1 moves with the floors, 0.5 for a far sky, 0 stays put (crack overlays).
 - "Preview floor" shows the stage as it looks after that many breaks.
@@ -871,3 +879,12 @@ There is a second installer for the Deck: **MvC2PartySetup-SteamDeck** (one file
 
 ## Game settings: Advanced / performance (2026-12-20)
 Four ways of drawing that mostly matter for speed on the Steam Deck. Leave them on Automatic: the PC gets the safe ones (no fighter after-image), the Steam Deck the fast ones. Change one only to compare: "Don't wait for the graphics chip each frame" is the big one on the Deck (60 fps without a fixed GPU clock). If fighters show a faint ghost on PC with shaders on, check that "Keep the fighter-light mask on between draws" is off. Saved in party.ini [debug]; the game picks a change up within 10 seconds.
+
+## Start a match on a lower floor (2026-12-21)
+
+- On the stage selector, pick a stage with floor breaks (Steelrise, Squarewood Dig, ...). A panel opens with one picture per floor.
+- Left / Right picks the floor, A starts the match there, B goes back to the stages. The choice isn't remembered: the next time the panel starts on floor 1.
+- The skipped floors are passed at once: no fall, no debris or sounds, but their lasting changes (a hole in the road, new railings, other lights) are already there. The breaks below still work.
+- The Danger Room has its own START FLOOR row (Floor 1 / Random floor).
+- In Hero Clash, Y in the panel turns the platforms on / off (as on the selector); the floor pictures follow.
+- Stage makers: the editor saves the floor pictures (thumb_floor2.png, thumb_floor3.png, ..., and with platforms also thumb_floor2_plat.png / thumb_floor2_noplat.png) with the stage's other selector pictures, drawn with the "Preview floor" view and the floors above's crack / break / landing triggers already done (so the Rocky Mountains' rapids and Gravenholt Manor's library and crypt show). The installer draws the same pictures for the stages it rebuilds.

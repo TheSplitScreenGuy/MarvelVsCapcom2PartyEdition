@@ -147,36 +147,46 @@ float UpAt(int2 q, int2 s, int st, float sm) {
     return saturate(g / sqrt(g * g + 1.0));
 }
 
-float4 psLight(VSOut i) : SV_Target {
+// Pass 2 is drawn twice (2026-12-21, the fighter "after image" fix):
+//   mode 0 (psLight): the light as a multiplier of the target itself - blend DEST_COLOR + SRC_COLOR = target x 2 x src,
+//            so src = (light) / 2. The colours come from the live target, never from the copy (tScene): a copy that
+//            lagged a few frames behind painted old frames into the fighters (black "ghosts" in old poses).
+//   mode 1 (psSnow): glacier snow over the lit fighters, alpha-blended (= lerp(lit, snow, a)); the snow piled just
+//            outside the sprite too (alpha 1).
+// The copy is still read for the bevel's part edges and brightness detail (psHeight), where a late frame only
+// shifts the shading a little for that frame. Debug views 2 / 3 replace the colour (shaderfx draws them unblended).
+float4 Shade(VSOut i, int mode) {
     int2 s = Size();
     int2 p = int2(i.pos.xy);
-    if (i.pos.y > gExtra.y) discard;   // the Hero Clash panel stays as it is
+    if (i.pos.y > gExtra.y) { discard; return 0.0; }   // the Hero Clash panel stays as it is
     float sc = max(gCommon.z, 1.0);
     float sm = clamp(gExtra.x, 1.0, 4.0);   // smoothing: measure the slopes over sm texels
     int st = max(int(round(sc * sm)), 1);
     if (MaskAt(p, s) < 0.5) {
+        if (mode == 0) { discard; return 0.0; }
         // Snow piled on top (TheSplitScreenGuy 2026-11-26: "have the snow on the characters increase the outline of the
         // character by a couple pixels, to make it seem like the snow is on top of them"): just outside the sprite,
         // above a snowy top edge, 1..2 sprite texels thick by column (anchored to the fighter), with a good coat only
-        if (gSnow.x <= 0.001) discard;
+        if (gSnow.x <= 0.001) { discard; return 0.0; }
         float amt, ax;
         NearestSnow(i.pos.x, amt, ax);
-        if (amt < 0.35) discard;
+        if (amt < 0.35) { discard; return 0.0; }
         float col = floor((i.pos.x - ax) / sc);
         float hc = frac(sin(col * 7.31 + 2.7) * 43758.5453);
         float thick = (hc < 0.5 ? 1.0 : 2.0) * saturate((amt - 0.35) / 0.45 + 0.34);   // sprite texels
         int maxk = int(round(thick * sc));
         float lo = lerp(0.34, 0.2, amt), hi = lerp(0.5, 0.42, amt);
+        bool pile = false;
         [loop] for (int k = 1; k <= 12; k++) {
             if (k > maxk) break;
             int2 q = p + int2(0, k);
             if (MaskAt(q, s) > 0.5) {
-                if (smoothstep(lo, hi, UpAt(q, s, st, sm)) > 0.5)
-                    return float4(float3(0.86, 0.91, 0.98) * clamp(gExtra.z + 0.25, 0.75, 1.05), 1.0);
+                pile = smoothstep(lo, hi, UpAt(q, s, st, sm)) > 0.5;
                 break;
             }
         }
-        discard;
+        if (!pile) { discard; return 0.0; }
+        return float4(float3(0.86, 0.91, 0.98) * clamp(gExtra.z + 0.25, 0.75, 1.05), 1.0);
     }
     float h0 = tHeight.Load(int3(p, 0));
     // Sobel over +-sm texels; divided by sm so slopes stay per texel (heights are per texel, as in the editor)
@@ -255,10 +265,13 @@ float4 psLight(VSOut i) : SV_Target {
     float3 ambTint = gAmbient.rgb / max(Lum(gAmbient.rgb), 1e-3);
     float3 f = bright * lerp(float3(1, 1, 1), lerp(float3(1, 1, 1), lightTint, 0.55) * 1.1, litAmt);
     f *= lerp(float3(1, 1, 1), lerp(float3(1, 1, 1), ambTint, 0.5), shadeAmt);
-    float3 c = SceneAt(p);
-    if (gCommon.y > 1.5 && gCommon.y < 2.5) return float4(n * 0.5 + 0.5, 1.0);   // debug 2: the normals
-    if (gCommon.y > 2.5) return float4(h0 / (gNormal.x * 2.0 + 7.0).xxx, 1.0);   // debug 3: the height
-    float3 outc = saturate(c * (f + caust));
+    if (mode == 0) {
+        if (gCommon.y > 1.5 && gCommon.y < 2.5) return float4(n * 0.5 + 0.5, 1.0);   // debug 2: the normals
+        if (gCommon.y > 2.5 && gCommon.y < 3.5) return float4(h0 / (gNormal.x * 2.0 + 7.0).xxx, 1.0);   // debug 3: the height
+        return float4(saturate((f + caust) * 0.5), 1.0);   // x 2 x target in the blend (up to 2x brighter)
+    }
+    float snowA = 0.0;
+    float3 snowCol = 0.0;
     // Snow (glacier; TheSplitScreenGuy 2026-11-26: "snow, but using the normal map to add it to the pixels facing upward"):
     // parts whose normal points up (screen y is down: -n.y) - tops of heads, shoulders, brims, forearms - turn a
     // lit, slightly blue white. Snapped to three levels so it reads as pixel art, not a smooth gradient.
@@ -294,9 +307,13 @@ float4 psLight(VSOut i) : SV_Target {
             }
             a = max(a, drip * 0.7) * gSnow.x * sqrt(amt);
             a = floor(a * 3.0 + 0.35) / 3.0;   // 0, 1/3, 2/3, 1
-            float3 snow = float3(0.88, 0.93, 1.0) * clamp(bright, 0.8, 1.25);
-            outc = lerp(outc, saturate(snow), a);
+            snowCol = saturate(float3(0.88, 0.93, 1.0) * clamp(bright, 0.8, 1.25));
+            snowA = a;
         }
     }
-    return float4(outc, 1.0);
+    if (snowA <= 0.001) { discard; return 0.0; }
+    return float4(snowCol, snowA);
 }
+
+float4 psLight(VSOut i) : SV_Target { return Shade(i, 0); }
+float4 psSnow(VSOut i) : SV_Target { return Shade(i, 1); }

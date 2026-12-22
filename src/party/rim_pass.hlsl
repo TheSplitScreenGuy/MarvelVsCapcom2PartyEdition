@@ -146,7 +146,7 @@ float4 ps(VSOut i) : SV_Target {
         sum += col * g * w;
         dbg = max(dbg, g * w);
     }
-    if (gCommon.y > 1.5) return float4(dbg, here, 0.0, 1.0) * 4.0;   // debug 2: rim amount (red glow)
+    if (gCommon.y > 1.5 && gCommon.y < 3.5) return float4(dbg, here, 0.0, 1.0) * 4.0;   // debug 2: rim amount (red glow)
     return float4(sum, 0.0);
 }
 

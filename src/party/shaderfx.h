@@ -19,6 +19,7 @@ namespace shaderfx {
 void SetLog(void (*log)(const char*));
 bool Install();                 // early (DLL load): dummy device -> vtable hooks
 void UpdateFighterTiles();      // game thread, every frame: the D3D views of engine textures 0x10..0x3FF
+void RequestSeq(int frames);    // log the draw order (fighter draws, mask clear, lighting) of the next frames
 void RequestTrace();            // log the next frame's draws
 void DumpMemoryShaders();       // save every DXBC blob found in memory (Ctrl+Shift+F7)
 void OnPresent();               // from the Present hook: frame boundary

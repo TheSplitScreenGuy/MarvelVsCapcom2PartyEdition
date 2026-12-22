@@ -33,6 +33,7 @@ bool PartyFloorLift(float lift);   // party.cpp: every hero up by lift (Hero Cla
 void PartySetFallCam(float c);     // party.cpp: the Hero Clash camera this far above its height (a breaking floor's fall)
 void PartyFallGravity(float k);    // party.cpp: every frame of a fall: heroes in the air fall with gravity x k (k <= 0: restore)
 void PartyFallDrive(int phase, float k);   // party.cpp: the smooth fall (1 the break, 2 every frame, 0 over)
+void PartyRegularWalls(float mw, float sw, float sc);  // party.cpp: a regular match's camera / walls held inside the stage's ends (all 0 = the game's own)
 constexpr int kMaxPlatforms = 16;
 void PartySetPlatforms(const float* p, int n);   // party.cpp: n platforms as (x0, x1, surface y) - the fighters' floors
 
@@ -58,13 +59,18 @@ bool PlatformsHidden() {
     // Party Edition Arcade (TheSplitScreenGuy 2026-12-19, Tag Team and Team Brawl): no platforms at all - not drawn, nobody stands on
     // them - whatever the stage or the selector's PLATFORMS setting says. Versus / Hero Clash keep them.
     if (selgame::ArcadeLaunch()) return true;
-    if (!selgame::HeroClash()) return false;
+    // Regular matches (Versus / Training, not Hero Clash) have no platforms either (TheSplitScreenGuy 2026-12-21: "platforms off
+    // there"): nobody could stand on them (clash::PlatformFloor is Hero Clash only), so they aren't drawn; the selector shows
+    // thumb_noplat.png to match.
+    if (!selgame::HeroClash()) return true;
     return g_drPlatLive ? g_drPlatNow == 0 : !PlatformsOn();
 }
 
 std::wstring g_gameDir;
 SRWLOCK g_cfgLock = SRWLOCK_INIT;
 std::string g_match;           // the custom stage chosen for the coming / current match (g_cfgLock)
+std::string g_startFloorId;    // ... and the floor the stage selector's floor panel picked for it (g_cfgLock; 0 = floor 1, not remembered)
+volatile LONG g_startFloor = 0;
 // the applied stage's Hero Clash camera limits (party.cpp re-reads them during a fight: the editor's "Load in match"
 // and a saved Max width / Stage width take effect at once)
 volatile LONG g_liveSet = 0;
@@ -452,7 +458,7 @@ struct StageDef {
     float cycleFade = 0.6f;     // "fade": seconds the hologram takes to come up (it goes away in ~1.3x that)
     // Breaking floor (TheSplitScreenGuy 2026-12-13, COTA Mojo World: "if you do a lot of throws the ground breaks and the fighters fall
     // onto new ground"; the arcade's ground object 0x718E2): "floorBreak": {"hits" (hard landings - throws, knockdowns -
-    // per break, default 2), "floors" (breaks a round, 3), "drop" (world units the stage moves per break: the floors' spacing
+    // per break, default 2), "breaks" (breaks a round, 3; old name "floors"), "drop" (world units the stage moves per break: the floors' spacing
     // in the pictures, 1024 arcade px x 2.2 x scale), "lift" (world units the fighters are lifted at the break; MvC2's own
     // gravity drops them, default 900), "gap" (seconds between two counted landings, 0.8), "wait" (seconds the break waits
     // for nobody to be lying on the floor, 3), "fallGravity" (the fighters' gravity while they fall, x MvC2's own: 0.45 =
@@ -561,7 +567,8 @@ bool ParseStage(const std::string& text, StageDef* d) {
         d->fbOn = true;
         d->fbHits = int(std::max(1.0, std::min(20.0, fb->num("hits", 2))));
         d->fbHitsClash = int(std::max(1.0, std::min(30.0, fb->num("hitsClash", d->fbHits))));   // Hero Clash: more fighters land more often
-        d->fbFloors = int(std::max(1.0, std::min(10.0, fb->num("floors", 3))));
+        // "breaks" (2026-12-21; the old name "floors" is still read: it always counted breaks, not floors - 2 = three floors)
+        d->fbFloors = int(std::max(1.0, std::min(10.0, fb->num("breaks", fb->num("floors", 3)))));
         d->fbDrop = float(std::max(10.0, std::min(50000.0, fb->num("drop", 3379.2))));
         d->fbLift = float(std::max(50.0, std::min(5000.0, fb->num("lift", 900))));
         d->fbGap = float(std::max(0.0, std::min(10.0, fb->num("gap", 0.8))));
@@ -3351,7 +3358,9 @@ DWORD WINAPI ListThread(void*) {
                 std::string text;
                 if (!ReadFileAll(root + L"\\" + w + L"\\stage.json", &text)) continue;
                 mix(w.data(), w.size() * sizeof(wchar_t)); mix(text.data(), text.size());
-                for (const wchar_t* tn : {L"\\thumb.png", L"\\thumb_plat.png", L"\\thumb_noplat.png"}) {
+                std::vector<std::wstring> tns = {L"\\thumb.png", L"\\thumb_plat.png", L"\\thumb_noplat.png"};
+                if (text.find("floorBreak") != std::string::npos) for (int q = 2; q <= 11; q++) for (const wchar_t* sfx : {L"", L"_plat", L"_noplat"}) tns.push_back(L"\\thumb_floor" + std::to_wstring(q) + sfx + L".png");
+                for (const std::wstring& tn : tns) {
                     WIN32_FILE_ATTRIBUTE_DATA fa = {};
                     if (GetFileAttributesExW((root + L"\\" + w + tn).c_str(), GetFileExInfoStandard, &fa)) {
                         mix(&fa.nFileSizeLow, sizeof(fa.nFileSizeLow)); mix(&fa.ftLastWriteTime, sizeof(fa.ftLastWriteTime));
@@ -3383,15 +3392,22 @@ DWORD WINAPI ListThread(void*) {
             Entry e;
             e.id = id; e.name = def.name.empty() ? id : def.name; e.base = def.base; e.music = def.music; e.plays = def.plays; e.tabs = def.tabs; e.maxWidth = def.maxWidth; e.stageWidth = def.stageWidth; e.stageCenter = def.stageCenter;
             e.floors = def.fbOn; e.cycle = def.cycle; e.cycleList = def.cycleList;
+            e.floorN = def.fbOn && !def.cycle ? def.fbFloors + 1 : 1;
+            if (e.floorN > 1) { e.floorThumb.resize(size_t(e.floorN)); e.floorThumbOn.resize(size_t(e.floorN)); e.floorThumbOff.resize(size_t(e.floorN)); }
             // thumbnail: scaled to 256 x 144, then converted to R,G,B,A bytes LAST (TheSplitScreenGuy 2026-12-05: the custom
             // thumbnails showed blue - the Fant scaler works in its own 32bpp BGRA, so the RGBA conversion done
             // before it was undone and red / blue came out swapped)
             // thumb_plat.png / thumb_noplat.png (2026-12-17): the stage with / without its platform layers, for Hero Clash with PLATFORMS ON / OFF
             // (stageui CustomAtlas); written by the editor for stages that have platforms
-            for (int tn = 0; tn < 3; tn++) {
-            std::vector<uint32_t>& thumb = tn == 2 ? e.thumbOff : tn ? e.thumbOn : e.thumb;
+            // thumb_floor<n>.png (2026-12-21): floor n of a floor-break stage, for the selector's floor panel (the editor draws them)
+            for (int tn = 0; tn < 3 + 3 * (std::max)(0, e.floorN - 1); tn++) {
+            const int fl = tn >= 3 ? (tn - 3) / 3 + 1 : 0, fv = tn >= 3 ? (tn - 3) % 3 : 0;   // (floor index, 0 plain / 1 _plat / 2 _noplat)
+            std::vector<uint32_t>& thumb = tn >= 3 ? (fv == 2 ? e.floorThumbOff : fv ? e.floorThumbOn : e.floorThumb)[size_t(fl)] : tn == 2 ? e.thumbOff : tn ? e.thumbOn : e.thumb;
+            wchar_t fn[40];
+            if (tn >= 3) swprintf_s(fn, L"\\thumb_floor%d%s.png", fl + 1, fv == 2 ? L"_noplat" : fv ? L"_plat" : L"");
+            else wcscpy_s(fn, tn == 2 ? L"\\thumb_noplat.png" : tn ? L"\\thumb_plat.png" : L"\\thumb.png");
             IWICBitmapDecoder* dec = nullptr; IWICBitmapFrameDecode* fr = nullptr; IWICFormatConverter* cv = nullptr; IWICBitmapScaler* sc = nullptr;
-            if (f && SUCCEEDED(f->CreateDecoderFromFilename((root + L"\\" + w + (tn == 2 ? L"\\thumb_noplat.png" : tn ? L"\\thumb_plat.png" : L"\\thumb.png")).c_str(), nullptr, GENERIC_READ,
+            if (f && SUCCEEDED(f->CreateDecoderFromFilename((root + L"\\" + w + fn).c_str(), nullptr, GENERIC_READ,
                                                             WICDecodeMetadataCacheOnDemand, &dec)) &&
                 SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(f->CreateBitmapScaler(&sc)) &&
                 SUCCEEDED(sc->Initialize(fr, 256, 144, WICBitmapInterpolationModeFant)) && SUCCEEDED(f->CreateFormatConverter(&cv)) &&
@@ -3620,10 +3636,59 @@ struct FloorRun {
     int floor = 0; bool falling = false, settle = false; float yp = 0.f, lift = 1.f;   // now (RunFloorBreakNow); settle: the camera's ease to the floor
     LONG pubFloor = 0, pubFalling = 0; float pubYp = 0.f, pubLift = 1.f;       // what the draw thread gets next frame
 } g_fbr;
-void FloorReset() {
-    if (g_fbFalling || g_fbr.falling) PartySetFallCam(0.f);
+// Danger Room START FLOOR row (TheSplitScreenGuy 2026-12-21): -1 not a Danger Room choice, 0 floor 1, 1 a random floor of a
+// floor-break stage. The skipped floors are passed at once (the stage's drop applied, as after a landing), their break /
+// landing triggers are not fired (no debris or sounds at the start); the breaks below work as usual.
+volatile LONG g_drFloorMode = -1;
+// A match that starts on a lower floor (Danger Room START FLOOR, the stage selector's floor panel): the skipped floors' crack /
+// break / landing triggers count as fired long ago, in their order (TheSplitScreenGuy 2026-12-21: stages swap scenery in them - a
+// road hole, railings, rapids, lights, haze). Their lasting effects (hold -1) are on from the start; the short ones (shake,
+// flash, debris, sounds: none for a fire long past) are over. Their "after" chains follow by themselves, also in the past.
+int TrigByName(const DrawStage& d, const std::string& nm);
+void PreFireSkipped(const DrawStage& d, int floors) {
+    const double now = NowMs();
+    double at = (std::max)(1.0, now - 600000.0);
+    int n = 0;
+    char nm[48];
+    for (int k = 1; k <= floors; k++) {
+        auto mark = [&]() {
+            const int i = TrigByName(d, nm);
+            if (i >= 0 && g_fire[i] < 0) { g_fire[i] = at; at += 1.0; n++; }
+        };
+        for (int h = 1; h <= 30; h++) { snprintf(nm, sizeof(nm), "Floor crack %d-%d", k, h); mark(); }
+        snprintf(nm, sizeof(nm), "Floor break %d", k); mark();
+        snprintf(nm, sizeof(nm), "Floor landed %d", k + 1); mark();
+    }
+    Logf("customstage: start on floor %d: %d trigger(s) of the floors above counted as fired", floors + 1, n);
+}
+void FloorReset() {    if (g_fbFalling || g_fbr.falling) PartySetFallCam(0.f);
     g_fbr = FloorRun();
     g_fbFloor = 0; g_fbFalling = 0; g_fbYp = 0.f;
+    const DrawStage* d = g_run.d;
+    if (g_drFloorMode == 1 && d && d->fbOn && d->fbFloors > 0 && customstage::DangerRoomActive()) {
+        static std::mt19937 rng(static_cast<unsigned>(GetTickCount64() * 22695477ull));
+        const int f = int(rng() % unsigned(d->fbFloors + 1));
+        g_fbr.floor = f; g_fbr.pubFloor = f; g_fbFloor = f;
+        g_fbr.lastHit = NowMs() + 1000.0;
+        Logf("customstage: Danger Room start floor %d of %d (random)", f + 1, d->fbFloors + 1);
+        if (f > 0) PreFireSkipped(*d, f);
+        return;
+    }
+    // the stage selector's floor panel (TheSplitScreenGuy 2026-12-21: pick the floor a match starts on; not remembered per
+    // stage): the same as above, for the stage it was picked for only
+    const LONG pick = g_startFloor;
+    if (pick > 0 && d && d->fbOn && !customstage::DangerRoomActive()) {
+        AcquireSRWLockShared(&g_cfgLock);
+        const bool same = g_startFloorId == g_match && g_match == d->id;
+        ReleaseSRWLockShared(&g_cfgLock);
+        if (same) {
+            const int f = (std::min)(int(pick), d->fbFloors);
+            g_fbr.floor = f; g_fbr.pubFloor = f; g_fbFloor = f;
+            g_fbr.lastHit = NowMs() + 1000.0;
+            Logf("customstage: start floor %d of %d (stage selector)", f + 1, d->fbFloors + 1);
+            PreFireSkipped(*d, f);
+        }
+    }
 }
 // The heroes for the floor: the lowest living one's y (the camera follows it down; the ones above catch up - TheSplitScreenGuy 2026-12-13), and whether one lies on the floor (+0x05 = 3: hit, y 0).
 bool ReadFall(float* maxY, bool* lying, int* ground = nullptr) {
@@ -3791,8 +3856,8 @@ void RunFloorBreak(const DrawStage& d, bool land, double now) {
     R.pubFloor = R.floor; R.pubFalling = R.falling ? 1 : 0; R.pubYp = R.yp; R.pubLift = R.lift;
 }
 void ResetRound(bool armed) {
+    for (volatile double& f : g_fire) f = -1.0;   // (first: FloorReset may mark the skipped floors' triggers fired)
     FloorReset();
-    for (volatile double& f : g_fire) f = -1.0;
     g_run.armed = armed; g_run.roundMs = -1; g_run.kos = g_run.hypers = 0; g_run.fight = 0.f; g_run.ended = false;
     for (double& r : g_run.nextRand) r = 0;
     for (int& h : g_run.nearHyp) h = 0;
@@ -4095,6 +4160,14 @@ void SetCycleChoice(const std::vector<std::string>& ids, int secs) {
     InterlockedExchange(&g_holoAmt, 0);
     if (was) InterlockedIncrement(&g_gen);
 }
+void SetStartFloor(const std::string& id, int floor) {
+    AcquireSRWLockExclusive(&g_cfgLock);
+    g_startFloorId = id;
+    ReleaseSRWLockExclusive(&g_cfgLock);
+    InterlockedExchange(&g_startFloor, floor > 0 ? floor : 0);
+    if (floor > 0) Logf("customstage: stage selector start floor %d for \"%s\"", floor + 1, id.c_str());
+}
+void SetDangerStartFloor(int mode) { InterlockedExchange(&g_drFloorMode, mode == 0 || mode == 1 ? mode : -1); }
 void SetDangerPlatforms(int mode) { InterlockedExchange(&g_drPlatMode, mode >= 0 && mode <= 2 ? mode : -1); }
 // The platforms for the stage the Danger Room shows now (its PLATFORMS row; game thread, at each switch).
 void DrPickPlatforms(const std::string& id) {
@@ -4340,6 +4413,12 @@ void TakeSnapshot(int slot, bool valid) {
     if (slot == 0 || slot == 3) {
         CycleTick(d.get(), s.active && g_run.roundMs >= 0);   // (3 = a normal match, 0 = Simultaneous cell 1)
         InterlockedExchange(&g_drPlatLive, g_drPlatMode >= 0 && DangerRoomActive() ? 1 : 0);
+    }
+    // The stage's ends (Stage width, else Max width) also limit a regular match's camera (2026-12-21); a normal match only,
+    // not the Simultaneous cells.
+    {
+        const bool on = s.active && d && g_applied == d.get() && g_liveSet;
+        if (slot == 3) PartyRegularWalls(on ? g_liveMaxW : 0.f, on ? g_liveStageW : 0.f, on ? g_liveStageC : 0.f);
     }
     RunTriggers(d.get(), s.active);   // the round's triggers
     RunSounds(d.get(), s.active && g_applied == d.get() && d);

@@ -1832,8 +1832,10 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
         if (ms.valid) MeasureTops(buf, bytes, count, ms);
     }
     const bool ok = RewriteShadows(buf, bytes, count, slot, out, outBytes, outCount);
+    // Live reflections are off (experimental; TheSplitScreenGuy 2026-12-20): stage.json "reflection" is ignored.
+    constexpr bool kLiveReflections = false;
     customstage::Reflection R;
-    if (g_bypass || slot < 0 || slot > kLive || !customstage::ReflectNow(slot, &R)) return ok;
+    if (!kLiveReflections || g_bypass || slot < 0 || slot > kLive || !customstage::ReflectNow(slot, &R)) return ok;
     Snap s;
     AcquireSRWLockShared(&g_snapLock);
     s = g_snap[slot];

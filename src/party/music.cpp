@@ -408,8 +408,22 @@ int Resolve() {
         for (int i = 0; i < int(g_tracks.size()); i++) if (DangerRoomSongOn(g_tracks[size_t(i)])) pool.push_back(i);
         if (pool.empty()) for (int i = 0; i < int(g_tracks.size()); i++) pool.push_back(i);
     }
-    if (g_cycling && pool.size() > 1)   // a different song from the one that just ended
-        pool.erase(std::remove(pool.begin(), pool.end(), g_curTrack), pool.end());
+    // Danger Room (TheSplitScreenGuy 2026-12-20: "it sometimes plays the same song again and again"): a shuffle - every song of the
+    // pool once before any comes back (g_played), and never the one that just ended first in the next round
+    static std::vector<int> played;
+    const bool dr = g_cycling || choice == kDangerRoom;
+    if (dr && pool.size() > 1) {
+        if (g_curTrack >= 0 && std::find(played.begin(), played.end(), g_curTrack) == played.end()) played.push_back(g_curTrack);
+        std::vector<int> fresh;
+        for (int t : pool) if (std::find(played.begin(), played.end(), t) == played.end()) fresh.push_back(t);
+        if (fresh.empty()) {   // the whole pool has played: a new round
+            played.clear();
+            for (int t : pool) if (t != g_curTrack) fresh.push_back(t);
+        }
+        const int t = RandomIn(fresh);
+        played.push_back(t);
+        return t;
+    }
     return RandomIn(pool);
 }
 

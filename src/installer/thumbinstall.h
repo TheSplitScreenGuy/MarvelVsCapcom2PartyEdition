@@ -105,6 +105,24 @@ inline int Make(const std::wstring& game, const std::wstring& stage, std::string
         if (!rebuild::WritePng(Wic(), dir + L"\\" + kName[mode], 256, 144, bgra)) { why = "couldn't write the picture"; return written; }
         written++;
     }
-    return written;
+    // the floor panel's pictures of a floor-break stage (2026-12-21): thumb_floor2.png .. (thumbrender::FloorPictures), with a stage that
+    // has platforms also _plat / _noplat (the selector's PLATFORMS ON / OFF, as thumb_plat / thumb_noplat)
+    const int floors = thumbrender::FloorPictures(dir);
+    for (int fl = 1; fl <= floors; fl++)
+        for (int v = 0; v < (plat ? 3 : 1); v++) {
+            std::vector<uint8_t> px;
+            if (!thumbrender::Render(dir, 3 + (fl - 1) * 3 + v, px, why) || px.size() != size_t(256) * 144 * 4) { if (why.empty()) why = "a floor picture couldn't be drawn"; return written; }
+            Bytes bgra(px.size());
+            for (size_t i = 0; i < px.size(); i += 4) { bgra[i] = px[i + 2]; bgra[i + 1] = px[i + 1]; bgra[i + 2] = px[i]; bgra[i + 3] = 255; }
+            wchar_t nm[48];
+            static const wchar_t* kSuf[3] = {L"", L"_plat", L"_noplat"};
+#if MVC2_WIN
+            swprintf_s(nm, L"\\thumb_floor%d%s.png", fl + 1, kSuf[v]);
+#else
+            swprintf(nm, 48, L"\\thumb_floor%d%ls.png", fl + 1, kSuf[v]);   // (as kName above: rebuild::WritePng takes the same path on both)
+#endif
+            if (!rebuild::WritePng(Wic(), dir + nm, 256, 144, bgra)) { why = "couldn't write a floor picture"; return written; }
+            written++;
+        }    return written;
 }
 }  // namespace thumbinstall

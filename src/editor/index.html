@@ -1683,6 +1683,8 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
           <label title="A stage the room comes back to between the others (none = it goes straight from one to the next)">Between stages <select id="drHome"></select></label>
           <label title="Hero Clash: whether fighters can stand on the stages' platforms in the Danger Room">Platforms <select id="drPlat">
             <option value="0">On</option><option value="1">Off</option><option value="2">Random per stage</option></select></label>
+          <label title="Stages with floor breaks: start on the top floor, or on a random floor (the floors above are skipped)">Start floor <select id="drStartFloor">
+            <option value="0">Floor 1</option><option value="1">Random floor</option></select></label>
           <label title="How fast the hologram comes up and fades away at a switch">Transition <select id="drFade">
             <option value="0.3">Fast</option><option value="0.6">Normal</option><option value="1.2">Slow</option><option value="2">Very slow</option></select></label>
           <button id="drAll">Tick all</button><button id="drNone">Untick all</button>
@@ -1816,7 +1818,7 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
             <label class="csRow" title="The floor's colour when it has no image">Floor colour <input id="csFloorColor" type="color"></label>
             <div class="csRow" title="A picture tiled over the floor (a seamless texture works best)">Floor image <button id="csFloorImg" title="Pick a picture for the floor">Choose image…</button><button id="csFloorImgDel" title="Remove the floor image (back to the colour)">✕</button></div>
             <div id="csFloorTileRow"></div>
-            <h4 style="margin-top:14px" title="How the camera may move in Hero Clash matches on this stage (regular matches use MvC2's own camera)">Hero Clash camera</h4>
+            <h4 style="margin-top:14px" title="How far the camera may go on this stage, in Hero Clash and in regular matches: the regular camera stops at the stage's ends (the red lines when Stage width is wider than Max width, else the Max width box)">Camera</h4>
             <div id="csClashBox"><div class="csHint" id="csClashHint">Switch the preview to <b>Hero Clash</b> to see these: the cyan box is the widest view, the red lines the stage's ends.</div>
             <div id="csClashRows"></div></div>
             <h4 style="margin-top:14px" title="Everything behind the fighters fades towards this colour with distance, like real air: far layers lighter and softer, so the stage reads as deep (pictures, models and the floor)">Haze (distance)</h4>
@@ -6604,7 +6606,7 @@ let drDoc = null;
 // (drset.h): [stages] offTabs / off / floor / favOnly / secs, [music] offGames / off - lists of what is OFF, "|"-separated.
 let drSet = null, drStages = [], drTracks = [], drFavs = new Set(), drSongFavs = new Set();
 function drParseIni(t) {
-  const s = { offTabs: [], off: [], floor: 0, favOnly: false, secs: 0, offGames: [], offSongs: [], musicSwitch: 0, musicFavOnly: false, platforms: 0, has: false };
+  const s = { offTabs: [], off: [], floor: 0, favOnly: false, secs: 0, offGames: [], offSongs: [], musicSwitch: 0, musicFavOnly: false, platforms: 0, startFloor: 0, has: false };
   let sec = "";
   for (const raw of (t || "").split(/\r?\n/)) {
     const l = raw.trim();
@@ -6620,6 +6622,7 @@ function drParseIni(t) {
       else if (key === "favOnly") s.favOnly = v === "1";
       else if (key === "secs") s.secs = +v || 0;
       else if (key === "platforms") s.platforms = [0, 1, 2].includes(+v) ? +v : 0;
+      else if (key === "startFloor") s.startFloor = v === "1" ? 1 : 0;
     } else if (sec === "music") {
       if (key === "offGames") s.offGames = list;
       else if (key === "off") s.offSongs = list;
@@ -6630,7 +6633,7 @@ function drParseIni(t) {
   return s;
 }
 function drIniText(s) {
-  return `[stages]\r\noffTabs=${s.offTabs.join("|")}\r\noff=${s.off.join("|")}\r\nfloor=${s.floor}\r\nfavOnly=${s.favOnly ? 1 : 0}\r\nsecs=${s.secs}\r\nplatforms=${s.platforms}\r\n` +
+  return `[stages]\r\noffTabs=${s.offTabs.join("|")}\r\noff=${s.off.join("|")}\r\nfloor=${s.floor}\r\nfavOnly=${s.favOnly ? 1 : 0}\r\nsecs=${s.secs}\r\nplatforms=${s.platforms}\r\nstartFloor=${s.startFloor ? 1 : 0}\r\n` +
          `[music]\r\noffGames=${s.offGames.join("|")}\r\noff=${s.offSongs.join("|")}\r\nswitch=${s.musicSwitch ? 1 : 0}\r\nfavOnly=${s.musicFavOnly ? 1 : 0}\r\n`;
 }
 const drKey = t => String(t || "").trim().toUpperCase();
@@ -6802,9 +6805,11 @@ async function renderDanger() {
   $("drSwitch").value = String(drSet.musicSwitch);
   $("drFavSongs").checked = drSet.musicFavOnly;
   $("drPlat").value = String(drSet.platforms);
+  $("drStartFloor").value = String(drSet.startFloor ? 1 : 0);
   drRenderStages(); drRenderMusic(); drCount();
 }
 $("drFind").oninput = () => { if (drSet) drRenderStages(); };
+$("drStartFloor").onchange = () => { if (drSet) { drSet.startFloor = +$("drStartFloor").value; drDirty(); } };
 $("drPlat").onchange = () => { if (drSet) { drSet.platforms = +$("drPlat").value; drRenderStages(); drDirty(); } };   // (the cards' pictures follow it)
 $("drSwitch").onchange = () => { if (drSet) { drSet.musicSwitch = +$("drSwitch").value; drDirty(); } };
 $("drFavSongs").onchange = () => { if (drSet) { drSet.musicFavOnly = $("drFavSongs").checked; drRenderMusic(); drDirty(); } };
@@ -10322,7 +10327,7 @@ function csCam(o) {
     const zoom = live ? cs.hc.zoom : o && o.full ? csHcZMax() : Math.max(csHcZMax(), Math.min(8, csHcPan() / 320 * 1.06)), shift = -0.46 - (-0.00417 * 160 - 0.411) / zoom;   // party.cpp GroundShift
     return { p00: c.p00 / zoom, p11: c.p11 / zoom, m9: c.m9 / zoom - shift, y: 160, x: live ? cs.hc.x : o && o.full ? 0 : csHcC(), zoom };
   }
-  return { ...c, x: cs.pan, zoom: 1 };   // (zoom: as the game's atmos Zoom - "zoomGrow" layers grow with it)
+  return { ...c, x: csRegClamp(cs.pan), zoom: 1 };   // (zoom: as the game's atmos Zoom - "zoomGrow" layers grow with it; x: held inside the stage's ends like the game)
 }
 // The Hero Clash camera as party.cpp CamLock moves it (TheSplitScreenGuy 2026-12-07: "a camera anchor that people can drag around
 // to mimic how it moves in Hero Clash"): the fighters' middle (the anchor, ax) and half their spread (sp) give the
@@ -10335,6 +10340,25 @@ function csHcZMin() { return Math.min(CS_HC_ZMIN, csHcZMax()); }
 function csHcPan() { const s = cs.st && cs.st.stageWidth; return s > 640 * csHcZMax() + 1 ? s / 2 : 0; }
 // the panning stage's centre x ("stageCenter", party.cpp g_panC; TheSplitScreenGuy 2026-12-12: shift the camera's travel): 0 when not panning
 function csHcC() { return csHcPan() ? (+cs.st.stageCenter || 0) : 0; }
+// The regular camera's travel, as in a match (party.cpp PartyRegularWalls, TheSplitScreenGuy 2026-12-21): the game holds its
+// camera 320 inside the stage walls (base +-1280 -> camera -960..960); a custom stage pulls the walls in to its ends:
+// stageCenter -/+ stageWidth / 2 when Hero Clash pans, else -/+ maxWidth / 2 (under 1920), never wider than the base walls.
+function csRegRange() {
+  const st = cs.st || {}, view = st.maxWidth >= 640 && st.maxWidth < 1920 ? st.maxWidth : 1920, sw = +st.stageWidth || 0;
+  let lo = -1280, hi = 1280;
+  if (sw > view + 1) { const c = +st.stageCenter || 0; lo = Math.max(lo, c - sw / 2); hi = Math.min(hi, c + sw / 2); }
+  else if (view < 1920) { lo = Math.max(lo, -view / 2); hi = Math.min(hi, view / 2); }
+  if (hi - lo < 640) { lo = -1280; hi = 1280; }
+  return [lo + 320, hi - 320];
+}
+function csRegClamp(x) { const [a, b] = csRegRange(); return Math.max(a, Math.min(b, x)); }
+// the Camera slider's ends follow the stage's limits; the camera moves back inside them
+function csRegPanSync() {
+  const s = $("csPan"); if (!s) return;
+  const [a, b] = csRegRange();
+  s.min = Math.floor(a / 5) * 5; s.max = Math.ceil(b / 5) * 5;
+  cs.pan = csRegClamp(cs.pan); s.value = cs.pan;
+}
 // "Camera at the left / right end" (Stage tab): Follow camera at the widest zoom, as far as it pans that way (the
 // widest zoom shows the most of the layers behind the fighters there)
 function csHcShowEnd(side) {
@@ -12283,7 +12307,7 @@ GUIDE_PARTS.push(...[
 <li><b>Floor colour</b> and <b>Floor image</b> (<b>Choose image…</b>, <b>✕</b> to remove it), with <b>Floor tile</b> for the size of one tile.</li>
 <li><b>Floor ends</b>: the depth where the floor stops, for example just behind your back wall, so the floor doesn't run on to the horizon. 0 = it runs back to the farthest layer.</li>
 </ul>
-<p>Further down: <b>Hero Clash camera</b>, <b>Haze (distance)</b>, <b>Fighter shadows</b>, <b>Fighter tint</b>, <b>Ambient sound</b> and <b>Advanced</b> (floor reflection, breaking floor). Those are covered in the Hero Clash camera article and the lighting and effects sections of this guide.</p>` },
+<p>Further down: <b>Camera</b>, <b>Haze (distance)</b>, <b>Fighter shadows</b>, <b>Fighter tint</b>, <b>Ambient sound</b> and <b>Advanced</b> (floor reflection, breaking floor). Those are covered in the Camera article and the lighting and effects sections of this guide.</p>` },
 
   { s: "Stage editor: basics", t: "Where a stage shows: Tabs and Plays in", k: "plays in regular hero clash both tabs custom mvc2 x-men msh xvsf mshvsf mvc punisher danger room test stage selector tab own tabs new tab rename order tab manager tabs.json", b: `<h4>Plays in</h4>
 <p>On the <b>Stage</b> tab, <b>Plays in</b> decides in which matches the stage is offered:</p>
@@ -12308,10 +12332,10 @@ GUIDE_PARTS.push(...[
 <p>In the game, <kbd>LB</kbd> / <kbd>RB</kbd> on the stage selector move between the tabs that have stages.</p>
 <p>The original built-in MvC2 stages are hidden from the stage selector: their rebuilt copies in the <b>MVC2</b> tab replace them.</p>` },
 
-  { s: "Stage editor: basics", t: "Hero Clash camera: Max width, Stage width, Stage centre", k: "max width stage width stage centre center zoom limit camera pans wide stage cyan box red lines walls hero clash", b: `<p>In Hero Clash the camera zooms out to fit everyone. The <b>Hero Clash camera</b> part of the <b>Stage</b> tab controls how far it can go. Switch the preview to <b>Hero Clash</b> to see the guides: the cyan dashed box is the widest view, the red lines are the stage's ends.</p>
+  { s: "Stage editor: basics", t: "Camera: Max width, Stage width, Stage centre", k: "max width stage width stage centre center zoom limit camera pans wide stage cyan box red lines walls hero clash regular camera clamp limit scroll", b: `<p>The <b>Camera</b> part of the <b>Stage</b> tab controls how far the camera can go. In Hero Clash the camera zooms out to fit everyone; in a regular match it scrolls left and right after the fighters and stops at the stage's ends: the red lines when Stage width is wider than Max width, else the edges of the Max width box. Switch the preview to <b>Hero Clash</b> to see the guides: the cyan dashed box is the widest view, the red lines are the stage's ends.</p>
 <ul>
-<li><b>Max width</b> (640 to 1920 fighter pixels): the widest the camera zooms out. 1920 is the usual Hero Clash widest (no limit), 640 the normal one-on-one view. Lower it on a small stage (a remade arcade screen) so the view never shows the picture's edges; the arena walls move in to match.</li>
-<li><b>Stage width</b>: how far left and right the camera and fighters can travel. 0 = only inside the widest view. Make it wider than Max width and the camera pans as the fighters move, like the arcade games; the ends are walls. Make sure your pictures reach both ends.</li>
+<li><b>Max width</b> (640 to 1920 fighter pixels): the widest the Hero Clash camera zooms out. Without a wider Stage width, it is also where the regular camera stops scrolling (centred on the stage's middle; the regular view shows 640 at a time, so 640 = no scrolling). 1920 = no limit. Lower it on a small stage (a remade arcade screen) so neither camera shows the picture's edges; the arena walls move in to match.</li>
+<li><b>Stage width</b>: how far left and right the camera and fighters can travel. 0 = only inside the widest view. Make it wider than Max width and the camera pans as the fighters move, like the arcade games; the ends are walls. Make sure your pictures reach both ends. When it is wider than Max width, the regular camera stops at these ends too.</li>
 <li><b>Stage centre</b>: moves that whole range left (minus) or right (plus). It only matters when Stage width is wider than Max width. The fighters still start in the middle.</li>
 </ul>
 <p><b>◀ Camera at the left end</b> and <b>Camera at the right end ▶</b> show the preview zoomed all the way out at each end, where the most background shows. Check that nothing runs out there. Then turn on <b>Follow camera</b> and drag the fighters to watch the camera move inside these limits.</p>
@@ -13329,7 +13353,7 @@ const GUIDE_PICS = [
     {
         "t":  "The Stage tab: name, music, background and floor",
         "img":  "stage-tab.jpg",
-        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Hero Clash camera and Haze."
+        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Camera and Haze."
     },
     {
         "t":  "Where a stage shows: Tabs and Plays in",
@@ -13337,9 +13361,9 @@ const GUIDE_PICS = [
         "cap":  "Plays in (Both, Regular matches only, Hero Clash only) and the Tabs boxes (MVC2, X-MEN, MSH ... CUSTOM) on the Stage tab."
     },
     {
-        "t":  "Hero Clash camera: Max width, Stage width, Stage centre",
+        "t":  "Camera: Max width, Stage width, Stage centre",
         "img":  "stage-clash-camera.jpg",
-        "cap":  "Hero Clash view with the Hero Clash camera rows: the cyan box is the widest view, the red lines the stage's ends."
+        "cap":  "Hero Clash view with the Camera rows: the cyan box is the widest view, the red lines the stage's ends."
     },
     {
         "t":  "Trying a stage in a running match (Load in match)",
@@ -13931,18 +13955,40 @@ async function csHero(h) {
   const c = await csChar(h.ch);
   if (!c) return null;
   const cdx = c.cd;
-  let pal8;
-  if (h.skin[0] === "s") { const sk = (await csSkins(h.ch))[+h.skin.slice(1)]; pal8 = sk ? sk.colors : null; }
+  let pal8, sk = null;
+  if (h.skin[0] === "s") { sk = (await csSkins(h.ch))[+h.skin.slice(1)] || null; pal8 = sk ? sk.colors : null; }
   const set = h.skin[0] === "b" ? +h.skin.slice(1) : 0;
   if (!pal8) { pal8 = []; for (let p = 0; p < 8; p++) pal8.push(cdx.palette(set * 8 + p)); }
   const W = 320, H = 320, ox = 160, oy = 300, buf = new Uint16Array(W * H);
   const fr = cdx.frmTbl + cdx.u32(cdx.frmTbl + c.frame * 4), count = cdx.u16(fr);
+  // The skin's own drawing (TheSplitScreenGuy 2026-12-20: "preview the skin's own sprite"): a redrawn idle frame replaces the
+  // pieces (redraws: {frame: {on, x0, y0, w, h, rle: [count, value, ...]}}, value = palette row << 4 | colour); otherwise the
+  // skin's piece edits (edits: {graphics index: [x, y, colour, ...]}, piece coordinates) go over the game's pieces.
+  const rd = sk && sk.redraws ? sk.redraws[c.frame] || sk.redraws[String(c.frame)] : null;
+  const redrawn = !!(rd && rd.on && Array.isArray(rd.rle) && rd.w > 0 && rd.h > 0);
+  if (redrawn) {
+    let i = 0;
+    for (let q = 0; q + 1 < rd.rle.length; q += 2) {
+      const n = rd.rle[q], v = rd.rle[q + 1];
+      if (v) for (let t = 0; t < n; t++) {
+        const x = (i + t) % rd.w, y = Math.floor((i + t) / rd.w), dx = ox + rd.x0 + x, dy = oy + rd.y0 + y;
+        if (dx >= 0 && dy >= 0 && dx < W && dy < H) buf[dy * W + dx] = v;
+      }
+      i += n;
+    }
+  }
   let cx = 0, cy = 0;
-  for (let k = 0; k < count && k < 200; k++) {
+  for (let k = 0; k < count && k < 200 && !redrawn; k++) {
     const pp = fr + 2 + k * 8;
     const qx = cdx.dv.getInt16(pp, true), qy = cdx.dv.getInt16(pp + 2, true), fl = cdx.u16(pp + 4), gi = cdx.u16(pp + 6);
     cx -= qx; cy -= qy;
-    const g = cdx.gfx(gi); if (!g) continue;
+    let g = cdx.gfx(gi); if (!g) continue;
+    const ed = sk && sk.edits ? sk.edits[gi] || sk.edits[String(gi)] : null;
+    if (Array.isArray(ed) && ed.length >= 3) {   // the skin's pixel edits on this piece
+      const idx = g.idx.slice();
+      for (let e = 0; e + 2 < ed.length; e += 3) { const x = ed[e], y = ed[e + 1]; if (x >= 0 && x < g.pw && y >= 0 && y <= g.ph + 1) idx[y * g.pw + x] = ed[e + 2]; }
+      g = { ...g, idx };
+    }
     const pal = (fl >> 4) & 0x3F, mx = (fl & 0x8000) !== 0, my = (fl & 0x4000) !== 0;
     for (let syUp = 0; syUp <= g.ph + 1; syUp++) for (let sx0 = 0; sx0 < g.pw; sx0++) {
       const v = g.idx[syUp * g.pw + sx0]; if (!v) continue;
@@ -14595,7 +14641,7 @@ function csFire(i) {
   // also drops the preview to the next floor, as the game's fall (~0.65 s, speeding up), then Preview floor shows it
   const fb = cs.st.floorBreak;
   if (fb && T[i] && /^Floor break/.test(T[i].name || "")) {
-    const n = Math.max(1, Math.round(fb.floors ?? 3)), from = Math.round(cs.fbPrev || 0);
+    const n = Math.max(1, Math.round(fb.breaks ?? fb.floors ?? 3)), from = Math.round(cs.fbPrev || 0);
     if (from < n) {
       const t0 = performance.now(), dur = 650, pv = $("csFbPrev");
       cs.fbFall = t0;
@@ -16806,7 +16852,42 @@ async function csThumbNow(id) {
         try { await csUpload(np ? "thumb_noplat.png" : "thumb_plat.png", await b2.arrayBuffer()); } catch (e) { csStatus("Couldn't save the platforms picture (" + e.message + ")."); }
       }
     }
+    await csFloorThumbs(id);
   }
+}
+// A floor-break stage: one picture per lower floor (thumb_floor2.png ...), for the stage selector's floor panel, where the players pick
+// the floor a match starts on (TheSplitScreenGuy 2026-12-21). The same view as thumb.png, with the stage moved as the game moves it
+// after that many breaks (the "Preview floor"); floor 1 is thumb.png itself. (Also called alone: only these pictures, the rest kept.)
+async function csFloorThumbs(id) {
+  const fb = cs.st && cs.id === id && !cs.st.cycle ? cs.st.floorBreak : null;
+  if (!fb || typeof fb !== "object") return 0;
+  const c = document.createElement("canvas"); c.width = 512; c.height = Math.round(288 / CS_THUMB_KEEP);
+  const t = document.createElement("canvas"); t.width = 256; t.height = 144;
+  const tctx = t.getContext("2d"); tctx.imageSmoothingQuality = "high";
+  const tcT = cs.st.thumbCam && cs.st.thumbCam.t, pin0 = cs.pinT;
+  const breaks = Math.max(1, Math.min(10, Math.round(+(fb.breaks ?? fb.floors ?? 3)) || 3)), prev0 = cs.fbPrev, fall0 = cs.fbFall;
+  const fire0 = cs.fire, sim0 = cs.sim, pick0 = cs.pickDone;
+  const plat = cs.st.layers.some(L => L.platform && !L.model && L.visible !== false);   // (as csThumbNow)
+  let made = 0;
+  try {
+    for (let f = 1; f <= breaks; f++) {
+      cs.fbPrev = f; cs.fbFall = 0;
+      // the floors above's crack / break / landing triggers as fired long ago, in order (as customstage.cpp PreFireSkipped, the match
+      // that starts on this floor): their lasting changes show (Rocky Mountains' rapids, Colossus' road hole), the short ones are over
+      { const T = csTrigs(), F = [], ago = csFxT() - 600000; let n = 0;
+        const mark = nm => { const i = csTrigIdx(nm); if (i >= 0 && F[i] == null) F[i] = ago + n++; };
+        for (let k = 1; k <= f; k++) { for (let h = 1; h <= 30; h++) mark(`Floor crack ${k}-${h}`); mark(`Floor break ${k}`); mark(`Floor landed ${k + 1}`); }
+        cs.fire = T.length ? F : []; cs.sim = null; cs.pickDone = []; }
+      // (a stage with platforms: _plat / _noplat too, for the selector's PLATFORMS ON / OFF - as thumb_plat / thumb_noplat)
+      for (const v of plat ? ["", "_plat", "_noplat"] : [""]) {
+        if (tcT != null) cs.pinT = tcT;
+        try { await csDraw(c, v ? { stageOnly: true, clashThumb: true, noPlatforms: v === "_noplat" } : { stageOnly: true }); } finally { if (tcT != null) cs.pinT = pin0; }
+        tctx.clearRect(0, 0, 256, 144); tctx.drawImage(c, 0, 0, c.width, Math.round(c.height * CS_THUMB_KEEP), 0, 0, 256, 144);
+        const b3 = await new Promise(r => t.toBlob(r, "image/png"));
+        try { await csUpload("thumb_floor" + (f + 1) + v + ".png", await b3.arrayBuffer()); made++; } catch (e) { csStatus("Couldn't save the floor " + (f + 1) + " picture (" + e.message + ")."); }
+      }    }
+  } finally { cs.fbPrev = prev0; cs.fbFall = fall0; cs.fire = fire0; cs.sim = sim0; cs.pickDone = pick0; }
+  return made;
 }
 async function csDraw(target, opt) {
   if (!cs.st) return;
@@ -16948,24 +17029,26 @@ function csResizeStage(f) {
 // Max width / Stage width / Stage size as value rows (drag, Shift = fine). 0 / empty = off; the game reads maxWidth
 // 640..1920 and stageWidth 640..8000 (customstage.cpp); "size" is only the editor's (Stage size resizes everything).
 let csSizeT = 0;
-// the Hero Clash camera section is dimmed when the stage only plays in regular matches (it still can be edited)
+// the Camera section (2026-12-21: was "Hero Clash camera"; the regular camera stops at the stage's ends too, party.cpp
+// PartyRegularWalls: Stage width / centre when wider than Max width, else Max width)
 function csClashBoxState(st) {
   const off = st.plays === "regular", b = $("csClashBox"); if (!b) return;
-  b.style.opacity = off ? "0.5" : "";
-  $("csClashHint").innerHTML = off ? "This stage only plays in regular matches, so these aren't used (set <b>Plays in</b> to include Hero Clash)." :
-    "Switch the preview to <b>Hero Clash</b> to see these: the cyan box is the widest view, the red lines the stage's ends.";
+  b.style.opacity = "";
+  $("csClashHint").innerHTML = off ? "This stage only plays in regular matches: the regular camera stops at the stage's ends (the red lines when Stage width is wider than Max width, else the Max width box). Switch the preview to <b>Hero Clash</b> to see them." :
+    "These limit Hero Clash's camera, and the regular camera stops at the same stage ends (the red lines when Stage width is wider than Max width, else the cyan box). Switch the preview to <b>Hero Clash</b> to see them: the cyan box is the widest view, the red lines the stage's ends.";
 }
 function csWidthRowsFill(st) {
   const box = $("csWidthRows"); if (!box) return;
   const mw = { v: st.maxWidth > 0 ? st.maxWidth : 1920 }, sw = { v: st.stageWidth > 0 ? st.stageWidth : 0 }, sz = { v: st.size > 0 ? st.size : 100 }, sc = { v: +st.stageCenter || 0 };
-  const redraw = () => { csSave(); csDraw(); if (cs.view !== "clash") csStatus("Max width / Stage width are Hero Clash settings: switch the preview to Hero Clash to see their guides."); };
+  csRegPanSync();
+  const redraw = () => { csSave(); csRegPanSync(); csDraw(); if (cs.view !== "clash") csStatus("Switch the preview to Hero Clash to see the Max width / Stage width guides (the regular camera stops at the same stage ends)."); };
   const clash = $("csClashRows");
   clash.replaceChildren(
     csValueRow(mw, { k: "v", label: "Max width", min: 640, max: 1920, step: 10, def: 1920, dec: 0,
-      tip: "Hero Clash: the widest the camera zooms out, in fighters' pixels (640 = the normal one-on-one view, 1920 = the usual Hero Clash widest = no limit). Drag left / right, Shift = fine. The preview's Hero Clash view shows it as the cyan box" },
+      tip: "Hero Clash: the widest the camera zooms out, in fighters' pixels (640 = the normal one-on-one view, 1920 = the usual Hero Clash widest = no limit). Without a wider Stage width it is also where the regular camera stops scrolling (centred on the stage's middle). Drag left / right, Shift = fine. The preview's Hero Clash view shows it as the cyan box" },
       () => { if (mw.v >= 1920) delete st.maxWidth; else st.maxWidth = mw.v; redraw(); }),
     csValueRow(sw, { k: "v", label: "Stage width", min: 0, max: 8000, step: 10, def: 0, dec: 0,
-      tip: "Hero Clash: how far the camera and the fighters travel left / right, centred (0 = only inside the widest view). Wider than Max width = the camera pans across the stage as the fighters move, like the arcade. The preview's Hero Clash view shows the stage ends as red lines" },
+      tip: "How far the camera and the fighters travel left / right, centred (0 = only inside the widest view). Wider than Max width: the regular camera stops at these ends too. Wider than Max width = the camera pans across the stage as the fighters move, like the arcade. The preview's Hero Clash view shows the stage ends as red lines" },
       () => { if (sw.v <= 0) delete st.stageWidth; else { sw.v = Math.max(640, sw.v); st.stageWidth = sw.v; } redraw(); }),
     csValueRow(sc, { k: "v", label: "Stage centre", min: -4000, max: 4000, step: 5, def: 0, dec: 0,
       tip: "Hero Clash: moves the camera's travel left (minus) or right (plus), in fighters' pixels: the red lines both move. Only when Stage width is wider than Max width (the camera pans). The fighters still start at the middle (x 0). Check the ends with the buttons below" },
@@ -17038,14 +17121,15 @@ function csFillUi() {
       { k: "squash", label: "Height", min: 0.1, max: 2, step: 0.05, def: 0.4, dec: 2, tip: "The reflection's height x the fighter's (MvC2's camera keeps the floor near the screen's bottom, so a short reflection reads as a floor seen low)" },
     ].map(F => csValueRow(rf, F, () => { csSave(); csDraw(); })) : []));
     $("csStAdv").open = $("csStAdv").open || on || !!(st.shadow && st.shadow.follow) || !!st.floorBreak;
-    // the breaking floor (stage.json "floorBreak": hits / floors / drop / lift / gap / wait; customstage.cpp RunFloorBreak)
+    // the breaking floor (stage.json "floorBreak": hits / breaks / drop / lift / gap / wait; customstage.cpp RunFloorBreak)
     const fbOn = !!st.floorBreak, fb = st.floorBreak || {};
+    if (fb.floors != null && fb.breaks == null) { fb.breaks = fb.floors; delete fb.floors; }   // ("floors" was the old name of "breaks", 2026-12-21: it always counted breaks)
     $("csFbOn").checked = fbOn;
-    $("csFbOn").onchange = () => { if ($("csFbOn").checked) st.floorBreak = { hits: 2, hitsClash: 6, floors: 3, drop: 3379.2, lift: 900, gap: 0.8, wait: 3, moveModels: true, repeatYPerFloor: true, movePlatforms: true }; /* (new breaking floors use the 2026-12-16 opt-ins) */ else { delete st.floorBreak; cs.fbPrev = 0; } csSave(); csFillUi(); csDraw(); };
+    $("csFbOn").onchange = () => { if ($("csFbOn").checked) st.floorBreak = { hits: 2, hitsClash: 6, breaks: 3, drop: 3379.2, lift: 900, gap: 0.8, wait: 3, moveModels: true, repeatYPerFloor: true, movePlatforms: true }; /* (new breaking floors use the 2026-12-16 opt-ins) */ else { delete st.floorBreak; cs.fbPrev = 0; } csSave(); csFillUi(); csDraw(); };
     $("csFbRows").replaceChildren(...(fbOn ? [
       { k: "hits", label: "Landings", min: 1, max: 20, step: 1, def: 2, dec: 0, tip: "Hard landings (throws, knockdowns) it takes to break a floor. Triggers named \"Floor crack <floor>-<landing>\" fire on each one" },
       { k: "hitsClash", label: "Landings (Hero Clash)", min: 1, max: 30, step: 1, def: fb.hits ?? 2, dec: 0, tip: "Hard landings it takes in Hero Clash, where six fighters land far more often. The crack triggers are spread over these landings (with Landings 2 and this 6: crack 1 at the 3rd landing, crack 2 at the 6th)" },
-      { k: "floors", label: "Breaks", min: 1, max: 10, step: 1, def: 3, dec: 0, tip: "How many times it breaks in a round (then the last floor stays). A new round starts on the top floor" },
+      { k: "breaks", label: "Breaks", min: 1, max: 10, step: 1, def: 3, dec: 0, tip: "How many times it breaks in a round (then the last floor stays). A new round starts on the top floor" },
       { k: "drop", label: "Drop", min: 10, max: 50000, step: 10, def: 3379.2, dec: 1, tip: "How far the stage moves up per break, in stage units: the spacing of the floors in your pictures (picture pixels x 2.2 x the layer's scale)" },
       { k: "lift", label: "Fall height", min: 50, max: 5000, step: 10, def: 900, dec: 0, tip: "How high the fighters are lifted when it breaks: MvC2's own gravity drops them (higher = a longer fall)" },
       { k: "gap", label: "Landing gap", min: 0, max: 10, step: 0.1, def: 0.8, dec: 1, tip: "Seconds between two landings that count (several fighters landing at once count once)" },
@@ -17053,7 +17137,7 @@ function csFillUi() {
       { k: "fallGravity", label: "Fall gravity", min: 0.05, max: 1, step: 0.05, def: 0.45, dec: 2, tip: "Hero Clash: the fighters' gravity while they fall, x MvC2's own (0.45 = a slower, floatier fall that the camera can follow; 1 = normal gravity)" },
     ].map(F => csValueRow(fb, F, () => { csSave(); csDraw(); })) : []));
     {
-      const pv = $("csFbPrev"), n = fbOn ? Math.max(1, Math.round(fb.floors ?? 3)) : 0;
+      const pv = $("csFbPrev"), n = fbOn ? Math.max(1, Math.round(fb.breaks ?? fb.floors ?? 3)) : 0;
       pv.replaceChildren(...Array.from({ length: n + 1 }, (_, i) => new Option(i ? "Floor " + (i + 1) : "Floor 1 (top)", String(i))));
       cs.fbPrev = Math.min(cs.fbPrev || 0, n);
       pv.value = String(Math.round(cs.fbPrev)); pv.disabled = !fbOn;
@@ -18801,7 +18885,7 @@ $("csFoldAll").onclick = () => {
   $("csV3d").onclick = () => { cs.view = "free"; csFillUi(); csDraw(); };
   $("csFreeReset").onclick = () => { cs.free = { ...CS_FREE_DEF }; csDraw(); };
   cs3Input();
-  $("csPan").oninput = () => { cs.pan = +$("csPan").value; csDraw(); };
+  $("csPan").oninput = () => { cs.pan = csRegClamp(+$("csPan").value); csDraw(); };
   $("csHcFollow").onclick = () => { cs.hc.follow = !cs.hc.follow; csFillUi(); csDraw(); };
   $("csPlatBtn").onclick = e => { cs.platHide = !cs.platHide; e.target.classList.toggle("on", !cs.platHide); e.target.textContent = cs.platHide ? "Platforms: off" : "Platforms: on"; e.target.blur(); csDraw(); };   // (preview only)
   const unlFrom = () => { const g = csCam({ game: true }); return { on: true, x: g.x || 0, y: g.y, m9: g.m9, zoom: 2.539 / g.p00 }; };
@@ -18991,7 +19075,7 @@ $("csAddImport").onclick = () => { $("csAddMenu").hidden = true; csImportDialog(
       csDraw();
     } else if (cs.view === "reg") {
       const unitsX = dxPx / (cv.width / 2 * cam.p00 / CS_CAMDIST);
-      cs.pan = Math.max(-700, Math.min(700, Math.round(cs.drag.pan - unitsX))); $("csPan").value = cs.pan; csDraw();
+      cs.pan = csRegClamp(Math.round(cs.drag.pan - unitsX)); $("csPan").value = cs.pan; csDraw();
     }
   };
   cv.onpointerup = () => { if (cs.drag && cs.drag.layer) { csSave(); csRenderLayers(); } cs.drag = null; cv.style.cursor = "grab"; };

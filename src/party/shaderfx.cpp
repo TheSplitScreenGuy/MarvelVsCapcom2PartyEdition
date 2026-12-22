@@ -21,6 +21,7 @@
 #include "rim_tint_ps.h"     // g_rimTintPs: the fighter tint (rim_pass.hlsl "tint")
 #include "normal_h_ps.h"      // g_normalHPs / g_normalLPs: normal-map mode (normal_pass.hlsl)
 #include "normal_l_ps.h"
+#include "normal_s_ps.h"
 #include "atmos.h"
 #include "input.h"
 #include "stagecfg.h"
@@ -201,8 +202,15 @@ void TraceDraw(ID3D11DeviceContext* c, const char* kind, UINT count) {
     CtxState& s = StateOf(c);
     bool f = IsFighterView(s.srv[0]);
     if (f) g_traceFighter++;
-    Logf("shaderfx trace #%d ctx %p %s %u: vs %p ps %p (%08X) srv0 %p srv1 %p%s", g_traceN, c, kind, count, s.vs, s.ps,
-         HashOf(s.ps), s.srv[0], s.srv[1], f ? " FIGHTER" : "");
+    ID3D11RenderTargetView* trt[2] = {};
+    c->OMGetRenderTargets(2, trt, nullptr);
+    ID3D11BlendState* tbs = nullptr; float tbf[4]; UINT tbm = 0; c->OMGetBlendState(&tbs, tbf, &tbm);
+    D3D11_BLEND_DESC tbd{}; if (tbs) tbs->GetDesc(&tbd);
+    Logf("shaderfx trace #%d ctx %p %s %u: vs %p ps %p (%08X) srv0 %p srv1 %p rt0 %p rt1 %p blend %d/%d/%d wm %X%s", g_traceN, c, kind, count, s.vs, s.ps,
+         HashOf(s.ps), s.srv[0], s.srv[1], trt[0], trt[1], tbd.RenderTarget[0].BlendEnable, tbd.RenderTarget[0].SrcBlend,
+         tbd.RenderTarget[0].DestBlend, tbd.RenderTarget[0].RenderTargetWriteMask, f ? " FIGHTER" : "");
+    for (auto* r : trt) if (r) r->Release();
+    if (tbs) tbs->Release();
     g_traceN++;
 }
 // ---- our sprite shader --------------------------------------------------------------------------------
@@ -267,6 +275,33 @@ ID3D11RenderTargetView* g_maskTarget = nullptr;   // the game target the mask be
 LONG g_maskFrame = -1;
 bool g_maskPending = false;
 LONG g_rimPasses = 0;
+ID3D11DeviceContext* g_immCtx = nullptr;   // the game's immediate context (HookGameDevice): queries are tracked there only
+// Mask diagnostics (fighter "after image" hunt, 2026-12-20): which context / thread clears, fills and lights the mask.
+ID3D11DeviceContext* g_maskCtx = nullptr;   // the context that cleared the current mask
+LONG g_dClear = 0, g_dClearImm = 0, g_dSwap = 0, g_dSwapImm = 0, g_dSwapOther = 0, g_dRim = 0, g_dRimImm = 0, g_dRimOther = 0, g_dDrop = 0;
+volatile LONG g_dTidSwap = 0, g_dTidRim = 0, g_dTidPresent = 0;
+LONG g_dNormal = 0, g_dRimOnly = 0, g_dTint = 0, g_dMode = -1, g_dStage = -1; float g_dPct = -1.f;
+ID3D11DeviceContext* g_dCtxs[8] = {};
+int g_dCtxN = 0;
+// Frame sequence log (shaderDebug/98: the next 300 frames, one line each): runs of draws as <kind><count>@<target>,
+// kind F = ours (sprite shader swapped), o = other; C = mask clear, R = lighting pass.
+volatile LONG g_seqFrames = 0;
+char g_seq[1600]; int g_seqLen = 0; char g_seqKind = 0; void* g_seqRt = nullptr; int g_seqN = 0;
+void SeqFlushRun() {
+    if (g_seqN && g_seqLen < int(sizeof(g_seq)) - 40)
+        g_seqLen += sprintf_s(g_seq + g_seqLen, sizeof(g_seq) - g_seqLen, " %c%d@%04X", g_seqKind, g_seqN, unsigned(reinterpret_cast<uintptr_t>(g_seqRt) & 0xFFFF));
+    g_seqN = 0;
+}
+void SeqAdd(char k, void* rt) {
+    if (!g_seqFrames) return;
+    if (k == g_seqKind && rt == g_seqRt && (k == 'F' || k == 'o')) { g_seqN++; return; }
+    SeqFlushRun();
+    g_seqKind = k; g_seqRt = rt; g_seqN = 1;
+}
+void NoteCtx(ID3D11DeviceContext* c) {
+    for (int i = 0; i < g_dCtxN; i++) if (g_dCtxs[i] == c) return;
+    if (g_dCtxN < 8) g_dCtxs[g_dCtxN++] = c;
+}
 
 void MakeRimRes(ID3D11Device* dev) {
     if (g_rimBlend) return;
@@ -338,6 +373,8 @@ bool EnsureMask(ID3D11RenderTargetView* rt) {
 // ---- normal-map mode (normal_pass.hlsl): a copy of the target (the fighters' colours) + a height target ----
 ID3D11PixelShader* g_nHeightPs = nullptr;
 ID3D11PixelShader* g_nLightPs = nullptr;
+ID3D11PixelShader* g_nSnowPs = nullptr;      // glacier snow over the lit fighters (alpha blend)
+ID3D11BlendState* g_alphaBlend = nullptr;    // src alpha / inverse src alpha, colour only
 ID3D11Texture2D* g_scene = nullptr;
 ID3D11ShaderResourceView* g_sceneSrv = nullptr;
 ID3D11Texture2D* g_height = nullptr;
@@ -404,6 +441,18 @@ bool EnsureNormalRes(ID3D11RenderTargetView* rt, ID3D11Texture2D** tex) {
         bd.RenderTarget[0].BlendEnable = FALSE;
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
         dev->CreateBlendState(&bd, &g_noBlend);
+    }
+    if (!g_alphaBlend) {
+        D3D11_BLEND_DESC bd{};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+        dev->CreateBlendState(&bd, &g_alphaBlend);
     }
     dev->Release();
     if (!ok) {
@@ -572,6 +621,10 @@ void RimPass(ID3D11DeviceContext* c) {
     ID3D11RenderTargetView* target = g_maskTarget;
     g_maskTarget = nullptr;
     if (!target) return;
+    g_dRim++; if (c == g_immCtx) g_dRimImm++; if (c != g_maskCtx) g_dRimOther++;
+    g_dTidRim = LONG(GetCurrentThreadId());
+    if (g_tracing) Logf("shaderfx trace: RIM PASS on target %p (after draw #%d)", target, g_traceN);
+    SeqAdd('R', target);
     if (gpuab::Off(gpuab::kNoRim) || gpuab::Off(gpuab::kNoMask)) { target->Release(); return; }   // (passAB steps)
     if (g_rimVsObj && g_rimPsObj && g_rimBlend && g_maskSrv && t_Draw) {
         ID3D11RenderTargetView* oRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
@@ -644,7 +697,9 @@ void RimPass(ID3D11DeviceContext* c) {
         c->PSSetConstantBuffers(5, 1, &g_cb);
 
         ID3D11Texture2D* tex = nullptr;
+        g_dMode = lightMode; g_dPct = pct; g_dStage = fstage; if (tintOn) g_dTint++;
         if (normal && pct > 0.f && EnsureNormalRes(target, &tex)) {
+            g_dNormal++;
             c->CopyResource(g_scene, tex);   // the fighters' colours, readable
             tex->Release();
             // pass 1: height
@@ -656,13 +711,21 @@ void RimPass(ID3D11DeviceContext* c) {
             c->PSSetShaderResources(0, 2, in1);
             c->PSSetShader(g_nHeightPs, nullptr, 0);
             t_Draw(c, 3, 0);
-            // pass 2: normals + light, written over the fighter pixels
+            // pass 2: normals + light, multiplied into the fighter pixels of the target itself (never painted from
+            // the copy: a copy a few frames late put old frames into the fighters, the black "after image" ghosts of
+            // 2026-12-20). Debug views 2 / 3 replace the colour instead.
             c->OMSetRenderTargets(1, &target, nullptr);
-            c->OMSetBlendState(g_noBlend, bf, 0xFFFFFFFF);
+            const bool replaceDbg = g_debug == 2 || g_debug == 3;
+            c->OMSetBlendState(replaceDbg ? g_noBlend : g_tintBlend, bf, 0xFFFFFFFF);
             ID3D11ShaderResourceView* in2[3] = {g_maskSrv, g_sceneSrv, g_heightSrv};
             c->PSSetShaderResources(0, 3, in2);
             c->PSSetShader(g_nLightPs, nullptr, 0);
             t_Draw(c, 3, 0);
+            if (cb.snow[0] > 0.001f && g_nSnowPs && g_alphaBlend && !replaceDbg) {   // glacier: snow on top
+                c->OMSetBlendState(g_alphaBlend, bf, 0xFFFFFFFF);
+                c->PSSetShader(g_nSnowPs, nullptr, 0);
+                t_Draw(c, 3, 0);
+            }
             if (lightMode == 2) {   // "Normal maps + rim glow": the rim glow on top of the shaded fighters
                 ID3D11ShaderResourceView* none2[3] = {};
                 c->PSSetShaderResources(0, 3, none2);
@@ -672,6 +735,7 @@ void RimPass(ID3D11DeviceContext* c) {
                 t_Draw(c, 3, 0);
             }
         } else {
+            g_dRimOnly++;
             c->OMSetRenderTargets(1, &target, nullptr);
             c->OMSetBlendState(g_rimBlend, bf, 0xFFFFFFFF);
             c->PSSetShader(g_rimPsObj, nullptr, 0);
@@ -815,15 +879,19 @@ void HotReload() {
         std::vector<char> src = ReadAll(p3);
         ID3DBlob* a = CompileSrc(src, "normal_pass.hlsl", "psHeight", "ps_5_0");
         ID3DBlob* b = CompileSrc(src, "normal_pass.hlsl", "psLight", "ps_5_0");
-        ID3D11PixelShader *pa = nullptr, *pb = nullptr;
-        if (a && b && SUCCEEDED(dev->CreatePixelShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &pa)) &&
-            SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &pb))) {
+        ID3DBlob* d = CompileSrc(src, "normal_pass.hlsl", "psSnow", "ps_5_0");
+        ID3D11PixelShader *pa = nullptr, *pb = nullptr, *pd = nullptr;
+        if (a && b && d && SUCCEEDED(dev->CreatePixelShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &pa)) &&
+            SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &pb)) &&
+            SUCCEEDED(dev->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &pd))) {
             g_nHeightPs = pa;
             g_nLightPs = pb;
+            g_nSnowPs = pd;
             Logf("shaderfx: hot reload: normal_pass.hlsl recompiled");
         }
         if (a) a->Release();
         if (b) b->Release();
+        if (d) d->Release();
     }
     dev->Release();
 }
@@ -898,6 +966,10 @@ Swap SwapIn(ID3D11DeviceContext* c) {
             if (g_maskPending) RimPass(c);   // a different target: finish the last one first
             const float zero[4] = {0, 0, 0, 0};
             c->ClearRenderTargetView(g_maskRtv, zero);
+            g_dClear++; if (c == g_immCtx) g_dClearImm++;
+            g_maskCtx = c;
+            if (g_tracing) Logf("shaderfx trace: MASK CLEAR for target %p (before draw #%d)", sw.rt, g_traceN);
+            SeqAdd('C', sw.rt);
             UINT nvp = 1;
             c->RSGetViewports(&nvp, &g_gameVp);   // the game's picture inside the target (panel clip)
             if (nvp == 0) g_gameVp = {};
@@ -906,6 +978,8 @@ Swap SwapIn(ID3D11DeviceContext* c) {
             g_maskTarget->AddRef();
         }
         g_maskPending = true;
+        g_dSwap++; if (c == g_immCtx) g_dSwapImm++; if (c != g_maskCtx) g_dSwapOther++;
+        g_dTidSwap = LONG(GetCurrentThreadId()); NoteCtx(c);
         const bool toggle = MrtToggle();
         if (!maskBound || bound[1] != g_maskRtv || toggle) {   // (EnsureMask may have made a new mask: compare again)
             ID3D11RenderTargetView* rts[2] = {sw.rt, g_maskRtv};
@@ -968,6 +1042,11 @@ template <typename F> void TimedDraw(ID3D11DeviceContext* c, F draw) {
     const long long t1 = Qpc();
     Swap sw = SwapIn(c);
     const long long t2 = Qpc();
+    if (g_seqFrames) {
+        ID3D11RenderTargetView* srt = nullptr; c->OMGetRenderTargets(1, &srt, nullptr);
+        SeqAdd(sw.ps ? 'F' : 'o', srt);
+        if (srt) srt->Release();
+    }
     draw();
     const long long t3 = Qpc();
     if (onX) onX(c, true);
@@ -1155,7 +1234,6 @@ int g_qN = 0;
 ID3D11Asynchronous* g_evCur = nullptr; LONG g_evCurFrame = -1;
 ID3D11Asynchronous* g_evPrevFrame = nullptr;   // the last event query ended in an earlier frame
 bool g_overlap = plat::DefGpuOverlap() != 0;
-ID3D11DeviceContext* g_immCtx = nullptr;   // the game's immediate context (HookGameDevice): queries are tracked there only
 long g_ovFaked = 0, g_ovPolls = 0;
 QInfo* QOf(ID3D11Asynchronous* a) {
     for (int i = 0; i < g_qN; i++) if (g_q[i].q == a) return &g_q[i];
@@ -1457,6 +1535,7 @@ void HookGameDevice() {
         if (SUCCEEDED(h1)) MakeRimRes(dev);
         if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_normalHPs, sizeof(g_normalHPs), nullptr, &g_nHeightPs);
         if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_normalLPs, sizeof(g_normalLPs), nullptr, &g_nLightPs);
+        if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_normalSPs, sizeof(g_normalSPs), nullptr, &g_nSnowPs);
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth = sizeof(LightCbFull);
         bd.Usage = D3D11_USAGE_DEFAULT;
@@ -1555,6 +1634,7 @@ void DumpMemoryShaders() {
     Logf("shaderfx: memory scan: %d DXBC blobs, %d new files in logs\\shaders", found, saved);
 }
 
+void RequestSeq(int frames) { g_seqLen = 0; g_seqN = 0; g_seqKind = 0; InterlockedExchange(&g_seqFrames, frames); }
 void RequestTrace() {
     // what the engine texture objects of a few fighter tiles hold (to match against the bound views)
     for (uint32_t id : {0x10u, 0x11u, 0x40u, 0x100u, 0xC10u, 0xFFFu}) {
@@ -1605,9 +1685,16 @@ void OnPresent() {
     }
     // a mask nobody finished this frame (the fighters' target was still bound at Present): drop it rather
     // than light the next frame's picture with it
+    g_dTidPresent = LONG(GetCurrentThreadId());
+    if (g_seqFrames) {
+        SeqFlushRun(); g_seqKind = 0;
+        Logf("shaderfx seq %ld:%s", g_frameNo, g_seqLen ? g_seq : " -");
+        g_seqLen = 0; g_seq[0] = 0;
+        InterlockedDecrement(&g_seqFrames);
+    }
     if (g_maskPending) {
         g_maskPending = false;
-        if (g_maskTarget) { g_maskTarget->Release(); g_maskTarget = nullptr; }
+        if (g_maskTarget) { g_maskTarget->Release(); g_maskTarget = nullptr; g_dDrop++; }
     }
     static LONG lastSwapLog = 0;
     if (g_swapped && g_frameNo - lastSwapLog >= 600) {   // every ~10 s: how many draws used our shader
@@ -1616,6 +1703,15 @@ void OnPresent() {
         Logf("shaderfx: per frame: %.0f draws with ours, %.0f others, %.1f pixel-shader changes and %.1f render-target changes of ours%s",
              g_cDrawOurs / 600.0, g_cDrawOther / 600.0, g_cPsSet / 600.0, g_cRtSet / 600.0, FxLazy() ? "" : " (old swap)");
         g_cDrawOurs = g_cDrawOther = g_cPsSet = g_cRtSet = 0;
+        Logf("shaderfx: mask diag: clears %ld (imm %ld), fighter draws %ld (imm %ld, other ctx than the clear %ld), "
+             "rim passes %ld (imm %ld, other ctx %ld), dropped at Present %ld; threads swap %ld rim %ld present %ld exec %ld; "
+             "%d contexts (imm %p: %p %p %p %p)",
+             g_dClear, g_dClearImm, g_dSwap, g_dSwapImm, g_dSwapOther, g_dRim, g_dRimImm, g_dRimOther, g_dDrop,
+             g_dTidSwap, g_dTidRim, g_dTidPresent, g_execThread, g_dCtxN, g_immCtx, g_dCtxs[0], g_dCtxs[1], g_dCtxs[2], g_dCtxs[3]);
+        Logf("shaderfx: mask diag 2: normal-map passes %ld, rim-only passes %ld, tint passes %ld; last: stage %02lX light mode %ld strength %.2f",
+             g_dNormal, g_dRimOnly, g_dTint, g_dStage, g_dMode, g_dPct);
+        g_dNormal = g_dRimOnly = g_dTint = 0;
+        g_dClear = g_dClearImm = g_dSwap = g_dSwapImm = g_dSwapOther = g_dRim = g_dRimImm = g_dRimOther = g_dDrop = 0;
         if (g_htWinFrames) {
             LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
             const double f = 1000.0 / double(qf.QuadPart) / g_htWinFrames;
@@ -1661,9 +1757,9 @@ void SetEnabled(bool on) {
 }
 bool Enabled() { return g_enabled != 0; }
 void SetDebug(int mode) {
-    if (mode < 0 || mode > 3) mode = 0;
+    if (mode < 0 || mode > 4) mode = 0;
     InterlockedExchange(&g_debug, mode);
-    Logf("shaderfx: debug view %d (0 off, 1 marked pixels magenta, 2 rim amount / normals, 3 height)", mode);
+    Logf("shaderfx: debug view %d (0 off, 1 marked pixels magenta, 2 rim amount / normals, 3 height, 4 marked pixels solid)", mode);
 }
 void SetLightMode(int mode) {
     if (mode < 0 || mode > 2) mode = 0;

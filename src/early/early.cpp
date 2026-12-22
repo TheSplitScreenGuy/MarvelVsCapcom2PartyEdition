@@ -69,7 +69,10 @@ void Log(const char* fmt, ...) {
     EnterCriticalSection(&g_logCs);
     wchar_t p[MAX_PATH];
     swprintf_s(p, L"%s\\early.log", g_logDir);
-    HANDLE f = CreateFileW(p, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    static bool fresh = true;   // a fresh log every launch (2026-12-21, as party.log)
+    HANDLE f = CreateFileW(p, FILE_APPEND_DATA | (fresh ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           fresh ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) fresh = false;
     if (f != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(f, b, DWORD(n), &w, nullptr); CloseHandle(f); }
     LeaveCriticalSection(&g_logCs);
 }

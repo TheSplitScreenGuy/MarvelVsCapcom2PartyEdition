@@ -23,6 +23,7 @@
 #include "selgame.h"
 #include "artrep.h"
 
+bool ClashResult(int r, int* place, int* dmg, int* hp, int* lives);   // party.cpp (Hero Clash results)
 namespace selui {
 bool ExtraTileCentre(int x, int y, float* nx, float* ny);   // below, after the anonymous namespace
 namespace {
@@ -1599,6 +1600,7 @@ void DrawTeamWin(int side) {
 // Hero Clash (free-for-all): the winner is one player - the record left standing (at time-over the one with
 // the most health). Its pick slot is the portrait to keep; "nP / WINS" in the player's colour.
 bool g_playerWin = false;
+bool g_vanillaWin = false;   // test (clash_cmd "vanillawin 1"): the game's own win logo left on, nothing of ours drawn
 int WinningRecord() {
     __try {
         uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
@@ -1627,6 +1629,106 @@ void DrawPlayerWin(int player) {
         float x = 0.42f - w / 2.f, y = 0.86f - i * 0.36f;
         Text(x + 4.f / 772.f, y - 4.f / 540.f, 0.f, 0.f, lines[i], px, 0xFF1A0A40);   // shadow
         Text(x, y, 0.f, 0.f, lines[i], px, i == 0 ? col : 0xFFFFFFFF);
+    }
+}
+
+// MvC2-style win text (TheSplitScreenGuy 2026-12-20: "should look more like Marvel vs. Capcom's own"; test "winstyle 1" until
+// approved 2026-12-21, on by default; "winstyle 0" = the old pixel text): the game's "1P WIN" is slanted chunky 3D lettering, a light gradient face over a dark blue extrusion. Ours: the
+// pixel font slanted, a face from white to the player's colour, a dark outline and an extrusion down-right. keepWin: the
+// game's own "WIN" letters are still drawn (FixWinnerScreen folds only its "1P" / "2P"), so only the left word is ours.
+bool g_winStyle = true;
+void StyledText(float cx, float cy, float ox, float oy, const char* s, float px, uint32_t top, uint32_t bot, uint32_t edge, uint32_t depth) {
+    const float slant = 0.32f;   // x per row up (italic)
+    auto pass = [&](float dx, float dy, int mode, uint32_t flat) {   // mode 0 extrusion / outline (flat colour), 1 face (gradient)
+        float x = ox;
+        for (int i = 0; s[i]; i++) {
+            if (const GlyphDef* g = Glyph(s[i]))
+                for (int r = 0; r < 7; r++) {
+                    const float sh = (6 - r) * px * slant;
+                    auto lerp = [&](float t) {
+                        uint32_t o = 0xFF000000;
+                        for (int c = 0; c < 24; c += 8) {
+                            const float a = float((top >> c) & 255), b = float((bot >> c) & 255);
+                            o |= uint32_t(a + (b - a) * t + 0.5f) << c;
+                        }
+                        return o;
+                    };
+                    for (int c = 0; c < 5;) {
+                        if (g->r[r][c] != 'X') { c++; continue; }
+                        int e = c;
+                        while (e < 5 && g->r[r][e] == 'X') e++;
+                        const float x0 = x + sh + c * px + dx, x1 = x + sh + e * px + dx, y0 = oy + r * px + dy, y1 = oy + (r + 1) * px + dy;
+                        if (mode == 0) Rect(cx, cy, x0, y0, x1, y1, flat);
+                        else overlay::QuadV(cx + NdcW(x0), cy - NdcH(y0), cx + NdcW(x1), cy - NdcH(y1), lerp(r / 7.f), lerp((r + 1) / 7.f));
+                        c = e;
+                    }
+                }
+            x += 6 * px;
+        }
+    };
+    const float e = px * 0.45f;
+    for (int k = 6; k >= 1; k--) pass(k * px * 0.18f + e, k * px * 0.18f + e, 0, depth);      // extrusion, down-right
+    for (int a = 0; a < 9; a++) if (a != 4) pass(e * float(a % 3 - 1), e * float(a / 3 - 1), 0, edge);   // dark outline, 8 ways
+    pass(0.f, 0.f, 1, 0);                                                                     // the face
+}
+void DrawStyledWin(const char* left, uint32_t col, bool keepWin) {
+    RestoreEndState();
+    overlay::SetZ(0.0f);
+    const uint32_t top = 0xFFFFFFFF, edge = 0xFF06102E, depth = 0xFF14306A;
+    if (keepWin) {   // beside the game's own "WIN": where its "1P" sat (NDC -0.32 .. 0.04, top 0.80; vanilla screen 2026-12-21)
+        const float px = 23.f, w = NdcW(float(strlen(left)) * 6.f * px);
+        StyledText(0.04f - w, 0.80f, 0.f, 0.f, left, px, top, col, edge, depth);
+        return;
+    }
+    // both words ours, on one line where the game's logo was (NDC -0.32 .. 0.92, top 0.80), "nP" in the player's colour, "WINS"
+    // in the game's light blue; smaller when long ("TEAM 2 WINS")
+    const char* right = "WINS";
+    const float chars = float(strlen(left) + strlen(right)) + 1.f;
+    const float px = (std::min)(23.f, 1.24f * 772.f / (chars * 6.f));
+    const float top0 = 0.80f - NdcH((23.f - px) * 3.5f);   // (centred on the big size's middle)
+    StyledText(-0.32f, top0, 0.f, 0.f, left, px, top, col, edge, depth);
+    StyledText(-0.32f, top0, (float(strlen(left)) + 1.f) * 6.f * px, 0.f, right, px, top, 0xFF40C8FF, edge, depth);
+}
+
+// Hero Clash results table (TheSplitScreenGuy 2026-12-20: "placings + stats") under "nP WINS": every fighter's place, life left
+// and damage taken (party.cpp clash::Stats / ClashResult; % of one life bar, 144 = 100%), lives left with lives on.
+void DrawClashResults() {
+    struct Row { int rec, place, dmg, hp, lives; };
+    Row rows[6];
+    int n = 0;
+    for (int r = 0; r < 6; r++) {
+        Row w{r, 0, 0, 0, 0};
+        if (ClashResult(r, &w.place, &w.dmg, &w.hp, &w.lives)) rows[n++] = w;
+    }
+    if (n < 2) return;
+    std::sort(rows, rows + n, [](const Row& a, const Row& b) { return a.place != b.place ? a.place < b.place : a.rec < b.rec; });
+    const bool lives = selgame::ClashLives() > 1;
+    const float px = 4.5f, rowH = 7.f * px + 12.f;   // (pixel units of the 772 x 540 frame)
+    const float x0 = 0.02f, y0 = 0.20f;            // top-left, NDC
+    const float cx[5] = {0.f, 120.f, 240.f, 420.f, 650.f};   // PLACE, PLAYER, LIFE LEFT, DAMAGE TAKEN, LIVES
+    const float wPx = lives ? 730.f : 640.f;
+    Rect(x0, y0, -10.f, -10.f, wPx + 10.f, rowH * float(n + 1) + 2.f, 0xB0100828);
+    static const char* kHead[5] = {"PLACE", "PLAYER", "LIFE LEFT", "DAMAGE TAKEN", "LIVES"};
+    for (int c = 0; c < (lives ? 5 : 4); c++) Text(x0, y0, cx[c], 0.f, kHead[c], 3.f, 0xFFB0A8D0);
+    for (int i = 0; i < n; i++) {
+        const Row& w = rows[i];
+        const float oy = rowH * float(i + 1);
+        static const char* kSuf[7] = {"", "ST", "ND", "RD", "TH", "TH", "TH"};
+        char b[64];
+        _snprintf_s(b, _TRUNCATE, "%d%s", w.place, kSuf[w.place < 7 ? w.place : 6]);
+        const uint32_t pc = w.place == 1 ? 0xFFFFD040 : 0xFFFFFFFF;
+        Text(x0, y0, 0.f, oy, b, px, pc);
+        _snprintf_s(b, _TRUNCATE, "%dP", w.rec + 1);
+        Text(x0, y0, cx[1], oy, b, px, cursor::ColorArgbReal(w.rec) | 0xFF000000);
+        // (TheSplitScreenGuy 2026-12-21: with lives, against the whole pool - lives x one bar; 100% left = every life full)
+        const int pool = 144 * (std::max)(1, selgame::ClashLives()), left = w.lives * 144 + w.hp;
+        _snprintf_s(b, _TRUNCATE, "%3d%%", left * 100 / pool);
+        Text(x0, y0, cx[2], oy, b, px, left ? 0xFF80FF80 : 0xFF808080);
+        // (TheSplitScreenGuy 2026-12-21: right-aligned to the end of its "DAMAGE TAKEN" header)
+        _snprintf_s(b, _TRUNCATE, "%d%%", (std::min)(w.dmg, pool) * 100 / pool);
+        const float headEnd = cx[3] + 12.f * 6.f * 3.f - 3.f, valW = float(strlen(b)) * 6.f * px - px;
+        Text(x0, y0, headEnd - valW, oy, b, px, 0xFFFF9070);
+        if (lives) { _snprintf_s(b, _TRUNCATE, "%d", w.hp ? w.lives + 1 : 0); Text(x0, y0, cx[4], oy, b, px, 0xFFFFFFFF); }
     }
 }
 
@@ -1722,6 +1824,9 @@ void FixWinnerScreen() {
         if (winRec >= 0 && winRec / 2 != 0 && modelOf[0] && modelOf[winRec / 2] && modelOf[0] != modelOf[winRec / 2])
             memcpy(modelOf[winRec / 2], modelOf[0], 16 * sizeof(float));
         bool logo = false;
+        struct LogoCmd { float* d; uint32_t n; int st; float x0, x1; };
+        LogoCmd logoCmd[64];
+        int nLogo = 0;
         p = p0;
         for (int i = 0; i < n; i++) {
             auto* h = reinterpret_cast<uint32_t*>(p);
@@ -1732,12 +1837,46 @@ void FixWinnerScreen() {
             // game but 0x812 in Hero Clash (seen 2026-11-25: "logo NOT found", the game's "2P WIN" stayed), so
             // it is matched by shape on 0x810..0x813 (the background swirls 0x814 / 0x815 are in the thousands).
             const uint32_t lt = h[3] & 0xFFFF;
-            if ((teamSide >= 0 || winRec >= 0) && lt >= 0x810 && lt <= 0x813 && h[0] >= 0x2000 && h[0] <= 0x2003 && h[2] > 0 &&
+            if ((teamSide >= 0 || winRec >= 0) && !g_vanillaWin && lt >= 0x810 && lt <= 0x813 && h[0] >= 0x2000 && h[0] <= 0x2003 && h[2] > 0 &&
                 std::fabs(d[0]) < 10.f && std::fabs(d[1]) < 10.f) {
-                Collapse(d, h[2], h[1] / h[2] / 4);
+                // (MvC2-style text, test "winstyle 1": the game's own "WIN" letters stay - only its "1P" / "2P" part is folded,
+                // below; each piece's x span is noted to tell the two words apart)
+                if (g_winStyle && nLogo < 64) {
+                    const int st = int(h[1] / h[2] / 4);
+                    float x0 = 1e9f, x1 = -1e9f;
+                    for (uint32_t v = 0; v < h[2]; v++) { x0 = (std::min)(x0, d[v * st]); x1 = (std::max)(x1, d[v * st]); }
+                    logoCmd[nLogo] = {d, h[2], st, x0, x1};
+                    nLogo++;
+                } else Collapse(d, h[2], h[1] / h[2] / 4);
                 logo = true;
             }
             p += h[1] + 0x18;
+        }
+        // MvC2-style: the logo's pieces sorted by x; the widest gap between them splits "1P" (left, folded) from "WIN" (kept).
+        bool styled = false;
+        if (g_winStyle && nLogo > 0) {
+            // (by each piece's centre: one piece spans both words - x -1.34..2.32 in the 2026-12-21 log - and goes with "WIN")
+            auto mid = [](const LogoCmd& a) { return (a.x0 + a.x1) * 0.5f; };
+            std::sort(logoCmd, logoCmd + nLogo, [&](const LogoCmd& a, const LogoCmd& b) { return mid(a) < mid(b); });
+            int split = -1;
+            float best = 0.f;
+            for (int q = 1; q < nLogo; q++) {
+                const float gap = mid(logoCmd[q]) - mid(logoCmd[q - 1]);
+                if (gap > best) { best = gap; split = q; }
+            }
+            static int dl = 0;
+            if (dl++ < 3 && g_log) {
+                char b[512]; int m = _snprintf_s(b, _TRUNCATE, "selui: win logo %d pieces, split at %d (gap %.2f):", nLogo, split, best);
+                for (int q = 0; q < nLogo && m > 0 && m < 480; q++) m += _snprintf_s(b + m, sizeof(b) - size_t(m), _TRUNCATE, " %.2f..%.2f/%u", logoCmd[q].x0, logoCmd[q].x1, logoCmd[q].n);
+                g_log(b);
+            }
+            // (TheSplitScreenGuy 2026-12-21: "hide the original win text and make your own" - kWinKeepGame false: the whole logo is
+            // folded and both words are ours; true: the game's "WIN" kept beside our "nP", the first preview)
+            constexpr bool kWinKeepGame = false;
+            if (kWinKeepGame && split > 0 && best > 0.05f) {
+                for (int q = 0; q < split; q++) Collapse(logoCmd[q].d, logoCmd[q].n, logoCmd[q].st);
+                styled = true;
+            } else for (int q = 0; q < nLogo; q++) Collapse(logoCmd[q].d, logoCmd[q].n, logoCmd[q].st);   // (one piece: all ours)
         }
         {
             static int logged = 0;   // diagnostics: once per winner screen (first frame it's seen)
@@ -1753,7 +1892,14 @@ void FixWinnerScreen() {
             }
             was = true;
         }
-        if (logo && winRec >= 0) DrawPlayerWin(winRec);
+        if (logo && g_winStyle && (winRec >= 0 || teamSide >= 0)) {
+            char l[16];
+            if (winRec >= 0) _snprintf_s(l, _TRUNCATE, "%dP", winRec + 1); else _snprintf_s(l, _TRUNCATE, "TEAM %d", teamSide + 1);
+            const uint32_t col = winRec >= 0 ? (cursor::ColorArgbReal(winRec) | 0xFF000000) : teamSide == 0 ? 0xFF40E0FF : 0xFFFFD040;
+            DrawStyledWin(l, col, styled);
+            if (winRec >= 0) DrawClashResults();
+        }
+        else if (logo && winRec >= 0) { DrawPlayerWin(winRec); DrawClashResults(); }
         else if (logo) DrawTeamWin(teamSide);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -1944,6 +2090,8 @@ const char* const* GlyphRows(char c) {
 
 void SetTeamWin(bool on) { g_teamWin = on; }
 void SetPlayerWin(bool on) { g_playerWin = on; }
+void SetVanillaWin(bool on) { g_vanillaWin = on; }
+void SetWinStyle(bool on) { g_winStyle = on; }
 void SetPanelBoost(float f) { g_panelBoost = f < 1.f ? 1.f : f; }
 bool WinnerScreenSeen() { return g_winSeen; }
 void SetLog(void (*log)(const char*)) { g_log = log; }

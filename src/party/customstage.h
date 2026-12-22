@@ -33,12 +33,15 @@ void SetLog(void (*log)(const char*));
 // The custom stage of the coming / current match (set by the stage selector; empty = an MvC2 stage).
 void SetMatchStage(const std::string& id);
 // Hero Clash "Platforms" setting (stage selector Y, party.ini [clash] platforms; TheSplitScreenGuy 2026-12-13): off = platform
-// layers are not drawn and nobody stands on them. Other modes never use platforms (their layers are plain pictures).
+// layers are not drawn and nobody stands on them. Other modes never use platforms (2026-12-21: their layers aren't drawn either - PlatformsHidden).
 bool PlatformsOn();
 void SetPlatformsOn(bool on);
 // Danger Room PLATFORMS row (TheSplitScreenGuy 2026-12-19): 0 on, 1 off, 2 random per stage (-1 = the setting above). Used
 // instead of PlatformsOn while a Danger Room is the match (Hero Clash).
 void SetDangerPlatforms(int mode);
+// Stage selector floor panel (2026-12-21): the floor (0 = floor 1) the match on stage id starts on; any other stage starts on floor 1.
+void SetStartFloor(const std::string& id, int floor);
+void SetDangerStartFloor(int mode);   // Danger Room START FLOOR: -1 off, 0 floor 1, 1 random (2026-12-21)
 std::string MatchStage();
 std::string MatchStageName();   // its name ("" = none)
 // Hero Clash: the match stage's widest view in fighters' pixels (stage.json "maxWidth"; 0 = no limit: the usual 3x, 1920)
@@ -55,7 +58,7 @@ bool LiveLimits(float* mw, float* sw, float* sc = nullptr);
 
 // The custom stages for the selector (game thread). RefreshList starts reading them (names, bases, thumbnails)
 // in the background; ListGen changes when a new list has arrived.
-struct Entry { std::string id, name; int base = 0x0B; std::vector<uint32_t> thumb, thumbOn, thumbOff; std::string music; int plays = 0; uint64_t tabs = 0; float maxWidth = 0.f, stageWidth = 0.f, stageCenter = 0.f; bool floors = false, cycle = false; std::vector<std::string> cycleList; };   // floors: has a floorBreak; cycle: a Danger Room (playlist) stage   // thumb: 256 x 144 RGBA or empty; music: track file stem ("" = the base stage's); plays: kPlays*
+struct Entry { std::string id, name; int base = 0x0B; std::vector<uint32_t> thumb, thumbOn, thumbOff; std::string music; int plays = 0; uint64_t tabs = 0; float maxWidth = 0.f, stageWidth = 0.f, stageCenter = 0.f; bool floors = false, cycle = false; std::vector<std::string> cycleList; int floorN = 1; std::vector<std::vector<uint32_t>> floorThumb, floorThumbOn, floorThumbOff; };   // floorN: floors (1 + its breaks); floorThumb[f]: floor f+1's picture (thumb_floor<f+1>.png, 256 x 144; [0] and missing ones empty = thumb; On / Off: _plat / _noplat, as thumbOn / thumbOff)   // floors: has a floorBreak; cycle: a Danger Room (playlist) stage   // thumb: 256 x 144 RGBA or empty; music: track file stem ("" = the base stage's); plays: kPlays*
 // tabs: bit per tab id = the stage selector tabs it shows in; stage.json "tabs": ["X-MEN", "CUSTOM"]; missing = CUSTOM.
 // Custom tabs (TheSplitScreenGuy 2026-12-17): any name is a tab; only MVC2 (id 0), CUSTOM (7) and the selector's FAVORITES
 // (vsel::kTabFav, 10) are fixed. Other names get ids as they are first seen (X-MEN .. PUNISHER keep 1..6, DANGER ROOM 8,

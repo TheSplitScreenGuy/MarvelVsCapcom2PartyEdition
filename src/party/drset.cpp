@@ -49,6 +49,7 @@ Settings Load() {
     if (s.secs < 0 || s.secs > 600) s.secs = 0;
     s.platforms = int(GetPrivateProfileIntW(L"stages", L"platforms", 0, Ini().c_str()));
     if (s.platforms < 0 || s.platforms > 2) s.platforms = 0;
+    s.startFloor = GetPrivateProfileIntW(L"stages", L"startFloor", 0, Ini().c_str()) == 1 ? 1 : 0;
     s.musicSwitch = GetPrivateProfileIntW(L"music", L"switch", 0, Ini().c_str()) == 1 ? 1 : 0;
     s.musicFavOnly = GetPrivateProfileIntW(L"music", L"favOnly", 0, Ini().c_str()) != 0;
     return s;
@@ -63,6 +64,7 @@ void Save(const Settings& s) {
     WritePrivateProfileStringW(L"stages", L"favOnly", s.favOnly ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"stages", L"secs", std::to_wstring(s.secs).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"stages", L"platforms", std::to_wstring(s.platforms).c_str(), ini.c_str());
+    WritePrivateProfileStringW(L"stages", L"startFloor", s.startFloor ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"music", L"offGames", W(Join(s.offGames)).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"music", L"off", W(Join(s.offSongs)).c_str(), ini.c_str());
     WritePrivateProfileStringW(L"music", L"switch", s.musicSwitch ? L"1" : L"0", ini.c_str());
