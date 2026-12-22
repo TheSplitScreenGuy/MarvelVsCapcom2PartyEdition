@@ -1501,6 +1501,7 @@ volatile double g_fire[kMaxTrig];
 volatile float g_fireX[kMaxTrig];
 double g_lieAt[6] = {};   // when each fighter last went down (game thread)
 volatile LONG g_trigReset = 0;            // set by the API: the game thread clears the round's state
+volatile LONG g_trigResync = 0;           // Simultaneous: the triggers moved to another cell - take its health / hyper as they are
 // Breaking floor now (StageDef fb*): written by the game thread (RunFloorBreak), read by the draw thread (BuildFx).
 // floor = breaks done this round; while falling, yp = the fall's height left (world units: the highest lifted fighter,
 // never going up), from lift at the break down to 0 - the Hero Clash camera rides yp above its height (PartySetFallCam).
@@ -3935,6 +3936,7 @@ void RunTriggers(const DrawStage* d, bool active) {
             if (R.roundMs >= 0) {
                 int newKo = 0, newHyper = 0;
                 TrackLying(now);
+                if (InterlockedExchange(&g_trigResync, 0)) { for (int i = 0; i < 6; i++) R.hp[i] = s.hp[i]; R.lastHyper = s.hyp; }
                 for (int i = 0; i < 6; i++) { if (R.hp[i] > 0 && s.hp[i] == 0) newKo++; R.hp[i] = s.hp[i]; }
                 for (int k = 0; k < 6; k++) R.hp0[k] = std::max(R.hp0[k], s.hp[k]);   // (hp0: the most it had - the bars fill up as the round starts)
                 if (selgame::HeroClash()) {
@@ -4420,8 +4422,25 @@ void TakeSnapshot(int slot, bool valid) {
         const bool on = s.active && d && g_applied == d.get() && g_liveSet;
         if (slot == 3) PartyRegularWalls(on ? g_liveMaxW : 0.f, on ? g_liveStageW : 0.f, on ? g_liveStageC : 0.f);
     }
-    RunTriggers(d.get(), s.active);   // the round's triggers
-    RunSounds(d.get(), s.active && g_applied == d.get() && d);
+    // The round's triggers and their sounds: one state for the stage, so in Simultaneous only cell 1 (slot 0) drives them
+    // (TheSplitScreenGuy 2026-12-21: Club Hotfoot's K.O. scratch played every frame in 3 matches - each cell's fighters'
+    // health was compared with the cell before, a seat with health in one cell and none in the next = a new K.O. each
+    // frame; the Danger Room's floors jumped the same way). Each cell with its own triggers: docs\future-work.md.
+    // (later 2026-12-21: not cell 1 for good - the first cell still fighting, so triggers go on when cell 1 finishes;
+    // at the hand-over the new cell's health is taken as it is, not counted as K.O.s)
+    static int trigSlot = 0;
+    if (slot < 3) {
+        const int want = simul::FirstRunningCell();
+        if (want != trigSlot) {
+            Logf("customstage: Simultaneous: stage triggers now follow match %d (were match %d)", want + 1, trigSlot + 1);
+            trigSlot = want;
+            InterlockedExchange(&g_trigResync, 1);
+        }
+    }
+    if (slot == trigSlot || slot == 3) {
+        RunTriggers(d.get(), s.active);
+        RunSounds(d.get(), s.active && g_applied == d.get() && d);
+    }
     if (d && g_applied == d.get()) {   // light effects: the override follows them while any runs (and once more after)
         std::vector<stagelight::Light> lit;
         const bool on = LitNow(*d, &lit);

@@ -1575,8 +1575,8 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
         </div>
         <div class="gsGroup" id="gsPerfGroup">
           <h3>Advanced / performance</h3>
-          <p class="muted" style="margin:0 0 8px">Ways of drawing that change speed, mostly on the Steam Deck. Automatic picks
-          what suits this machine (<span id="gsPerfPlat">…</span>). They are saved in party.ini's [debug] section and the game
+          <p class="muted" style="margin:0 0 8px">Faster ways of drawing, on by default on PC and Steam Deck. Automatic follows that default
+          (<span id="gsPerfPlat">…</span>). They are saved in party.ini's [debug] section and the game
           picks them up by itself within 10 seconds.</p>
           <div class="gsRow">
             <select id="gsPerfOverlap" data-key="gpuOverlap" data-on="1"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
@@ -1584,23 +1584,23 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
               <b>Don't wait for the graphics chip each frame</b>
               <span class="muted">The game stops every frame until the graphics chip has finished, only to time it. On: that
               wait is skipped, so the processor and the graphics chip work at the same time. A big help on the Steam Deck
-              (it lets it reach 60 fps without a fixed GPU clock). Automatic: on for the Steam Deck, off on PC.</span>
+              (it lets it reach 60 fps without a fixed GPU clock), and it helps 3-match Simultaneous on PC. Automatic: on.</span>
             </span>
           </div>
           <div class="gsRow">
             <select id="gsPerfMerge" data-key="noMerge" data-on="0"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
             <span>
               <b>Join stage draws</b>
-              <span class="muted">Draws the stage's pieces in fewer, bigger batches. Faster on the Steam Deck. On PC it was one
-              of the switches tried against an after-image on the fighters, so Automatic is off there.</span>
+              <span class="muted">Draws the stage's pieces in fewer, bigger batches. Faster on the Steam Deck, and on PC in 3-match Simultaneous.
+              Automatic: on.</span>
             </span>
           </div>
           <div class="gsRow">
             <select id="gsPerfMaskKeep" data-key="maskUnbind" data-on="0"><option value="auto">Automatic</option><option value="on">On</option><option value="off">Off</option></select>
             <span>
               <b>Keep the fighter-light mask on between draws</b>
-              <span class="muted">Only with the fighter shaders on. Saves work on the Steam Deck. On a PC graphics card it can
-              leave a faint after-image (ghost) on the fighters, so Automatic is off on PC.</span>
+              <span class="muted">Only with the fighter shaders on. Saves work on the Steam Deck and in 3-match
+              Simultaneous. If you see a faint after-image (ghost) on the fighters on PC, set it to Off. Automatic: on.</span>
             </span>
           </div>
           <div class="gsRow">
@@ -1608,7 +1608,7 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
             <span>
               <b>Fewer fighter-light switches</b>
               <span class="muted">Only with the fighter shaders on. Keeps the mask from one fighter sprite to the next instead of
-              setting it up again for each one. Faster on the Steam Deck; Automatic is off on PC.</span>
+              setting it up again for each one. Faster on the Steam Deck and in 3-match Simultaneous. Automatic: on.</span>
             </span>
           </div>
         </div>

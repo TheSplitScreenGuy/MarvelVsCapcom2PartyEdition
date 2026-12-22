@@ -5030,7 +5030,7 @@ void LogRenderDefaults() {
     const std::wstring ini = input::IniPath();
     auto val = [&](const wchar_t* k, int def) { return ini.empty() ? def : int(GetPrivateProfileIntW(L"debug", k, def, ini.c_str())); };
     Log("render defaults: %s -> noMerge=%d gpuOverlap=%d maskUnbind=%d mrtToggle=%d | in use (party.ini wins): noMerge=%d gpuOverlap=%d maskUnbind=%d mrtToggle=%d",
-        plat::OnWine() ? "Wine/Proton (Steam Deck): new paths" : "Windows: old paths (user 2026-12-20)",
+        plat::OnWine() ? "Wine/Proton (Steam Deck): new paths" : "Windows: new paths (user 2026-12-21; old paths until then)",
         plat::DefNoMerge(), plat::DefGpuOverlap(), plat::DefMaskUnbind(), plat::DefMrtToggle(),
         val(L"noMerge", plat::DefNoMerge()), val(L"gpuOverlap", plat::DefGpuOverlap()),
         val(L"maskUnbind", plat::DefMaskUnbind()), val(L"mrtToggle", plat::DefMrtToggle()));

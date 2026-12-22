@@ -306,7 +306,7 @@ OVERRIDES = {
     0x2C: {"idxmaxL": {15: 0.3, 14: 0.45}},
     # Shuma-Gorath: 8 the dark ring marks on the tentacles (dark in every built-in; it took the 2nd colour: white / orange dots) stays dark;
     # the eye''s iris 9-11 changes in every built-in (too small a family to get a colour): a strong 2nd colour
-    0x2D: {"idxmaxL": {8: 0.18}, "subpal": {0: [[[9, 10, 11], 1, "vivid"]]}},
+    0x2D: {"idxmaxL": {8: 0.18}, "subpal": {0: [[[9, 10, 11], 1, "vivid"]]}, "samerow": {1: list(range(1, 9))}},   # (palette 1's colours 1-8 = palette 0's, as in every built-in: user 2026-12-21)
     # War Machine: 8 the armour's panel lines (near black in every built-in) and 7 its dark plating stay dark (mech outlines strong: user rule)
     0x2E: {"idxmaxL": {8: 0.1, 7: 0.32, 6: 0.42}},
     # Silver Samurai: the armour 7-15 is one ramp in every built-in (10 / 14 / 15 had made a second colour: striped plates); its darkest
@@ -755,6 +755,10 @@ def apply(c, analysis, targets, name=""):
             old = out[0][i]
             for p in range(8):
                 if out[p][i] == old: out[p][i] = v
+    # "samerow": {palette: [indices]}: those colours of another palette copied from palette 0, last, as the built-ins have
+    # them (Shuma-Gorath's palette 1 = palette 0's colours 1-8 in every built-in set: user 2026-12-21)
+    for p, ix in OVERRIDES.get(c.id, {}).get("samerow", {}).items():
+        for i in ix: out[p][i] = out[0][i]
     return out
 
 def too_close(a, b, idx, use, limit):

@@ -86,6 +86,7 @@ void SetSelectHooks(void (*splitStep)(int), void (*context)(int), void (*extras)
 void RequestSelectSplit(int matches);
 bool SelectSplit();
 int LiveMatch();
+int FirstRunningCell();   // the first cell whose fight isn't finished yet (0 when none, or no split): stage triggers follow it
 // Round flow (select split): when every cell is done and both teams won at least one cell, followUp is
 // asked with each cell's winner side (0 / 1, -1 draw) and the winner's health. Returning true = a
 // follow-up match is wanted: the split ends and the game goes back to the select screen as it was when

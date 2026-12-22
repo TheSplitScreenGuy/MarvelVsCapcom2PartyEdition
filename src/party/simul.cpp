@@ -1820,6 +1820,11 @@ void SetFollowUpHook(bool (*followUp)(const int*, const int*, int)) { g_followUp
 bool EndedByGameOver() { return g_endedByGameOver; }
 void SetWinScreenHook(bool (*winScreen)(int)) { g_winScreenFn = winScreen; }
 int LiveMatch() { return g_live; }
+int FirstRunningCell() {   // the first cell whose fight isn't finished (0 when none / no split)
+    if (!g_on) return 0;
+    for (int k = 0; k < g_count && k < kMaxMatches; k++) if (!g_res[k].done) return k;
+    return 0;
+}
 void RequestPairs(int matches) { g_request = matches < 2 ? 0 : matches > kMaxMatches ? kMaxMatches : matches; }
 void BeforeRender() {}
 void AfterRender() { if (g_on && g_view == View::Split) DrawLabels(g_shown); }
