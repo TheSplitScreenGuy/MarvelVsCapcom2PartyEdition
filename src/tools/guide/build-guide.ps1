@@ -10,14 +10,15 @@ $parts = Get-ChildItem $here -Filter "*.js" | Where-Object { $_.Name -match '^\d
 $data = ($parts | ForEach-Object { [IO.File]::ReadAllText($_.FullName).Trim() }) -join "`n"
 $picFile = Join-Path $here "pictures.json"
 $pics = if (Test-Path $picFile) { [IO.File]::ReadAllText($picFile).Trim() } else { "[]" }
-$picsJs = "const GUIDE_PICS = $pics;"
+$exs = [IO.File]::ReadAllText((Join-Path $here "examples.json")).Trim()   # the example stages: {id, name, at (which editor buttons), articles, look, how, note}
+$picsJs = "const GUIDE_PICS = $pics;`nconst GUIDE_EXAMPLES = $exs;"
 $code = "const GUIDE_PARTS = [];`n$data`n$picsJs`n" + [IO.File]::ReadAllText((Join-Path $here "ui.js")).Trim() + "`n"
 $t = [IO.File]::ReadAllText($html)
 $a = $t.IndexOf("// GUIDE-DATA-BEGIN"); $e = $t.IndexOf("// GUIDE-DATA-END")
 if ($a -lt 0 -or $e -lt $a) { throw "GUIDE-DATA markers not found in index.html" }
 $a = $t.IndexOf("`n", $a) + 1
 $t = $t.Substring(0, $a) + $code + $t.Substring($e)
-[IO.File]::WriteAllText($html, $t)
+[IO.File]::WriteAllText($html, ($t -replace "`r?`n", "`r`n"))
 $n = ([regex]::Matches($data, '\{\s*s:\s*"')).Count
 $np = ([regex]::Matches($pics, '"img"')).Count
 "guide: $n articles from $($parts.Count) files, $np pictures into index.html"

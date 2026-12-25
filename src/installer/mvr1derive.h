@@ -6,7 +6,10 @@
 //   kind 6  picture made from the stage's own game textures the way its gap script made it (stagederive.py families:
 //           1-4 Clock Tower town / castle / strip / gate, 5 Carnival bulbs, 6 Swamp wall card in shade, 7 Swamp water,
 //           8 Carnival carousel drum, 9 Swamp misty hills, 10 Swamp cave plates, 11 Carnival skylines / fairground fence,
-//           the last drawn from the stage's rebuilt model), plus an optional stored correction
+//           the last drawn from the stage's rebuilt model; 12 the desert's softened far ground, 13 a normal map made from
+//           a game texture, 14 the softened ground repeated in its picture, 2026-12-24), plus an optional stored correction
+//   kind 7  model v3 (2026-12-24): points in the middle of the game's triangles (a mix of three points: the desert's sky
+//           cut small, Training's light bands), copies of another model's points through a matrix
 // Included by rebuild.h (after its MVR1 code, outside namespace rebuild); Build() keeps one Ctx per recipe.
 #pragma once
 #include <algorithm>
@@ -167,6 +170,102 @@ inline bool Model(Recipe& r, Ctx& x, const std::string& name, const std::wstring
     }
     x.models[name] = std::move(mine);
     x.texts[name] = t;   // (family 11 reads the model as written)
+    return WriteFileAll(path, t.data(), t.size());
+}
+
+// kind 7 (stagerecipe.py: mix, matrix, last step - the same operations in the same order)
+inline bool Model3(Recipe& r, Ctx& x, const std::string& name, const std::wstring& path) {
+    Cur& c = r.cur;
+    const size_t hl = c.Get<uint16_t>();
+    const uint8_t* head = c.Take(hl);
+    const size_t bl = c.Get<uint16_t>();
+    const uint8_t* bn = c.Take(bl);
+    const size_t n = c.Get<uint32_t>(), nt = c.Get<uint32_t>(), nm = c.Get<uint16_t>(), nl = c.Get<uint32_t>(), nc = c.Get<uint32_t>(), nx = c.Get<uint32_t>();
+    const int step = c.Get<uint8_t>();
+    double sp[4], duv[2];   // the last step's a, cx, cy, cz; the uv shift
+    for (double& v : sp) v = c.Get<double>();
+    for (double& v : duv) v = c.Get<double>();
+    if (!c.ok || step > 2 || n > (1u << 24) || nt > (1u << 24) || nl > n || nc > n || nx > n) return false;
+    const std::vector<Pt>* base = nullptr;
+    if (bl) {
+        auto it = x.models.find(std::string(reinterpret_cast<const char*>(bn), bl));
+        if (it == x.models.end()) return false;
+        base = &it->second;
+    }
+    const uint8_t *off = c.Take(n * 4), *mat = c.Take(n), *fl = c.Take(n), *M = c.Take(nm * 96), *L = c.Take(nl * 20), *LC = c.Take(nl * 4), *OC = c.Take(nc * 4),
+                  *MO = c.Take(nx * 8), *MW = c.Take(nx * 8), *F = c.Take(nt * 12);
+    if (!c.ok) return false;
+    auto point = [&](int32_t q, bool fromBase, Pt& p) {
+        if (q < 0) return false;
+        if (fromBase) { if (!base || size_t(q) >= base->size()) return false; p = (*base)[size_t(q)]; return true; }
+        if (size_t(q) + 32 > r.scene.second) return false;
+        const uint8_t* s = r.scene.first + q;
+        p.x = At<float>(s, 0); p.y = At<float>(s, 1); p.z = At<float>(s, 2);
+        p.c = At<uint32_t>(s, 4) & 0xFFFFFFu;
+        p.u = double(At<float>(s, 6)) + duv[0]; p.v = 1.0 - double(At<float>(s, 7)) + duv[1];
+        return true;
+    };
+    std::string t(reinterpret_cast<const char*>(head), hl);
+    t.reserve(hl + n * 72 + nt * 36);
+    std::vector<Pt> mine(n);
+    char b[512];
+    int32_t o = 0;
+    size_t k = 0, kc = 0, kx = 0;
+    for (size_t i = 0; i < n; i++) {
+        o = int32_t(uint32_t(o) + At<uint32_t>(off, i));
+        Pt p{};
+        if (o < 0) {
+            if (k >= nl) return false;
+            p.x = At<float>(L, k * 5); p.y = At<float>(L, k * 5 + 1); p.z = At<float>(L, k * 5 + 2); p.u = At<float>(L, k * 5 + 3); p.v = At<float>(L, k * 5 + 4);
+            p.c = At<uint32_t>(LC, k++);
+        } else {
+            const bool fb = (fl[i] & 16) != 0;
+            if (!point(o, fb, p)) return false;
+            if (fl[i] & 4) {
+                Pt q, s;
+                if (kx >= nx || !point(At<int32_t>(MO, kx * 2), fb, q) || !point(At<int32_t>(MO, kx * 2 + 1), fb, s)) return false;
+                const double w1 = At<float>(MW, kx * 2), w2 = At<float>(MW, kx * 2 + 1), w0 = 1.0 - w1 - w2;
+                kx++;
+                uint32_t col = 0;
+                for (int h = 16; h >= 0; h -= 8) col |= (uint32_t(int(w0 * double(p.c >> h & 255) + w1 * double(q.c >> h & 255) + w2 * double(s.c >> h & 255) + 0.5)) & 255u) << h;
+                p.c = col;
+                p.x = p.x * w0 + q.x * w1 + s.x * w2; p.y = p.y * w0 + q.y * w1 + s.y * w2; p.z = p.z * w0 + q.z * w1 + s.z * w2;
+                p.u = p.u * w0 + q.u * w1 + s.u * w2; p.v = p.v * w0 + q.v * w1 + s.v * w2;
+            }
+            if (mat[i]) {
+                if (mat[i] > nm) return false;
+                const uint8_t* m = M + size_t(mat[i] - 1) * 96;
+                double w[3];
+                for (size_t q = 0; q < 3; q++) w[q] = p.x * At<double>(m, q) + p.y * At<double>(m, 3 + q) + p.z * At<double>(m, 6 + q) + At<double>(m, 9 + q);
+                p.x = w[0]; p.y = w[1]; p.z = w[2];
+            }
+            if (step == 1 && p.z < sp[0]) {
+                const double s = (sp[3] - sp[0]) / (sp[3] - p.z);
+                p.x = sp[1] + (p.x - sp[1]) * s; p.y = sp[2] + (p.y - sp[2]) * s; p.z = sp[3] + (p.z - sp[3]) * s;
+            } else if (step == 2) {
+                const double d0 = sp[1] - p.x, d1 = sp[2] - p.y, d2 = sp[3] - p.z, l = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+                if (l > 0) { p.x = p.x + sp[0] * d0 / l; p.y = p.y + sp[0] * d1 / l; p.z = p.z + sp[0] * d2 / l; }
+            }
+            if (fl[i] & 1) p.c = 0xFFFFFFu;
+            if (fl[i] & 2) { if (kc >= nc) return false; p.c = At<uint32_t>(OC, kc++); }
+        }
+        mine[i] = p;
+        const double vals[8] = {p.x, p.y, p.z, (p.c >> 16 & 255) / 255.0, (p.c >> 8 & 255) / 255.0, (p.c & 255) / 255.0, p.u, p.v};
+        t += "v";
+        for (int j = 0; j < 8; j++) {
+            t += j == 6 ? "\nvt " : " ";
+            AppendF(t, vals[j], j < 3 ? 3 : j < 6 ? 4 : 5);
+        }
+        t += "\n";
+    }
+    int32_t f = 0;
+    for (size_t i = 0; i < nt; i++) {
+        int32_t q[3];
+        for (size_t j = 0; j < 3; j++) { f = int32_t(uint32_t(f) + At<uint32_t>(F, i * 3 + j)); if (f < 0 || size_t(f) >= n) return false; q[j] = f + 1; }
+        t.append(b, size_t(snprintf(b, sizeof(b), "f %d/%d %d/%d %d/%d\n", q[0], q[0], q[1], q[1], q[2], q[2])));
+    }
+    x.models[name] = std::move(mine);
+    x.texts[name] = t;
     return WriteFileAll(path, t.data(), t.size());
 }
 
@@ -422,6 +521,17 @@ inline double Exp(double x) {
     const double y = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi);
     return std::ldexp(y, int(k));
 }
+inline double Log(double x) {   // (x > 0)
+    int e;
+    double m = std::frexp(x, &e);
+    if (m < 7.07106781186547524401e-01) { m = m * 2.0; e--; }
+    const double k = e, f = m - 1.0, s = f / (2.0 + f), z = s * s, w = z * z;
+    const double t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+    const double t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
+    const double r = t2 + t1, h = 0.5 * f * f;
+    return k * 6.93147180369123816490e-01 - ((h - (s * (h + r) + k * 1.90821492927058770002e-10)) - f);
+}
+inline double Pow(double x, double p) { return x <= 0.0 ? 0.0 : Exp(p * Log(x)); }
 inline double Atan(double x) {
     static const double AT[11] = {3.33333333333329318027e-01, -1.99999999998764832476e-01, 1.42857142725034663711e-01, -1.11111104054623557880e-01,
                                   9.09088713343650656196e-02, -7.69187620504482999495e-02, 6.66107313738753120669e-02, -5.83357013379057348645e-02,
@@ -1855,6 +1965,73 @@ inline bool Carn(const Recipe& r, Par& q, const Ctx& x, Img& out) {
     return true;
 }
 
+// ---- 12 softened ground (desert_ground_lod.py): block averages as light, detail pulled towards the mean colour
+inline bool Soft(const Recipe& r, Par& q, Img& out) {
+    Img t;
+    if (!Texture(r, q.Blob(), t)) return false;
+    const int w = q.Get<uint16_t>(), h = q.Get<uint16_t>();
+    const double keep = q.Get<double>();
+    if (!q.ok || !w || !h || t.w % w || t.h % h) return false;
+    double lut[256], mean[3] = {0, 0, 0};
+    for (int i = 0; i < 256; i++) lut[i] = dm::Pow(double(i) / 255.0, 2.2);
+    for (size_t i = 0; i < size_t(t.w) * t.h; i++) for (int k = 0; k < 3; k++) mean[k] += lut[t.p[i * 4 + k]];
+    for (double& m : mean) m = m / double(t.w * t.h);
+    const int bh = t.h / h, bw = t.w / w;
+    out = Img(w, h, 4, 255);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            for (int k = 0; k < 3; k++) {
+                double s = 0;
+                for (int dy = 0; dy < bh; dy++) for (int dx = 0; dx < bw; dx++) s = s + lut[t.at(x * bw + dx, y * bh + dy)[k]];
+                s = s / double(bh * bw);
+                double v = mean[k] + (s - mean[k]) * keep;
+                v = v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+                out.at(x, y)[k] = U8(dm::Pow(v, 1 / 2.2) * 255.0 + 0.5);
+            }
+    return true;
+}
+
+// ---- 14 the same picture kx times across and ky times down (desert_fast.py)
+inline bool SoftRepeat(const Recipe& r, Par& q, Img& out) {
+    Img a;
+    if (!Soft(r, q, a)) return false;
+    const int kx = q.Get<uint16_t>(), ky = q.Get<uint16_t>();
+    if (!q.ok || !kx || !ky || a.w * kx > 4096 || a.h * ky > 4096) return false;
+    out = Img(a.w * kx, a.h * ky, 4, 255);
+    for (int y = 0; y < out.h; y++)
+        for (int x = 0; x < out.w; x++)
+            for (int k = 0; k < 4; k++) out.at(x, y)[k] = a.at(x % a.w, y % a.h)[k];
+    return true;
+}
+
+// ---- 13 normal map (the editor's csGenMap): brightness = height, softened twice, its slopes
+inline bool NormalMap(const Recipe& r, Par& q, Img& out) {
+    Img t;
+    if (!Texture(r, q.Blob(), t)) return false;
+    const double strength = q.Get<double>();
+    if (!q.ok) return false;
+    const int W = t.w, H = t.h, rad = (std::max)(1, ((std::max)(W, H) + 256) / 512);
+    std::vector<float> h(size_t(W) * H), tmp(h.size());
+    for (size_t i = 0; i < h.size(); i++) h[i] = float((0.3 * t.p[i * 4] + 0.59 * t.p[i * 4 + 1] + 0.11 * t.p[i * 4 + 2]) / 255 * (t.p[i * 4 + 3] / 255.0));
+    auto at = [&](const std::vector<float>& v, int x, int y) { return double(v[size_t((std::max)(0, (std::min)(H - 1, y))) * W + (std::max)(0, (std::min)(W - 1, x))]); };
+    for (int pass = 0; pass < 2; pass++) {
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { double s = 0; for (int k = -rad; k <= rad; k++) s = s + at(h, x + k, y); tmp[size_t(y) * W + x] = float(s / (2 * rad + 1)); }
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { double s = 0; for (int k = -rad; k <= rad; k++) s = s + at(tmp, x, y + k); h[size_t(y) * W + x] = float(s / (2 * rad + 1)); }
+    }
+    double lo = 1.0, hi = 0.0;
+    for (float v : h) { lo = (std::min)(lo, double(v)); hi = (std::max)(hi, double(v)); }
+    const double span = (std::max)(1e-4, hi - lo);
+    for (float& v : h) v = float((double(v) - lo) / span);
+    out = Img(W, H, 4, 255);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const double nx = -(at(h, x + 1, y) - at(h, x - 1, y)) * 4 * strength, ny = (at(h, x, y + 1) - at(h, x, y - 1)) * 4 * strength, l = std::sqrt(nx * nx + ny * ny + 1.0);
+            const double v[3] = {nx / l, ny / l, 1.0 / l};
+            for (int k = 0; k < 3; k++) out.at(x, y)[k] = uint8_t(std::floor((v[k] * 0.5 + 0.5) * 255 + 0.5));
+        }
+    return true;
+}
+
 inline bool DerivedPicture(Recipe& r, Ctx& x, IWICImagingFactory* wic, const std::wstring& path) {
     const size_t n = r.cur.Get<uint32_t>();
     const uint8_t* p = r.cur.Take(n);
@@ -1875,6 +2052,9 @@ inline bool DerivedPicture(Recipe& r, Ctx& x, IWICImagingFactory* wic, const std
     else if (fam == 9) ok = Hill(r, q, o);
     else if (fam == 10) ok = Cave(r, q, x, o);
     else if (fam == 11) ok = Carn(r, q, x, o);
+    else if (fam == 12) ok = Soft(r, q, o);
+    else if (fam == 13) ok = NormalMap(r, q, o);
+    else if (fam == 14) ok = SoftRepeat(r, q, o);
     if (!ok || !q.ok || q.left || o.c != 4) return false;
     Par cor = rec.Blob();
     if (!rec.ok || rec.left) return false;
@@ -1888,10 +2068,11 @@ inline bool DerivedPicture(Recipe& r, Ctx& x, IWICImagingFactory* wic, const std
     return WritePng(wic, path, unsigned(o.w), unsigned(o.h), bgra);
 }
 
-// One kind-5/6 record (Build()'s hook). name: the file's name as stored (UTF-8).
+// One kind-5/6/7 record (Build()'s hook). name: the file's name as stored (UTF-8).
 inline bool File(Recipe& r, Ctx& x, IWICImagingFactory* wic, int kind, const std::string& name, const std::wstring& path) {
     if (kind == 5) return Model(r, x, name, path);
     if (kind == 6) return DerivedPicture(r, x, wic, path);
+    if (kind == 7) return Model3(r, x, name, path);
     return false;
 }
 

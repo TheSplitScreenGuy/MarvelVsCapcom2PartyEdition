@@ -13,6 +13,7 @@
 !/src/party/
 !/src/early/
 !/src/editor/
+!/src/editor-fx/
 !/src/installer/
 !/src/monitor/
 !/src/tools/
@@ -46,6 +47,7 @@
 !/src/tools/mvc2rom.py
 !/src/tools/mvc2spr.py
 !/src/tools/cps2recipe.py
+!/src/tools/cps2mask.py
 !/src/tools/cotarom.py
 !/src/tools/cps2decode.py
 !/src/tools/cps2decode_data.py

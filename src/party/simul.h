@@ -99,6 +99,10 @@ bool EndedByGameOver();
 // over) — the cell is then finished like after a K.O.
 void SetWinScreenHook(bool (*winScreen)(int cell));
 void SetFollowUpHook(bool (*followUp)(const int* winner, const int* health, int cells));
+// Cell k's six heroes (record order: side + 2 * pick) as its fight ended, for the followUp hook: health, red
+// (recoverable) health, place in the team (0 = on point), assist type. False = no such cell.
+struct CellHero { uint16_t hp, red; uint8_t order, assist; };
+bool CellHeroes(int cell, CellHero out[6]);
 
 // Better: arm before the match loads. At the match setup each pair match is created with its own pick
 // slot already on point (no tag). Call BeforeStep / AfterStep around the normal MvC2 step.

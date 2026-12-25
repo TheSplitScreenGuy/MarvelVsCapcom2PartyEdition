@@ -21,7 +21,7 @@ std::string SkinFileName(const std::string& name);
 // now (game thread). The party select calls it when its cursors move / lock.
 enum class SelectSound { Move, Pick };
 void PlaySelectSound(int side, SelectSound kind);
-// The game's sound-effect volume as a linear gain (Total x SE master; 1 = 0 dB). Any thread.
+// The game's sound-effect volume as a linear gain (music::EffectsGain: the fight's effects volume; 1 = 0 dB). Any thread.
 float SeGain();
 
 }  // namespace sndrep

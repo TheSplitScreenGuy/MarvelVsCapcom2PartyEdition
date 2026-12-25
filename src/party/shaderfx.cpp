@@ -48,7 +48,7 @@ void Logf(const char* fmt, ...) {
 // (2026-12-19: <logs>\shaders, logdir.h - no user folder compiled in)
 const wchar_t* ShaderDir() { static const std::wstring d = partylog::Path(L"shaders"); return d.c_str(); }
 
-volatile LONG g_enabled = 1, g_active = 0;
+volatile LONG g_enabled = 1, g_active = 0, g_session = 0;
 volatile LONG g_installed = 0;
 
 // ---- shader bytecode capture ----------------------------------------------------------------------------
@@ -276,33 +276,6 @@ LONG g_maskFrame = -1;
 bool g_maskPending = false;
 LONG g_rimPasses = 0;
 ID3D11DeviceContext* g_immCtx = nullptr;   // the game's immediate context (HookGameDevice): queries are tracked there only
-// Mask diagnostics (fighter "after image" hunt, 2026-12-20): which context / thread clears, fills and lights the mask.
-ID3D11DeviceContext* g_maskCtx = nullptr;   // the context that cleared the current mask
-LONG g_dClear = 0, g_dClearImm = 0, g_dSwap = 0, g_dSwapImm = 0, g_dSwapOther = 0, g_dRim = 0, g_dRimImm = 0, g_dRimOther = 0, g_dDrop = 0;
-volatile LONG g_dTidSwap = 0, g_dTidRim = 0, g_dTidPresent = 0;
-LONG g_dNormal = 0, g_dRimOnly = 0, g_dTint = 0, g_dMode = -1, g_dStage = -1; float g_dPct = -1.f;
-ID3D11DeviceContext* g_dCtxs[8] = {};
-int g_dCtxN = 0;
-// Frame sequence log (shaderDebug/98: the next 300 frames, one line each): runs of draws as <kind><count>@<target>,
-// kind F = ours (sprite shader swapped), o = other; C = mask clear, R = lighting pass.
-volatile LONG g_seqFrames = 0;
-char g_seq[1600]; int g_seqLen = 0; char g_seqKind = 0; void* g_seqRt = nullptr; int g_seqN = 0;
-void SeqFlushRun() {
-    if (g_seqN && g_seqLen < int(sizeof(g_seq)) - 40)
-        g_seqLen += sprintf_s(g_seq + g_seqLen, sizeof(g_seq) - g_seqLen, " %c%d@%04X", g_seqKind, g_seqN, unsigned(reinterpret_cast<uintptr_t>(g_seqRt) & 0xFFFF));
-    g_seqN = 0;
-}
-void SeqAdd(char k, void* rt) {
-    if (!g_seqFrames) return;
-    if (k == g_seqKind && rt == g_seqRt && (k == 'F' || k == 'o')) { g_seqN++; return; }
-    SeqFlushRun();
-    g_seqKind = k; g_seqRt = rt; g_seqN = 1;
-}
-void NoteCtx(ID3D11DeviceContext* c) {
-    for (int i = 0; i < g_dCtxN; i++) if (g_dCtxs[i] == c) return;
-    if (g_dCtxN < 8) g_dCtxs[g_dCtxN++] = c;
-}
-
 void MakeRimRes(ID3D11Device* dev) {
     if (g_rimBlend) return;
     D3D11_BLEND_DESC bd{};
@@ -501,10 +474,49 @@ float AnimFactor(const stagelight::Light& l, float t) {
     }
 }
 
+// What the lighting pass needs to know about the match it lights (the last rewritten frame's). Two monitors
+// (2026-12-25, TheSplitScreenGuy: no cave water on the fighters of the second monitor): several matches a frame go
+// through the same target, and by the time the render thread gets to one the draw thread is at another - so each
+// match's view is kept right after it was drawn (KeepLightView), by its marker number; the main screen's match has kMainView.
+struct LightView {
+    int stage = -1;
+    bool cam = false, cam2d = false;
+    float m[32] = {}, cx = 0.f, cy = 0.f, zm = 1.f;
+    atmos::MoveLightOut ml[4] = {};
+    int nml = 0;
+    float snowX[6] = {}, snowAmt[6] = {};
+    int nSnow = 0;
+};
+constexpr int kViews = 4, kMainView = 3;
+LightView g_views[kViews];
+SRWLOCK g_viewLock = SRWLOCK_INIT;
+int g_viewUse = -1;            // render thread: the kept view of the match being lit (-1 = the live one)
+LONG g_markerFrame = -100;     // render thread: the frame the last marker came in
+LightView LiveView() {
+    LightView v;
+    v.stage = stagelight::FrameStage();
+    v.cam = stagelight::Camera(v.m);
+    v.cam2d = atmos::DrawCamera(&v.cx, &v.cy, &v.zm);
+    v.nml = atmos::MoveLights(v.ml, 4);
+    if (v.stage == 0x07) v.nSnow = atmos::FighterSnow(v.snowX, v.snowAmt, 6);
+    return v;
+}
+LightView ViewNow() {
+    const int k = g_viewUse >= 0 ? g_viewUse : g_frameNo == g_markerFrame ? kMainView : -1;
+    if (k < 0) return LiveView();
+    AcquireSRWLockShared(&g_viewLock);
+    LightView v = g_views[k];
+    ReleaseSRWLockShared(&g_viewLock);
+    return v;
+}
+
 // The current stage's lights into the constants: animations, positions projected through the frame's stage camera
 // into target pixels (the game's sprite viewport), strength x the editor's "Light strength" slider.
-void FillLights(LightCbFull& cb, float t, float pct, float texel) {
-    int stage = stagelight::FrameStage();
+void FillLights(LightCbFull& cb, float t, float pct, float texel, const LightView& view) {
+    const int stage = view.stage;
+    auto project = [&](float x, float y, float z, float* nx, float* ny) {
+        return view.cam && stagelight::ProjectWith(view.m, x, y, z, nx, ny);
+    };
     cb.extra[2] = 0.7f;   // ambient level / colour when the stage has none
     cb.ambient[0] = cb.ambient[1] = cb.ambient[2] = 1.f;
     cb.common[3] = 0.f;
@@ -527,11 +539,12 @@ void FillLights(LightCbFull& cb, float t, float pct, float texel) {
         // fighters are placed with (the 3D stage origin is off their plane, so it slid at another rate). The screen
         // shows 640 x 480 world units x zoom; the camera height moves the picture by the same scale (party.cpp
         // GroundShift: 2/480 NDC per unit). Any fixed offset is fine: only the movement matters.
-        float cx, cy, zm, nx, ny, px, py;
-        if (atmos::DrawCamera(&cx, &cy, &zm) && zm > 0.f) {
+        const float cx = view.cx, cy = view.cy, zm = view.zm;
+        float nx, ny, px, py;
+        if (view.cam2d && zm > 0.f) {
             cb.style[1] = vp.TopLeftX + 0.5f * vp.Width - cx * vp.Width / (640.f * zm);
             cb.style[2] = vp.TopLeftY + 0.5f * vp.Height - (cy - 95.f) * vp.Height / (480.f * zm);
-        } else if (stagelight::Project(0.f, 0.f, 0.f, &nx, &ny)) {
+        } else if (project(0.f, 0.f, 0.f, &nx, &ny)) {
             toPx(nx, ny, &px, &py);
             cb.style[1] = px; cb.style[2] = py;
         }
@@ -542,8 +555,8 @@ void FillLights(LightCbFull& cb, float t, float pct, float texel) {
     // glacier under the ice arch: the sky's light (the aurora behind, the snow's bounce) cut by up to half
     const float shelter = stage == 0x07 ? 1.f - 0.5f * atmos::ArchCover() : 1.f;
     // special-move lights (atmos: bright effect sprites) take the last slots
-    atmos::MoveLightOut ml[4];
-    const int nml = atmos::MoveLights(ml, 4);
+    const atmos::MoveLightOut* ml = view.ml;
+    const int nml = view.nml;
     const int maxStage = stagelight::kMaxLights - nml;
     int n = 0;
     for (stagelight::Light l : stagelight::Get(stage)) {
@@ -563,14 +576,14 @@ void FillLights(LightCbFull& cb, float t, float pct, float texel) {
         float k = l.intensity * a * pct * shelter;
         if (l.type == stagelight::kPoint) {
             float nx, ny, rx, ry;
-            if (!stagelight::Project(x, l.y, 0.f, &nx, &ny) || !stagelight::Project(x + l.radius, l.y, 0.f, &rx, &ry)) continue;
+            if (!project(x, l.y, 0.f, &nx, &ny) || !project(x + l.radius, l.y, 0.f, &rx, &ry)) continue;
             float px, py, qx, qy;
             toPx(nx, ny, &px, &py);
             toPx(rx, ry, &qx, &qy);
             cb.la[n][0] = px; cb.la[n][1] = py; cb.la[n][2] = fabsf(qx - px); cb.la[n][3] = l.depth;
         } else if (l.type == stagelight::kFloor) {
             float ax, ay, bx, by, px0, py0, px1, py1;
-            if (!stagelight::Project(l.x0, 0.f, 0.f, &ax, &ay) || !stagelight::Project(l.x1, 0.f, 0.f, &bx, &by)) continue;
+            if (!project(l.x0, 0.f, 0.f, &ax, &ay) || !project(l.x1, 0.f, 0.f, &bx, &by)) continue;
             toPx(ax, ay, &px0, &py0);
             toPx(bx, by, &px1, &py1);
             cb.lc[n][0] = px0 < px1 ? px0 : px1; cb.lc[n][1] = px0 < px1 ? px1 : px0;
@@ -621,10 +634,7 @@ void RimPass(ID3D11DeviceContext* c) {
     ID3D11RenderTargetView* target = g_maskTarget;
     g_maskTarget = nullptr;
     if (!target) return;
-    g_dRim++; if (c == g_immCtx) g_dRimImm++; if (c != g_maskCtx) g_dRimOther++;
-    g_dTidRim = LONG(GetCurrentThreadId());
     if (g_tracing) Logf("shaderfx trace: RIM PASS on target %p (after draw #%d)", target, g_traceN);
-    SeqAdd('R', target);
     if (gpuab::Off(gpuab::kNoRim) || gpuab::Off(gpuab::kNoMask)) { target->Release(); return; }   // (passAB steps)
     if (g_rimVsObj && g_rimPsObj && g_rimBlend && g_maskSrv && t_Draw) {
         ID3D11RenderTargetView* oRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
@@ -646,7 +656,8 @@ void RimPass(ID3D11DeviceContext* c) {
 
         // constants. A sprite texel is ~height/256 px of the target (the game's 480-line picture, 2x).
         // the stage's overrides or the global settings (stagecfg, editor Game settings)
-        const int fstage = stagelight::FrameStage();
+        const LightView view = ViewNow();
+        const int fstage = view.stage;
         const int lightMode = stagecfg::FighterLight(fstage);
         float pct = stagecfg::Light(fstage) ? stagecfg::LightStrength(fstage) / 100.f : 0.f;
         float zoom = g_frameNo - g_spriteZoomFrame <= 2 ? g_spriteZoom : 1.f;
@@ -661,7 +672,7 @@ void RimPass(ID3D11DeviceContext* c) {
         cb.extra[0] = 1.f + 3.f * stagecfg::NormalSmooth(fstage) / 100.f;   // smoothing texels
         cb.extra[3] = 4.f * texel;                         // rim width
         cb.style[0] = stagecfg::RimStyle(fstage) ? (cb.extra[3] > 1.f ? cb.extra[3] : 1.f) * 0.3f : 1.f;   // side-glow step
-        FillLights(cb, tNow, pct, texel);                  // the stage's lights (+ ambient level / colour)
+        FillLights(cb, tNow, pct, texel, view);                  // the stage's lights (+ ambient level / colour)
         {   // facing-aware sun light (rim_pass / normal_pass): party.ini [gfx] sunFacing = 0..200 %, default 100
             static ULONGLONG readAt = 0; static int sunPct = 100; const ULONGLONG nowT = GetTickCount64();
             if (nowT - readAt > 2000 && !input::IniPath().empty()) { readAt = nowT; sunPct = int(GetPrivateProfileIntW(L"gfx", L"sunFacing", 100, input::IniPath().c_str())); }
@@ -670,8 +681,8 @@ void RimPass(ID3D11DeviceContext* c) {
         }
         if (fstage == 0x07) {                              // glacier: snow on the fighters' upward-facing parts
             cb.snow[0] = 0.65f;
-            float nx[6], am[6];
-            const int nf = atmos::FighterSnow(nx, am, 6);
+            const float *nx = view.snowX, *am = view.snowAmt;
+            const int nf = view.nSnow;
             for (int k = 0; k < nf; k++) {
                 cb.snowF[k][0] = g_gameVp.TopLeftX + (nx[k] * 0.5f + 0.5f) * g_gameVp.Width;
                 cb.snowF[k][1] = am[k];
@@ -697,9 +708,7 @@ void RimPass(ID3D11DeviceContext* c) {
         c->PSSetConstantBuffers(5, 1, &g_cb);
 
         ID3D11Texture2D* tex = nullptr;
-        g_dMode = lightMode; g_dPct = pct; g_dStage = fstage; if (tintOn) g_dTint++;
         if (normal && pct > 0.f && EnsureNormalRes(target, &tex)) {
-            g_dNormal++;
             c->CopyResource(g_scene, tex);   // the fighters' colours, readable
             tex->Release();
             // pass 1: height
@@ -735,7 +744,6 @@ void RimPass(ID3D11DeviceContext* c) {
                 t_Draw(c, 3, 0);
             }
         } else {
-            g_dRimOnly++;
             c->OMSetRenderTargets(1, &target, nullptr);
             c->OMSetBlendState(g_rimBlend, bf, 0xFFFFFFFF);
             c->PSSetShader(g_rimPsObj, nullptr, 0);
@@ -966,10 +974,7 @@ Swap SwapIn(ID3D11DeviceContext* c) {
             if (g_maskPending) RimPass(c);   // a different target: finish the last one first
             const float zero[4] = {0, 0, 0, 0};
             c->ClearRenderTargetView(g_maskRtv, zero);
-            g_dClear++; if (c == g_immCtx) g_dClearImm++;
-            g_maskCtx = c;
             if (g_tracing) Logf("shaderfx trace: MASK CLEAR for target %p (before draw #%d)", sw.rt, g_traceN);
-            SeqAdd('C', sw.rt);
             UINT nvp = 1;
             c->RSGetViewports(&nvp, &g_gameVp);   // the game's picture inside the target (panel clip)
             if (nvp == 0) g_gameVp = {};
@@ -978,8 +983,6 @@ Swap SwapIn(ID3D11DeviceContext* c) {
             g_maskTarget->AddRef();
         }
         g_maskPending = true;
-        g_dSwap++; if (c == g_immCtx) g_dSwapImm++; if (c != g_maskCtx) g_dSwapOther++;
-        g_dTidSwap = LONG(GetCurrentThreadId()); NoteCtx(c);
         const bool toggle = MrtToggle();
         if (!maskBound || bound[1] != g_maskRtv || toggle) {   // (EnsureMask may have made a new mask: compare again)
             ID3D11RenderTargetView* rts[2] = {sw.rt, g_maskRtv};
@@ -1035,18 +1038,22 @@ inline void HtAdd(int k, long long d) {
     g_ht[ph >= 0 && ph < gpuab::kPhases ? ph : gpuab::kPhases][k] += d;
     g_htWin[k] += d;
 }
+extern void (*g_onBind)(ID3D11RenderTargetView*);   // (below: the two-monitor copies)
 template <typename F> void TimedDraw(ID3D11DeviceContext* c, F draw) {
     auto* onX = g_onExec; if (onX) onX(c, false);   // GPU timer (menuovl): bracket the draw
     const long long t0 = Qpc();
+    // Two monitors with the shaders off (Insert's vanilla look): the engine binds its targets through pointers it took before
+    // our hooks, so HkOMSet only saw the binds our own passes make - with those off the noted target stayed on one of the
+    // game's two, and screen 2 got the last frame's finished picture: match 1 (user 2026-12-21). The draw knows its target.
+    if (g_onBind && !FxOn()) {
+        ID3D11RenderTargetView* rt = nullptr;
+        c->OMGetRenderTargets(1, &rt, nullptr);
+        if (rt) { if (auto* f = g_onBind) f(rt); rt->Release(); }
+    }
     MaybeRimPass(c);
     const long long t1 = Qpc();
     Swap sw = SwapIn(c);
     const long long t2 = Qpc();
-    if (g_seqFrames) {
-        ID3D11RenderTargetView* srt = nullptr; c->OMGetRenderTargets(1, &srt, nullptr);
-        SeqAdd(sw.ps ? 'F' : 'o', srt);
-        if (srt) srt->Release();
-    }
     draw();
     const long long t3 = Qpc();
     if (onX) onX(c, true);
@@ -1159,7 +1166,12 @@ using VpFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, const D3D11_VI
 void (*g_vpMarker)(ID3D11DeviceContext*, int k) = nullptr;
 void STDMETHODCALLTYPE HkVp(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
     if (n == 1 && v && v->Width == 1.f && v->Height == 1.f && v->TopLeftY == 7.f && v->TopLeftX >= 7.f && v->TopLeftX <= 13.f) {
-        if (auto* f = g_vpMarker) f(c, int(v->TopLeftX - 7.f) / 2);   // (then set: the marker's one-pixel clear draws with it)
+        // This match's picture is finished and about to be copied, but the target stays bound for the next match, so
+        // nothing has lit its fighters yet: do it now, with its own view (the next match then starts a clean mask).
+        const int k = int(v->TopLeftX - 7.f) / 2;
+        g_markerFrame = g_frameNo;
+        if (g_maskPending && k >= 0 && k < kMainView) { g_viewUse = k; RimPass(c); g_viewUse = -1; }
+        if (auto* f = g_vpMarker) f(c, k);   // (then set: the marker's one-pixel clear draws with it)
     }
     Orig<VpFn>(c, 44)(c, n, v);
 }
@@ -1275,13 +1287,13 @@ HRESULT STDMETHODCALLTYPE HkGetData(ID3D11DeviceContext* c, ID3D11Asynchronous* 
             static HMODULE exe = GetModuleHandleW(nullptr);
             HMODULE from = nullptr;   // (the game's own queries only: the mod's GPU timer, menuovl, uses these too)
             GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(_ReturnAddress()), &from);
-            if (g_overlap && from == exe && e->type == D3D11_QUERY_TIMESTAMP_DISJOINT && p && n >= sizeof(D3D11_QUERY_DATA_TIMESTAMP_DISJOINT)) {
+            if (g_overlap && g_session && from == exe && e->type == D3D11_QUERY_TIMESTAMP_DISJOINT && p && n >= sizeof(D3D11_QUERY_DATA_TIMESTAMP_DISJOINT)) {
                 auto* d = static_cast<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT*>(p);
                 d->Frequency = 1000000000ull;
                 d->Disjoint = TRUE;
                 hr = S_OK;
                 e->faked++; g_ovFaked++;
-            } else if (g_overlap && e->type == D3D11_QUERY_EVENT && p && n >= sizeof(BOOL) && e->prev && e->prev != a) {
+            } else if (g_overlap && g_session && e->type == D3D11_QUERY_EVENT && p && n >= sizeof(BOOL) && e->prev && e->prev != a) {
                 bool known = false;
                 for (int i = 0; i < g_qN && !known; i++) known = g_q[i].q == e->prev;
                 BOOL done = FALSE;
@@ -1634,7 +1646,6 @@ void DumpMemoryShaders() {
     Logf("shaderfx: memory scan: %d DXBC blobs, %d new files in logs\\shaders", found, saved);
 }
 
-void RequestSeq(int frames) { g_seqLen = 0; g_seqN = 0; g_seqKind = 0; InterlockedExchange(&g_seqFrames, frames); }
 void RequestTrace() {
     // what the engine texture objects of a few fighter tiles hold (to match against the bound views)
     for (uint32_t id : {0x10u, 0x11u, 0x40u, 0x100u, 0xC10u, 0xFFFu}) {
@@ -1652,6 +1663,14 @@ void RequestTrace() {
 }
 
 void* LastDrawContext() { return t_lastCtx; }
+void KeepLightView(int k) {
+    if (k < 0) k = kMainView;
+    if (k >= kViews) return;
+    const LightView v = LiveView();
+    AcquireSRWLockExclusive(&g_viewLock);
+    g_views[k] = v;
+    ReleaseSRWLockExclusive(&g_viewLock);
+}
 long ExecCount() { return g_execTotal; }
 long DrawCount() { return g_drawTotal; }
 unsigned long ExecThread() { return unsigned long(g_execThread); }
@@ -1685,16 +1704,9 @@ void OnPresent() {
     }
     // a mask nobody finished this frame (the fighters' target was still bound at Present): drop it rather
     // than light the next frame's picture with it
-    g_dTidPresent = LONG(GetCurrentThreadId());
-    if (g_seqFrames) {
-        SeqFlushRun(); g_seqKind = 0;
-        Logf("shaderfx seq %ld:%s", g_frameNo, g_seqLen ? g_seq : " -");
-        g_seqLen = 0; g_seq[0] = 0;
-        InterlockedDecrement(&g_seqFrames);
-    }
     if (g_maskPending) {
         g_maskPending = false;
-        if (g_maskTarget) { g_maskTarget->Release(); g_maskTarget = nullptr; g_dDrop++; }
+        if (g_maskTarget) { g_maskTarget->Release(); g_maskTarget = nullptr; }
     }
     static LONG lastSwapLog = 0;
     if (g_swapped && g_frameNo - lastSwapLog >= 600) {   // every ~10 s: how many draws used our shader
@@ -1703,15 +1715,6 @@ void OnPresent() {
         Logf("shaderfx: per frame: %.0f draws with ours, %.0f others, %.1f pixel-shader changes and %.1f render-target changes of ours%s",
              g_cDrawOurs / 600.0, g_cDrawOther / 600.0, g_cPsSet / 600.0, g_cRtSet / 600.0, FxLazy() ? "" : " (old swap)");
         g_cDrawOurs = g_cDrawOther = g_cPsSet = g_cRtSet = 0;
-        Logf("shaderfx: mask diag: clears %ld (imm %ld), fighter draws %ld (imm %ld, other ctx than the clear %ld), "
-             "rim passes %ld (imm %ld, other ctx %ld), dropped at Present %ld; threads swap %ld rim %ld present %ld exec %ld; "
-             "%d contexts (imm %p: %p %p %p %p)",
-             g_dClear, g_dClearImm, g_dSwap, g_dSwapImm, g_dSwapOther, g_dRim, g_dRimImm, g_dRimOther, g_dDrop,
-             g_dTidSwap, g_dTidRim, g_dTidPresent, g_execThread, g_dCtxN, g_immCtx, g_dCtxs[0], g_dCtxs[1], g_dCtxs[2], g_dCtxs[3]);
-        Logf("shaderfx: mask diag 2: normal-map passes %ld, rim-only passes %ld, tint passes %ld; last: stage %02lX light mode %ld strength %.2f",
-             g_dNormal, g_dRimOnly, g_dTint, g_dStage, g_dMode, g_dPct);
-        g_dNormal = g_dRimOnly = g_dTint = 0;
-        g_dClear = g_dClearImm = g_dSwap = g_dSwapImm = g_dSwapOther = g_dRim = g_dRimImm = g_dRimOther = g_dDrop = 0;
         if (g_htWinFrames) {
             LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
             const double f = 1000.0 / double(qf.QuadPart) / g_htWinFrames;
@@ -1757,9 +1760,9 @@ void SetEnabled(bool on) {
 }
 bool Enabled() { return g_enabled != 0; }
 void SetDebug(int mode) {
-    if (mode < 0 || mode > 4) mode = 0;
+    if (mode < 0 || mode > 3) mode = 0;
     InterlockedExchange(&g_debug, mode);
-    Logf("shaderfx: debug view %d (0 off, 1 marked pixels magenta, 2 rim amount / normals, 3 height, 4 marked pixels solid)", mode);
+    Logf("shaderfx: debug view %d (0 off, 1 marked pixels magenta, 2 rim amount / normals, 3 height)", mode);
 }
 void SetLightMode(int mode) {
     if (mode < 0 || mode > 2) mode = 0;
@@ -1790,5 +1793,8 @@ void SetSpriteZoom(float zoom) {
     g_spriteZoomFrame = g_frameNo;
 }
 void SetActive(bool on) { InterlockedExchange(&g_active, on ? 1 : 0); }
+void SetSession(bool on) {
+    if (InterlockedExchange(&g_session, on ? 1 : 0) != (on ? 1 : 0)) Logf("shaderfx: Party Edition session %s", on ? "on" : "off");
+}
 
 }  // namespace shaderfx

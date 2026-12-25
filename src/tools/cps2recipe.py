@@ -21,6 +21,10 @@ every picture with any ROM or flat pixel is a kind 4 picture (no more size thres
 2026-12-20 (later): picture kind 5 "decoded": pictures the game's own code draws (COTA sprite sheets, the MvC Control Room
 monitors, the MSH Daily Bugle lights / Rocky Mountains rapids / Latverian still floor), rebuilt by following that code
 (cps2decode.py, its data cps2decode_data.py; installer: cps2decode.h). Used only when it comes out exactly like the file.
+2026-12-24: picture kind 6 = kind 4 + "masked blocks" (cps2mask.py: the parts of partly hidden / bent / recoloured art the matcher left
+over, again from the ROM); pictures no stage.json names are not stored any more (old build leftovers; the folder keeps them); the
+parts of a picture that is still the same are taken from the previous recipe in the out folder instead of searched again (the slow
+part; set CPS2_FRESH=1 after changing analyse() or cps2mask.py).
 
 File: "CPR2", u32 size of the body unpacked, u64 bytes of the stage on disk, u16 + UTF-8 stage name (stage.json "name"),
 zlib stream of the body:
@@ -50,6 +54,12 @@ zlib stream of the body:
      u32 run colours, each: u16 colour set, u16 layer, u16 pen, u32 colour (sorted by set, layer, pen; every pen a run draws is listed)
      u8 leftover kind (0 none, 1 u8 index, 2 u16 index, 4 u32 index) [, u32 n, n x u32 colours, w*h index]
         (index 0 = left alone, k > 0 = colour k-1; that colour may be 0: a hole punched into what was drawn)
+   6 picture   as 4, with the masked blocks between the run colours and the leftovers: u16 palettes, each 16 x u32 (0 = none);
+     u32 blocks, then columns of n each: i32 (unit*4 + flip) as differences, i32 x, i32 y as differences, u16 palette, 8 bytes mask
+     (a row each, top first, MSB = left): the pixels of the block (as shown, after the flip) that are drawn; pen 15 is never in it.
+   7 picture   as 6, and after the leftovers: u16 cells, each: u16 x, y, w, h, u16 ax, ay, u16 bx, by, u16 n, n x {u32 colour a, u32 colour b,
+     u32 colour}: a frame that fades from one frame of the sheet into another: a pixel gets the colour listed for the two pixels at the
+     same place of the cells a and b (as they are now); a pair that isn't listed: left alone.
    5 decoded   u16 w, u16 h, u8 decoder, u32 n, n bytes: the decoder's data (cps2decode.py has the decoders and formats)
    Colours are u32 ARGB (a pixel with alpha 0 keeps its colour). Drawn in that order onto a picture of 0s (A R G B = 0 0 0 0).
 """
@@ -59,7 +69,7 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import cps2decode
+import cps2decode, cps2mask
 from gamepath import game_dir, backup_dir   # finds the game through Steam (or MVC2_GAME)
 GAME =game_dir()
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -202,7 +212,7 @@ def build_index(pkg, rom, path):
         h, n, e = winhash(a); y, x = np.nonzero((n >= 4) & (e >= 6)); LH.append(h[y, x]); LI.append(off + y * a.shape[1] + x)
         meta.append((off, a.shape[0], a.shape[1])); flat.append(a.ravel()); off += a.size; prms.append(prm)
     LH = np.concatenate(LH); LI = np.concatenate(LI); o = np.argsort(LH, kind="stable")
-    np.save(path + "_U.npy", U)
+    np.save(path + "_U.npy", U); cps2mask.row_index(G, path); np.save(path + "_W.npy", cps2mask.words(ps))
     np.savez(path + ".npz", H=H, I=I, LH=LH[o], LI=LI[o], F=np.concatenate(flat), M=np.array(meta, np.int64), P=np.array(prms, np.int64))
     print("  index %s: %d blocks, %d layers" % (rom, len(H), len(prms)), flush=True)
 
@@ -210,6 +220,19 @@ def build_index(pkg, rom, path):
 _s = {}
 def _init(path):
     z = np.load(path + ".npz"); _s.update({k: z[k] for k in z.files}); _s["U"] = np.load(path + "_U.npy", mmap_mode="r")
+    for k in ("k", "i", "W"): _s["row_" + k] = np.load(path + "_%s.npy" % k, mmap_mode="r")
+    if os.name == "nt":      # (a long job next to whatever else the PC does)
+        import ctypes; k32 = ctypes.windll.kernel32; k32.GetCurrentProcess.restype = ctypes.c_void_p; k32.SetPriorityClass(ctypes.c_void_p(k32.GetCurrentProcess()), 0x4000)
+
+
+def third(arg):
+    """Masked blocks, then more layer rows, over what a picture still has left (cps2mask.py) -> its parts with "blocks", "bpals"."""
+    r, sp, cells = arg; F, M = _s["F"], _s["M"]; n0 = int(r["left"].sum()); r["pairs"] = cps2mask.pairs(r, cells)
+    B, bp = cps2mask.fill(r, sp, _s["U"], _s["row_k"], _s["row_i"], _s["row_W"])
+    for uf, x, y, pi, m in B:
+        yy, xx = np.nonzero(np.unpackbits(np.frombuffer(m, np.uint8)).reshape(8, 8)); assert r["left"][yy + y, xx + x].all(); r["left"][yy + y, xx + x] = False
+    cps2mask.rows(r, lambda mi: F[M[mi, 0]:M[mi, 0] + M[mi, 1] * M[mi, 2]].reshape(M[mi, 1], M[mi, 2]))
+    r["blocks"], r["bpals"] = B, bp; r["rom"] += n0 - int(r["left"].sum()); r["hidden"] = int((r["left"] & (r["full"] >> 24 == 0)).sum()); return r
 
 
 def unit(U, uf):
@@ -481,11 +504,24 @@ def picture_bytes(r, lmap):
     o += t[:, 3].astype("<u2").tobytes()
     o += struct.pack("<I", len(r["runs"])) + b"".join(struct.pack("<HIiiHH", lmap[mi], s0, x, y, n, si) for mi, s0, x, y, n, si in r["runs"])
     o += struct.pack("<I", len(r["rp"])) + b"".join(struct.pack("<HHHI", si, lmap[mi], pen, v) for (si, mi, pen), v in sorted(r["rp"].items(), key=lambda e: (e[0][0], lmap[e[0][1]], e[0][2])))
+    if kind_of(r) > 4:
+        o += struct.pack("<H", len(r["bpals"])) + b"".join(struct.pack("<16I", *[P.get(i, 0) for i in range(16)]) for P in r["bpals"])
+        t = np.array([b[:4] for b in r["blocks"]], np.int64).reshape(-1, 4); o += struct.pack("<I", len(t))
+        for i in range(3): o += np.diff(t[:, i], prepend=0).astype("<i4").tobytes()
+        o += t[:, 3].astype("<u2").tobytes() + b"".join(b[4] for b in r["blocks"])
     L = r["left"]
-    if not L.any(): return o + b"\0"
+    end = b""
+    if r.get("pairs"):
+        end = struct.pack("<H", len(r["pairs"]))
+        for c, a, b, T in r["pairs"]: end += struct.pack("<9H", *c, *a, *b, len(T)) + b"".join(struct.pack("<III", p, q, v) for (p, q), v in sorted(T.items()))
+    if not L.any(): return o + b"\0" + end
     ls = np.unique(r["full"][L]); li = np.zeros(L.shape, np.int64); li[L] = np.searchsorted(ls, r["full"][L]) + 1
     lk, t_ = (1, "u1") if len(ls) < 256 else (2, "<u2") if len(ls) < 65536 else (4, "<u4")
-    return o + struct.pack("<BI", lk, len(ls)) + ls.astype("<u4").tobytes() + li.astype(t_).tobytes()
+    return o + struct.pack("<BI", lk, len(ls)) + ls.astype("<u4").tobytes() + li.astype(t_).tobytes() + end
+
+
+def kind_of(r):
+    return 7 if r.get("pairs") else 6 if r.get("blocks") else 4
 
 
 class Rd:
@@ -498,7 +534,7 @@ class Rd:
         v = s.b[s.o:s.o + n]; assert len(v) == n; s.o += n; return v
 
 
-def rebuild(blob, pkg, parts_out=None):
+def rebuild(blob, pkg, parts_out=None, raw_out=None):
     """The installer's job in Python (the reference for rebuild.h): {file name: bytes, or an RGBA array for a picture}."""
     assert blob[:4] == b"CPR2"
     size, _ = struct.unpack_from("<IQ", blob, 4); nl, = struct.unpack_from("<H", blob, 16)
@@ -517,7 +553,7 @@ def rebuild(blob, pkg, parts_out=None):
         if kind == 5:
             w, h, sub = r.get("HHB"); o = cps2decode.render(sub, r.raw(r.get("I")[0]), ps, G, w, h)
             out[name] = np.stack([o >> 16 & 255, o >> 8 & 255, o & 255, o >> 24], -1).astype(np.uint8); continue
-        assert kind == 4
+        assert kind in (4, 6, 7)
         w, h = r.get("HH"); hb, wb = -(-h // 8), -(-w // 8)
         fc = r.arr("<u4", r.get("I")[0]); n, = r.get("I")
         gap = r.arr("<u4", n).astype(np.int64); fn = r.arr("<u4", n).astype(np.int64); fk = r.arr("<u2", n)
@@ -535,13 +571,55 @@ def rebuild(blob, pkg, parts_out=None):
         rp = {}
         for _ in range(r.get("I")[0]): si, li, pen, v = r.get("HHHI"); rp[(si, li, pen)] = v
         o, dr = render(w, h, (fc, fs.tolist(), fn.tolist(), fk.tolist()), place, pals, tiles, runs, rp, lambda li: grids[li], lambda ids: unit_px(G, ids))
+        bp = []; bl = []; prs = []
+        if kind >= 6:
+            bp = [np.array(r.get("16I"), np.uint32) for _ in range(r.get("H")[0])]; n, = r.get("I"); t = [np.cumsum(r.arr("<i4", n).astype(np.int64)) for _ in range(3)]
+            t.append(r.arr("<u2", n).astype(np.int64)); mk = r.arr("u1", 8 * n).reshape(n, 8); bl = np.stack(t, 1)
+            px = unit_px(G, t[0] >> 2); px = np.where((t[0] & 2 != 0)[:, None, None], px[:, ::-1], px); px = np.where((t[0] & 1 != 0)[:, None, None], px[:, :, ::-1], px)
+            q, yy, xx = np.nonzero(np.unpackbits(mk, axis=1).reshape(n, 8, 8)); e = px[q, yy, xx]; assert (e != 15).all()
+            o[t[2][q] + yy, t[1][q] + xx] = np.stack(bp)[t[3][q], e] if n else 0; dr[t[2][q] + yy, t[1][q] + xx] = True
         lk, = r.get("B"); L = np.zeros((h, w), np.uint8)
         if lk:
             tab = np.concatenate([[0], r.arr("<u4", r.get("I")[0])]).astype(np.uint32)
             L = r.arr({1: "u1", 2: "<u2", 4: "<u4"}[lk], w * h).reshape(h, w); o = np.where(L != 0, tab[L], o)
+        if kind == 7:
+            for _ in range(r.get("H")[0]):
+                cx, cy, cw, ch, ax, ay, bx, by, n = r.get("9H"); T = {(p, q): v for p, q, v in (r.get("III") for _ in range(n))}; prs.append(((cx, cy, cw, ch), (ax, ay), (bx, by), T))
+                A, B = o[ay:ay + ch, ax:ax + cw].astype(np.uint64), o[by:by + ch, bx:bx + cw].astype(np.uint64); k = A << np.uint64(32) | B; z = o[cy:cy + ch, cx:cx + cw]
+                ks = np.array([p << 32 | q for p, q in sorted(T)], np.uint64); vs = np.array([T[e] for e in sorted(T)], np.uint32); j = np.minimum(np.searchsorted(ks, k), len(ks) - 1); hit = ks[j] == k
+                z[hit] = vs[j[hit]]; dr[cy:cy + ch, cx:cx + cw] |= hit
         if parts_out is not None: parts_out[name] = dict(drawn=dr, left=L != 0)
+        if raw_out is not None:     # (analyse()'s parts again, layers as the recipe numbers them)
+            pd = lambda P: {i: int(v) for i, v in enumerate(P) if v}
+            raw_out[name] = dict(w=w, h=h, fills=(fc, fs.tolist(), fn.tolist(), fk.tolist()), place=place, pals=[pd(P) for P in pals],
+                                 tiles=[tuple(q) for q in np.asarray(tiles, np.int64).reshape(-1, 4).tolist()], runs=runs, rp=rp, left=L != 0, drawn=dr, full=o,
+                                 blocks=[(*b, m.tobytes()) for b, m in zip(bl.tolist(), mk)] if kind >= 6 else [], bpals=[pd(P) for P in bp], pairs=prs, kind=kind)
         out[name] = np.stack([o >> 16 & 255, o >> 8 & 255, o & 255, o >> 24], -1).astype(np.uint8)
     assert r.o == len(body)
+    return out
+
+
+def layers_of(blob):
+    """The layer records of a recipe, in its order."""
+    r = Rd(zlib.decompress(blob[18 + struct.unpack_from("<H", blob, 16)[0]:])); r.raw(r.get("B")[0]); r.raw(r.get("B")[0]); r.get("II")
+    return [r.get("IBBBBI") for _ in range(r.get("H")[0])]
+
+
+def known_parts(blob, pkg, d, files, P):
+    """{path: parts} of the pictures of stage folder d that are exactly what an older recipe rebuilds (P: this run's layer records)."""
+    if not blob or blob[:4] != b"CPR2" or os.environ.get("CPS2_FRESH"): return {}
+    raw = {}; out = {}
+    try:
+        rebuild(blob, pkg, raw_out=raw); num = {tuple(int(v) for v in p): i for i, p in enumerate(P)}; mi = [num[tuple(p)] for p in layers_of(blob)]
+    except (AssertionError, KeyError, IndexError, struct.error, zlib.error): return {}
+    for f in files:
+        if f not in raw: continue
+        r = raw[f]; im = np.array(Image.open(os.path.join(d, f)).convert("RGBA")); q = im.astype(np.uint32); full = q[..., 3] << 24 | q[..., 0] << 16 | q[..., 1] << 8 | q[..., 2]
+        if full.shape != r["full"].shape or (full != r["full"]).any(): continue
+        r["place"] = [(mi[p[0]], *p[1:]) for p in r["place"]]; r["runs"] = [(mi[p[0]], *p[1:]) for p in r["runs"]]
+        r["rp"] = {(si, mi[li], pen): v for (si, li, pen), v in r["rp"].items()}; dr = r.pop("drawn"); nz = full != 0; r["full"] = full
+        r.update(rgba=im, rom=int((dr & ~r["left"]).sum()), opaque=int(nz.sum()), fill=int((~dr & nz & ~r["left"]).sum()), hidden=int((r["left"] & (im[..., 3] == 0)).sum()))
+        out[os.path.join(d, f)] = r
     return out
 
 
@@ -550,20 +628,36 @@ def stage_files(d):
     """What makeinstaller.ps1 ships of a stage folder (its filter, as it was for these folders)."""
     txt = open(os.path.join(d, "stage.json"), "rb").read()
     if txt[:3] == b"\xef\xbb\xbf": txt = txt[3:]
-    txt = txt.decode("utf-8", "replace")
+    txt = txt.decode("utf-8", "replace"); names = set(); todo = [json.loads(txt)]
+    while todo:      # (every string of stage.json)
+        o = todo.pop()
+        if isinstance(o, dict): todo += o.values()
+        elif isinstance(o, list): todo += o
+        elif isinstance(o, str): names.add(o.replace("\\", "/").split("/")[-1].lower())
     out = []
     for f in sorted(os.listdir(d)):
         if not os.path.isfile(os.path.join(d, f)) or os.path.splitext(f)[1].lower() not in (".json", ".png", ".obj", ".wav"): continue
         if re.search("bak|before", f, re.I) and f not in txt: continue
         if re.match(r"(?i)^layer-mx.*\.png$", f) and f not in txt: continue
         if re.match(r"(?i)^thumb.*\.png$", f): continue   # (2026-12-19: the selector pictures are drawn by the installer, thumbinstall.h)
+        if f.lower().endswith(".png") and f.lower() not in names: continue   # (2026-12-24: old build leftovers no layer shows)
         out.append(f)
     return out
 
 
+def cells_of(d, f):
+    """The cells (x, y, w, h) of an animation sheet in play order, when stage.json lists their boxes."""
+    with open(os.path.join(d, "stage.json"), encoding="utf-8-sig") as h: js = json.loads(h.read())
+    for l in js.get("layers", []):
+        b = l.get("boxes")
+        if str(l.get("image", "")).lower() == f.lower() and b and l.get("frames", 0) >= 3:
+            o = [i for i in l.get("order", range(len(b))) if i < len(b)]; return [tuple(int(v) for v in b[i][:4]) for i in dict.fromkeys(o)]
+    return []
+
+
 def stage_key(d, files, crc):
     h = hashlib.sha1(open(os.path.abspath(__file__), "rb").read()); h.update(b"%d %d" % (INDEX_VER, crc))
-    for m in ("cps2decode.py", "cps2decode_data.py"): h.update(open(os.path.join(HERE, m), "rb").read())
+    for m in ("cps2decode.py", "cps2decode_data.py", "cps2mask.py"): h.update(open(os.path.join(HERE, m), "rb").read())
     for f in files: h.update(f.encode()); h.update(open(os.path.join(d, f), "rb").read())
     return h.hexdigest()
 
@@ -573,8 +667,8 @@ def same(want, got):
     return want == got
 
 
-def make_recipes(jobs, game, arc, rom, cache, pool_n=8):
-    """jobs: [(stage folder, out.recipe)] of one game -> {stage folder: ok}."""
+def make_recipes(jobs, game, arc, rom, cache, pool_n=4, old=None):
+    """jobs: [(stage folder, out.recipe)] of one game; old: {stage folder: its previous recipe} -> {stage folder: ok}."""
     pkg = package(game, arc, rom); crc = zlib.crc32(pkg)
     files = {d: stage_files(d) for d, _ in jobs}
     pics = [os.path.join(d, f) for d, _ in jobs for f in files[d] if f.lower().endswith(".png") and not f.lower().startswith("thumb")]
@@ -590,8 +684,11 @@ def make_recipes(jobs, game, arc, rom, cache, pool_n=8):
     try:
         build_index(pkg, rom, ip)
         P = np.load(ip + ".npz")["P"]
+        known = {}
+        for d, _ in jobs: known.update(known_parts((old or {}).get(d), pkg, d, files[d], P))
+        fresh = [p for p in pics if p not in known and p not in dec]; print("  %s: %d pictures, %d known from the older recipes, %d to search" % (rom, len(pics), len(known), len(fresh)), flush=True)
         with mp.Pool(pool_n, _init, (ip,)) as pool:
-            res = dict(zip(pics, pool.map(analyse, pics, chunksize=1)))
+            res = dict(known); res.update(zip(fresh, pool.map(analyse, fresh, chunksize=1)))
             # pass 2: what is left may sit at a layer offset another picture of the stage was found at (lights, glints, frames)
             offs = {}
             for p_, r_ in res.items():
@@ -599,12 +696,18 @@ def make_recipes(jobs, game, arc, rom, cache, pool_n=8):
                     k_ = (os.path.dirname(p_), (int(mi), int(dy), int(dx))); offs[k_] = offs.get(k_, 0) + int(good.sum())
             again = []
             for p_, r_ in res.items():
-                if not r_["left"].any(): continue
+                if p_ in known or not r_["left"].any(): continue
                 own = {(int(mi), int(dy), int(dx)) for mi, dy, dx, _, _ in r_["place"]}
                 ex = sorted(((n_, k_[1]) for k_, n_ in offs.items() if k_[0] == os.path.dirname(p_) and k_[1] not in own), reverse=True)[:40]
                 if ex: again.append((p_, [k_ for _, k_ in ex]))
             for (p_, _), r2 in zip(again, pool.map(analyse, again, chunksize=1)):
                 if r2["left"].sum() < res[p_]["left"].sum(): res[p_] = r2
+            # pass 3 (2026-12-24): masked blocks, with every palette the stage's pictures were found with (cps2mask.py)
+            sp = {}
+            for d, _ in jobs:
+                sp[d] = cps2mask.whole([Q for f in files[d] for r_ in [res.get(os.path.join(d, f))] if r_ for Q in cps2mask.palettes(r_) if len(Q) >= 4])
+            last = sorted((p_ for p_, r_ in res.items() if r_.get("kind", 4) == 4 and p_ not in dec and (r_["left"] & (r_["full"] != 0)).any()), key=lambda p_: -int(res[p_]["left"].sum()))
+            for p_, r_ in zip(last, pool.imap(third, ((res[q], sp[os.path.dirname(q)], cells_of(os.path.dirname(q), os.path.basename(q))) for q in last), chunksize=1)): res[p_] = r_
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok = {}; log = []
@@ -623,6 +726,7 @@ def make_recipes(jobs, game, arc, rom, cache, pool_n=8):
                 n_ = int((im.view("<u4") != 0).sum()); log.append((sid, f, 5, n_, n_, 0, 0, 0, len(zlib.compress(pb, 9))))
             elif r is not None and use_rom(r):
                 pb = picture_bytes(r, lmap); body += struct.pack("<BH", 4, len(f.encode())) + f.encode() + pb; src[f] = r["rgba"]
+                if kind_of(r) > 4: body = body[:-3 - len(f.encode()) - len(pb)] + struct.pack("<BH", kind_of(r), len(f.encode())) + f.encode() + pb
                 st["rom_pics"] += 1; st["rom_px"] += r["rom"]; st["px"] += r["opaque"]; st["left_px"] += int(r["left"].sum())
                 st["fill_px"] += r["fill"]; st["hid_px"] += r["hidden"]
                 log.append((sid, f, 4, r["opaque"], r["rom"], r["fill"], int(r["left"].sum()), r["hidden"], len(zlib.compress(pb, 9))))
@@ -655,16 +759,16 @@ def make_all(custom, out, game=GAME):
         stages = [os.path.join(custom, n) for n in sorted(os.listdir(custom)) if n.startswith(pre + "-") and not n.endswith("-test")
                   and os.path.exists(os.path.join(custom, n, "stage.json"))]
         if not stages: continue
-        crc = zlib.crc32(package(game, arc, rom)); jobs = []
+        crc = zlib.crc32(package(game, arc, rom)); jobs = []; old = {}
         for d in stages:
             n = os.path.basename(d); key, rp = os.path.join(out, n + ".key"), os.path.join(out, n + ".recipe")
             k = stage_key(d, stage_files(d), crc)
             if os.path.exists(key) and os.path.exists(rp) and open(key).read() == k: print("%-28s unchanged" % n); continue
-            if os.path.exists(rp): os.remove(rp)
+            if os.path.exists(rp): old[d] = open(rp, "rb").read(); os.remove(rp)
             if os.path.exists(key): os.remove(key)
             jobs.append((d, rp))
         if not jobs: continue
-        for d, res in make_recipes(jobs, game, arc, rom, out).items():
+        for d, res in make_recipes(jobs, game, arc, rom, out, old=old).items():
             if res: open(os.path.join(out, os.path.basename(d) + ".key"), "w").write(stage_key(d, res[1], res[0]))
             else: good = False
     return good
@@ -692,5 +796,5 @@ if __name__ == "__main__":
     else:
         d = a[2]; arc, rom = game_of(os.path.basename(os.path.normpath(d))); out = os.path.abspath(a[3])
         cache = os.path.dirname(out)
-        ok = all(make_recipes([(d, out)], a[4] if len(a) > 4 else GAME, arc, rom, cache).values())
+        ok = all(make_recipes([(d, out)], a[4] if len(a) > 4 else GAME, arc, rom, cache, old={d: open(out, "rb").read()} if os.path.exists(out) else None).values())
     sys.exit(0 if ok else 1)

@@ -55,7 +55,7 @@ constexpr char kMagic[8] = {'M', 'V', 'C', '2', 'P', 'T', 'Y', '2'};
 constexpr char kExeName[] = "MarvelVsCapcomFightingCollection.exe";
 constexpr int kAppId = 2634890;
 constexpr char kLaunchOption[] = "WINEDLLOVERRIDES=\"dinput8=n,b\" %command%";
-enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, kMshvsf = 6, kMvc = 7, kExamples = 8, kPalettes = 9, kMeta = 255 };
+enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, kMshvsf = 6, kMvc = 7, kExamples = 8, kPalettes = 9, kTracks = 10, kMeta = 255 };
 
 struct Opt { int group; const char* title; const char* blurb; const char* flag; bool on; };
 Opt g_opts[] = {
@@ -67,6 +67,7 @@ Opt g_opts[] = {
     {kMvc, "Marvel vs. Capcom", "The MvC stages, rebuilt for MvC2", "--nomvc", true},
     {kExamples, "Example stages", "Small test stages that show stage features (in their own TEST tab)", "--noexamples", true},
     {kPalettes, "Named palettes", "About 30 ready-made colour schemes for every character, picked by name on the select screen", "--nopalettes", true},
+    {kTracks, "Extra music tracks", "Original songs that don't belong to a stage", "--notracks", true},
     {-2, "Replace stages I already have", "Your old copies are moved to party_stages/replaced first", "--replace", false},
 };
 constexpr int kOpts = int(sizeof(g_opts) / sizeof(g_opts[0]));
@@ -301,7 +302,7 @@ class Workers {
             }
             bool ok = false;
             try {
-                if (j.codec >= 3) ok = unpack::PictureToFile(nullptr, j.codec, j.data.data(), j.data.size(), j.crc, W(j.path));
+                if (j.codec == 3 || j.codec == 4) ok = unpack::PictureToFile(nullptr, j.codec, j.data.data(), j.data.size(), j.crc, W(j.path));
                 else {
                     rebuild::Bytes out;
                     ok = unpack::ToBytes(j.codec, j.data.data(), j.data.size(), size_t(j.full), j.crc, out) && rebuild::WriteFileAll(W(j.path), out.data(), out.size());
@@ -376,6 +377,11 @@ bool ScanPayload() {
             continue;
         }
         s.bytes += q.full;
+        if (q.grp == kTracks && p8 == "party_music\\tracks.txt") {   // "id|gain|name" lines: the songs' names
+            if (!r.Data(q, v)) return false;
+            for (const std::string& n : rebuild::TrackNames(v)) s.names.push_back(n);
+            continue;
+        }
         s.files++;
         if (!st.empty()) s.stages.insert(st);
         if (!st.empty() && q.full < (1u << 20) && p8.size() > 11 && p8.compare(p8.size() - 11, 11, "\\stage.json") == 0) {
@@ -418,7 +424,7 @@ void MergeTracks(const std::string& dst, const std::string& add) {
     if (!added) return;
     MakeDirs(DirOf(dst));
     WriteText(dst, out);
-    Log("  added " + std::to_string(added) + " stage music track(s) to the music list");
+    Log("  added " + std::to_string(added) + " music track(s) to the music list");
 }
 
 std::string Today() {
@@ -701,11 +707,12 @@ void ShowMenu(const std::string& game, bool found) {
             const size_t n = it == g_stat.end() ? 0 : it->second.stages.size();
             const uint64_t b = it == g_stat.end() ? 0 : it->second.bytes;
             meta = o.group == kPalettes ? std::to_string(it == g_stat.end() ? 0 : it->second.files) + " palettes, " + Mb(b)
+                 : o.group == kTracks ? std::to_string(it == g_stat.end() ? 0 : it->second.files) + " songs, " + Mb(b)
                                         : std::to_string(n) + (n == 1 ? " stage, " : " stages, ") + Mb(b);
         }
         printf("  %s%d%s %s %-32s %s%s%s\n", BOLD, i + 1, OFF, o.on ? (g_tty ? "\033[1;95m[x]\033[0m" : "[x]") : "[ ]", o.title, DIM, meta.c_str(), OFF);
     }
-    printf("\n  %s1-%d%s switch an option on/off   %sL<n>%s list its stages (e.g. L2)\n", BOLD, kOpts, OFF, BOLD, OFF);
+    printf("\n  %s1-%d%s switch an option on/off   %sL<n>%s list what's in it (e.g. L2)\n", BOLD, kOpts, OFF, BOLD, OFF);
     printf("  %sI%s Install   %sU%s Uninstall   %sF%s change the game folder   %sQ%s quit\n", BOLD, OFF, BOLD, OFF, BOLD, OFF, BOLD, OFF);
 }
 void WaitEnter() { if (g_tty) Ask("\nPress Enter to close."); }
@@ -787,7 +794,7 @@ void Usage() {
            "  --install [<game folder>] install without questions (the folder is found through Steam if left out)\n"
            "  --uninstall [<game folder>]\n"
            "  --find                    print the game folder found through Steam\n"
-           "  options for --install: --noours --nocota --nomsh --noxvsf --nomshvsf --nomvc --noexamples --nopalettes --replace\n"
+           "  options for --install: --noours --nocota --nomsh --noxvsf --nomshvsf --nomvc --noexamples --nopalettes --notracks --replace\n"
            "  --text                    the text menu instead of the window\n"
            "  The log goes to $TMPDIR (or /tmp)/MvC2PartySetup.log.\n");
 }

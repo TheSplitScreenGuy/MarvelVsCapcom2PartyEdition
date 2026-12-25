@@ -471,9 +471,11 @@ void Frame(const uint8_t* buf, int bytes, int count, int stage) {
 }
 
 bool Project(float x, float y, float z, float* nx, float* ny) {
-    if (!g_haveCam) return false;
-    const float* P = g_cam;
-    const float* V = g_cam + 16;
+    return g_haveCam && ProjectWith(g_cam, x, y, z, nx, ny);
+}
+bool ProjectWith(const float cam[32], float x, float y, float z, float* nx, float* ny) {
+    const float* P = cam;
+    const float* V = cam + 16;
     float v[4] = {x, y, z, 1.f}, e[4], c[4];
     for (int j = 0; j < 4; j++) e[j] = v[0] * V[j] + v[1] * V[4 + j] + v[2] * V[8 + j] + v[3] * V[12 + j];
     for (int j = 0; j < 4; j++) c[j] = e[0] * P[j] + e[1] * P[4 + j] + e[2] * P[8 + j] + e[3] * P[12 + j];

@@ -36,11 +36,13 @@ u8 column-major, u32 tile code offset; the entry holds u32 map, u32 blocks, u32 
  5 MSH Latverian Submarine still floor (ground_s2_still; REPORT 3): u32 x 4 source tables, u8 stage, layer record (s2),
    u32 scheme script table, u16 row offset, u16 rows, each: u16 y, i16 shift, u16 cover from, to, u8 runs, each u16 x,
    u8 scheme (animation 0's entry).
+ 6 MSH Rocky Mountains rapids seen from the bridge (rm_rapids_bridge__s3_, 2026-12-24): decoder 4's data, then u16 first row,
+   u16 rows of the cut (4 finds them itself; this sheet was cut like the other one).
 """
 import base64, struct, zlib
 import numpy as np
 
-COTA, MVC, BUGLE, RAPIDS, LVSTILL = 1, 2, 3, 4, 5
+COTA, MVC, BUGLE, RAPIDS, LVSTILL, RAPIDS2 = 1, 2, 3, 4, 5, 6
 
 
 class Rom:
@@ -300,7 +302,7 @@ def r_bugle(R, q, W, H):
 
 
 # ---------------------------------------------------------------- 4 MSH Rocky Mountains rapids
-def r_rapids(R, q, W, H):
+def r_rapids(R, q, W, H, cut=False):
     ptab, stage, blocks, chunks = q.get("IBII"); tpx, ct, bc, cm = q.get("BBBB"); codeoff = q.one("I")
     cells = [q.get("IHH") for _ in range(q.one("B"))]; ww, wh, EX, m0, m1, cols = q.get("HHHBBB"); sb = q.get("%dQ" % EX)
     pb = R.u32(ptab + 4 * stage); col = colours([R.u16(pb + 2 * i) for i in range(512)]); rend = {}; A = []
@@ -309,7 +311,9 @@ def r_rapids(R, q, W, H):
         P = rend[mp]; assert y0 + wh <= P.shape[0] and x0 + ww <= P.shape[1]; A.append(P[y0:y0 + wh, x0:x0 + ww])
     A = np.stack(A); al = A % 16 != 15
     r0 = int(np.nonzero(al.any((0, 2)))[0][0]); full = [int(np.nonzero(al[i].all(1))[0][-1]) for i in range(len(A))]
-    k = min(full) + 1 - r0; L = m0 - m1; assert k >= m0 and 0 < L and EX <= 4 * L
+    k = min(full) + 1 - r0; L = m0 - m1
+    if cut: r0, k = q.get("HH"); assert r0 + k <= wh
+    assert k >= m0 and 0 < L and EX <= 4 * L
     o = np.zeros((H, W), np.uint32); Hc = k + EX
     for i, P in enumerate(A):
         c = paint(P, col)[r0:r0 + k]; Y, X = i // cols * Hc, i % cols * ww
@@ -340,7 +344,7 @@ def r_lvstill(R, q, W, H):
     return o
 
 
-RENDER = {COTA: r_cota, MVC: r_mvc, BUGLE: r_bugle, RAPIDS: r_rapids, LVSTILL: r_lvstill}
+RENDER = {COTA: r_cota, MVC: r_mvc, BUGLE: r_bugle, RAPIDS: r_rapids, LVSTILL: r_lvstill, RAPIDS2: lambda R, q, W, H: r_rapids(R, q, W, H, True)}
 
 
 def render(sub, data, ps, G, w, h):
@@ -384,6 +388,7 @@ MSH_SETS = (0x160D7E, 0x16F070, 0x16F0C0, 0x16F110)   # (code view 0x1B0C; 1-3 =
 # 8 cells (768 x 400 windows) in sheet order; 150 extra rows: rows k-60 .. k-10 mirrored, shaded .92 -> .45
 RM_CELLS = [(0x26A844, 768, 1536), (0x26A844, 0, 512), (0x26A876, 0, 512), (0x26A876, 0, 1536),
             (0x26A876, 768, 512), (0x26A876, 768, 1536), (0x26A844, 0, 1536), (0x26A844, 768, 512)]
+RM_BRIDGE = [(m, x, y) for m in (0x26A740, 0x26A8A8) for x in (0, 768) for y in (512, 1536)]   # pages 0x9100 / 0x9200, before the drop
 # Latverian Submarine (stage 10): rows of the still floor: y, row scroll, stitched cover [from, to), runs x:scheme
 LV_ROWS = """117 220 404 692 404:2|118 219 405 693 405:2|119 218 406 694 406:2|120 218 406 694 406:2|121 217 407 695 407:2|
 122 216 408 696 408:2|123 215 409 697 409:2|124 215 409 697 409:2|125 214 410 698 410:2|126 213 411 699 411:2|127 212 412 700 412:2|
@@ -426,8 +431,10 @@ def _table():
         out[("mvc-control-room", name)] = (MVC, d + struct.pack("<H%dH" % len(snaps), len(snaps), *snaps))
     shades = np.linspace(0.92, 0.45, 150)   # (rockybuild.py's float64 shades)
     d = struct.pack("<IBIIBBBBI", MSH_SETS[3], 4, 0x25F6F0, 0x263090, 32, 2, 4, 0, 0x4000) + struct.pack("<B", len(RM_CELLS))
-    d += b"".join(struct.pack("<IHH", *c) for c in RM_CELLS) + struct.pack("<HHHBBB", 768, 400, 150, 60, 10, 4) + shades.astype("<f8").tobytes()
+    end = struct.pack("<HHHBBB", 768, 400, 150, 60, 10, 4) + shades.astype("<f8").tobytes(); d2 = d + b"".join(struct.pack("<IHH", *c) for c in RM_BRIDGE) + end
+    d += b"".join(struct.pack("<IHH", *c) for c in RM_CELLS) + end
     out[("msh-rocky-mountains", "rm_rapids__s3_.png")] = (RAPIDS, d)
+    out[("msh-rocky-mountains", "rm_rapids_bridge__s3_.png")] = (RAPIDS2, d2 + struct.pack("<HH", 10, 207))
     d = struct.pack("<4IB", *MSH_SETS, 10) + struct.pack("<IBBBBI", 0x26A398 + 10 * 16, 16, 2, 8, 0, 0x10000) + struct.pack("<IH", 0x5BD4C, 272)
     rows = [r.split() for r in LV_ROWS.replace("\n", "").split("|")]; d += struct.pack("<H", len(rows))
     for y, s, a, b_, runs in rows:

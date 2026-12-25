@@ -4,6 +4,7 @@
 // doesn't step (its pause menu, the window left) and resume with it.
 // Files: 16-bit PCM WAV, mono or stereo, any rate (customstage: <stage folder>\<file>.wav).
 #pragma once
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,7 +17,11 @@ void Play(const std::wstring& path, float vol, float pan);
 // Game thread, every stepped frame: the loops that should sound now (file -> volume); any other loop stops.
 // Empty = silence (no custom stage).
 void SetLoops(const std::vector<std::pair<std::wstring, float>>& loops);
-// Drops cached files (the editor saved a sound).
-void Invalidate();
+// A stage's files read ahead on its loading thread (2026-12-24: read on the game thread at first use, they stopped the
+// game up to 300 ms at a Danger Room switch). Read: any thread; the set is handed over by Invalidate.
+struct Set;
+std::shared_ptr<Set> Read(const std::vector<std::wstring>& paths);
+// Drops cached files (the editor saved a sound / another stage); with = the new stage's, read ahead.
+void Invalidate(const std::shared_ptr<Set>& with = nullptr);
 
 }  // namespace stagesnd

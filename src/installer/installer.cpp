@@ -4,7 +4,8 @@
 // backslashes), u64 size in here, u8 codec, u64 size of the file, u32 CRC, data }, then a 16-byte trailer "MVC2PTY2" +
 // u64 offset of the first record. Codecs (2026-12-17: 1.2 GB -> about 0.7): unpack.h; the big files are unpacked by several threads (Workers).
 // Groups: 0 the mod (always), 1 our own stages, 2 X-Men COTA, 4 MSH, 5 XvSF, 6 MSHvSF, 7 MvC, 8 example (test) stages,
-// 9 named palettes (party_palettes\named\<CH>\*.json, only files the player doesn't have yet) (each optional),
+// 9 named palettes (party_palettes\named\<CH>\*.json, only files the player doesn't have yet), 10 extra music tracks
+// (songs no stage uses, 2026-12-23) (each optional),
 // 3 the 8-tile menu: a patch for the player's own menu.arc (menupatch.h, 2026-12-19; the original kept as menu.arc.orig), 255 meta (
 // "built"). Rules: never overwrites a stage folder the player already has (their own edits win), never touches
 // party.ini, the player's own palettes (party_palettes\<CH>) or presets; party_music files only when missing, and party_music\tracks.txt is merged
@@ -36,7 +37,7 @@ namespace {
 constexpr char kMagic[8] = {'M', 'V', 'C', '2', 'P', 'T', 'Y', '2'};
 constexpr wchar_t kExeName[] = L"MarvelVsCapcomFightingCollection.exe";
 constexpr int kAppId = 2634890;
-enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, kMshvsf = 6, kMvc = 7, kExamples = 8, kPalettes = 9, kMeta = 255 };
+enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, kMshvsf = 6, kMvc = 7, kExamples = 8, kPalettes = 9, kTracks = 10, kMeta = 255 };
 enum { idPath = 100, idBrowse, idInstall, idUninstall, idClose, idLog, idCard0 = 200 };
 
 // The option cards: a stage set (group) or the shortcut (group -1).
@@ -51,6 +52,8 @@ Card g_cards[] = {
     {kExamples, L"Example stages", L"Small test stages that show stage features (in their own TEST tab)", L"/noexamples", true, nullptr},
     // (TheSplitScreenGuy 2026-12-16) about 30 named colour schemes per character, picked on the select screen after the player's own skins
     {kPalettes, L"Named palettes", L"About 30 ready-made colour schemes for every character, picked by name on the select screen (after your own skins)", L"/nopalettes", true, nullptr},
+    // (TheSplitScreenGuy 2026-12-23) the songs that no stage uses (src\installer\extra-tracks.txt); a stage's own song comes with the stage
+    {kTracks, L"Extra music tracks", L"Original songs that don't belong to a stage", L"/notracks", true, nullptr},
     {-1, L"Desktop shortcut", L"A desktop shortcut to the Party Editor, the mod's own editor. It runs in your web browser (a small tray icon keeps it going). In it you can build and edit custom stages (picture layers, 3D models, lights, triggers, breakable props, floor breaks) with a live preview, recolour fighters with skins and palettes, add your own music to stages, save team presets, and change the mod's settings. It works with or without the game running.", L"/noshortcut", true, nullptr},
     // (TheSplitScreenGuy 2026-12-16) off unless ticked / /replace: stages already there are moved to party_stages\replaced\<date>\ first
     {-2, L"Replace stages I already have", L"Your old copies are moved to party_stages\\replaced first", L"/replace", false, nullptr},
@@ -68,7 +71,7 @@ HWND g_wnd, g_path, g_log, g_install, g_uninstall, g_close, g_browse;
 std::wstring g_shortcutDir;   // test: /shortcutdir <folder> puts the shortcut there instead of the desktop
 HFONT g_font, g_fTitle, g_fSub, g_fCard, g_fSmall, g_fSection;
 HBRUSH g_bgBrush, g_editBrush;
-bool g_silent = false;   // /install <folder> [/noours /nocota /nomsh /noxvsf /nomshvsf /nomvc /noexamples /nopalettes /noshortcut], /uninstall <folder>: no questions; the log goes to %TEMP%\MvC2PartySetup.log
+bool g_silent = false;   // /install <folder> [/noours /nocota /nomsh /noxvsf /nomshvsf /nomvc /noexamples /nopalettes /notracks /noshortcut], /uninstall <folder>: no questions; the log goes to %TEMP%\MvC2PartySetup.log
 bool g_busy = false;
 double g_progress = -1;  // install progress 0..1 (-1 = no bar)
 int g_dpi = 96;
@@ -236,7 +239,7 @@ class Workers {
             }
             bool ok = false;
             try {
-                if (j.codec >= 3) ok = wic && unpack::PictureToFile(wic, j.codec, j.data.data(), j.data.size(), j.crc, j.path);
+                if (j.codec == 3 || j.codec == 4) ok = wic && unpack::PictureToFile(wic, j.codec, j.data.data(), j.data.size(), j.crc, j.path);
                 else {
                     rebuild::Bytes out;
                     ok = unpack::ToBytes(j.codec, j.data.data(), j.data.size(), size_t(j.full), j.crc, out) && rebuild::WriteFileAll(j.path, out.data(), out.size());
@@ -366,6 +369,11 @@ void ScanPayload() {
             continue;
         }
         s.bytes += size;
+        if (grp == kTracks && p8 == "party_music\\tracks.txt") {   // "id|gain|name" lines: the songs' names
+            if (!r.Data(q, v)) return;
+            for (const std::string& n : rebuild::TrackNames(v)) s.names.push_back(Widen(n));
+            continue;
+        }
         s.files++;
         if (!st.empty()) s.stages.insert(st);
         if (!st.empty() && size < (1u << 20) && p8.size() > 11 && p8.compare(p8.size() - 11, 11, "\\stage.json") == 0) {
@@ -427,7 +435,7 @@ void MergeTracks(const std::wstring& dst, const std::string& add) {
     if (!added) return;
     MakeDirs(dst, true);
     if (FILE* f = _wfopen(dst.c_str(), L"wb")) { fwrite(out.data(), 1, out.size(), f); fclose(f); }
-    Log(L"  added " + std::to_wstring(added) + L" stage music track(s) to the music list");
+    Log(L"  added " + std::to_wstring(added) + L" music track(s) to the music list");
 }
 
 std::wstring GameFolder() {
@@ -637,10 +645,10 @@ void Uninstall() {
 
 // ---- the look (2026-12-16: the TheSplitScreenGuy asked for a prettier installer). Everything but the two edit boxes is drawn here.
 // Layout in 96-dpi units, scaled by S().
-constexpr int kW = 760, kHeaderH = 112, kPad = 22, kCardW = (kW - 2 * kPad - 12) / 2, kCardH = 62, kCardGap = 10;
+constexpr int kW = 760, kHeaderH = 112, kPad = 22, kCardW = (kW - 2 * kPad - 12) / 2, kCardH = 58, kCardGap = 8;
 constexpr int kFolderY = kHeaderH + 18, kSectionY = kFolderY + 64, kCardsY = kSectionY + 24;
 constexpr int kCardRows = (kCards + 1) / 2;
-constexpr int kBarY = kCardsY + kCardRows * (kCardH + kCardGap) + 4, kLogY = kBarY + 18, kLogH = 96, kBtnY = kLogY + kLogH + 14, kH = kBtnY + 34 + 18;
+constexpr int kBarY = kCardsY + kCardRows * (kCardH + kCardGap) + 4, kLogY = kBarY + 18, kLogH = 72, kBtnY = kLogY + kLogH + 14, kH = kBtnY + 34 + 18;
 int g_extra = 0;   // pixels the open cards add (Layout): everything below the cards moves down by it
 RECT ProgressRect() { return RECT{S(kPad), S(kBarY) + g_extra, S(kW - kPad), S(kBarY + 8) + g_extra}; }
 
@@ -837,6 +845,7 @@ void DrawCard(const DRAWITEMSTRUCT* d, const Card& c) {
         const size_t n = it == g_stat.end() ? 0 : it->second.stages.size();
         const uint64_t b = it == g_stat.end() ? 0 : it->second.bytes;
         std::wstring meta = c.group == kPalettes ? std::to_wstring(it == g_stat.end() ? 0 : it->second.files) + L" palettes  \x00B7  " + Mb(b)
+                          : c.group == kTracks ? std::to_wstring(it == g_stat.end() ? 0 : it->second.files) + L" songs  \x00B7  " + Mb(b)
                                                  : std::to_wstring(n) + (n == 1 ? L" stage" : L" stages") + L"  \x00B7  " + Mb(b);
         RECT mr{r.left + S(46), r.top + S(9), r.right - S(12), r.top + S(29)};
         Text(dc, meta, mr, g_fSmall, on ? kBlue : kMuted, DT_RIGHT | DT_SINGLELINE);

@@ -23,7 +23,7 @@ GUIDE_PARTS.push(...[
 <h4>Advanced</h4>
 <p>Everything in Simple, plus the tools that change the drawings themselves:</p>
 <ul><li><b>Edit pixels</b> (pencil, eraser, select, pin to piece) and <b>Clear this frame</b>.</li>
-<li><b>Redraw this frame</b>, for drawing a frame freely.</li>
+<li><b>Redraw this frame</b>, for drawing a frame freely, and <b>Keep text direction</b>, so words on it never turn backwards.</li>
 <li><b>⬇ Import sheet</b>, <b>Import image…</b> and dropping pictures onto the sprite.</li>
 <li><b>Saved pixels</b> and <b>Sheets</b>.</li>
 <li><b>Ghost frames</b> and <b>Show original</b>, for tracing, and the pixel grid.</li>
@@ -194,7 +194,7 @@ GUIDE_PARTS.push(...[
 </ul>
 <p>Remember to save the skin to keep your edits.</p>`
   },
-  { s: "Characters", t: "Redraw this frame and Clear this frame", k: "redraw this frame free canvas clear frame rebuild from pieces bigger canvas discard redraw",
+  { s: "Characters", t: "Redraw this frame and Clear this frame", k: "redraw this frame free canvas clear frame rebuild from pieces bigger canvas discard redraw keep text direction words sign speech bubble backwards mirrored flip",
     b: `<p><b>Redraw this frame</b> gives one frame its own free canvas. You can then draw, move, rotate and paste pixels anywhere, in any palette row's colours. Only this frame changes. Its timing and hit boxes stay the same.</p>
 <p>When you turn it on, the frame starts out looking exactly the same, so you can touch it up or start over. Moving pixels with the Select tool, pasting, or placing Saved pixels needs a free canvas: the editor asks to turn it on (or does it by itself, if you said so in ⚙ Settings).</p>
 <h4>While a frame is redrawn</h4>
@@ -205,6 +205,22 @@ GUIDE_PARTS.push(...[
 </ul>
 <h4>Clear this frame</h4>
 <p>The bin button in the sprite view removes every pixel of the current frame so you can drop in your own sprite. The frame becomes a redrawn canvas. Ctrl+Z brings it back.</p>
+<h4>Words and signs that must not turn backwards</h4>
+<p>The game mirrors a character's picture when they turn around, so words drawn on it (a speech bubble, a sign, a shirt) would read backwards on one side. <b>Keep text direction</b> stops that. It is an <b>Advanced</b> tool: in Simple mode the button is hidden, but boxes you already saved keep working in the game.</p>
+<ol>
+<li>With <b>Face right</b> on, draw your words so they read correctly.</li>
+<li>Click <b>Keep text direction</b> in the edit bar.</li>
+<li>Drag a box around just the words. A green dashed box shows what is marked.</li>
+<li>Is it on every frame? <b>Box on all redrawn frames</b> puts the same box at the same place on the character in each frame you redrew.</li>
+<li>Save the skin.</li>
+</ol>
+<ul>
+<li>The bubble or sign still changes sides with the character. Only what is inside the box keeps its direction.</li>
+<li>Keep the box on a plain background: anything else inside it, like an outline or part of the character, turns with the words.</li>
+<li>To check the other side, leave <b>Edit pixels</b> and turn <b>Face right</b> off: the preview shows the words as they look when the character faces left.</li>
+<li><b>Remove boxes</b> clears the boxes on the current frame. Your drawing stays. A frame can have up to 8 boxes.</li>
+<li>It only works on redrawn frames, not on plain pixel edits.</li>
+</ul>
 <h4>Redraw or edit pieces?</h4>
 <ul>
 <li>A detail that should be on <b>every</b> frame (a scar, a badge): edit the pieces, or use <b>📌 Pin to piece</b>.</li>
@@ -446,7 +462,8 @@ GUIDE_PARTS.push(...[
 <h4>Exporting</h4>
 <ul>
 <li><b>One skin</b>: in the Sprite editor's <b>Skins</b> box, click the ⇩ on the skin. The file goes to your downloads.</li>
-<li><b>Everything</b>: on the Stage editor's <b>All stages</b> page, <b>Export everything…</b> saves all your custom stages and all your skins (of every character) in one file.</li>
+<li><b>A team</b>: on the <b>Presets</b> page, a team's <b>Export…</b> saves the team together with the skins of yours it wears.</li>
+<li><b>Everything</b>: on the Stage editor's <b>All stages</b> page, <b>Export everything…</b> saves your stages, songs, skins (of every character) and presets in one file. You choose what goes in.</li>
 </ul>
 <h4>Importing</h4>
 <ol>
@@ -454,7 +471,7 @@ GUIDE_PARTS.push(...[
 <li>Pick the <code>.mvc2pkg</code> file.</li>
 <li>A list shows what's inside. Tick what you want and press <b>Import ticked items</b>.</li>
 </ol>
-<p>Nothing of yours is replaced. If a skin's name is already taken, the new one comes in with "imported" added to its name. A character that already has 100 skins can't take more: delete one first.</p>
+<p>Nothing of yours is replaced. If a skin's name is already taken, the new one comes in with "imported" added to its name (and a team in the same package wears that one). A skin you already have, exactly the same, is left out. A character that already has 100 skins can't take more: delete one first.</p>
 <h4>What a skin package holds</h4>
 <p>The skin's colours, pixel edits, redrawn frames, its own effect colours and its hyper background. Not included yet: the skin's sound and art replacements. Box changes from the Moves page aren't part of a skin either.</p>
 <p>A <code>.mvc2pkg</code> is an ordinary zip file, so any zip tool can open it.</p>`

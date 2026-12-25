@@ -5,11 +5,12 @@
 # pictures and models from the player's own game_50.arc (src\installer\rebuild.h). Needs python (numpy, PIL) here, not there.
 #   powershell -ExecutionPolicy Bypass -File src\tools\makeinstaller.ps1
 #   -OnlyCore [-Out <exe>]: a small test installer without the optional stage sets, palettes and music
+#   -OnlyCore -TracksTest: the same + the extra music tracks, to test that option
 #   -OnlyCore -Cps2Test: the same + the arcade stage sets (their recipes), to test the CPS2 rebuild
 #   Also makes the Steam Deck / Linux installer (build\MvC2PartySetup-SteamDeck, same payload) unless -NoLinux.
 # The arcade stages (xmcota-, msh-, xvsf-, mvs-, mvc-) also go in as recipes (2026-12-18, src\tools\cps2recipe.py; the first run
 # takes about 10 minutes, then only changed stages are made again; build\recipes\<id>.key).
-param([switch]$OnlyCore, [string]$Out = '', [string]$Game = '', [switch]$NoLinux, [switch]$Cps2Test)
+param([switch]$OnlyCore, [string]$Out = '', [string]$Game = '', [switch]$NoLinux, [switch]$Cps2Test, [switch]$TracksTest)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gamepath.ps1')
 if (-not $Game) { $Game = Get-MvcGameDir }   # finds the game through Steam (or $env:MVC2_GAME)
@@ -69,9 +70,9 @@ if (-not $OnlyCore -or $Cps2Test) {
 }
 # Stages that never ship (2026-12-19, docs\capcom-content-audit.md): test-hills is TheSplitScreenGuy's "Wafflehouse" test (a stock
 # photo of a real restaurant + its logo). It stays in the game folder; only the installers leave it out.
-$neverShip = @('test-hills')
+$neverShip = @('test-hills', 'gilded-throne', 'hyperspace-strike', 'zz-video-test')
 foreach ($d in Get-ChildItem (Join-Path $Game 'party_stages\custom') -Directory) {
-    if ($neverShip -contains $d.Name) { continue }
+    if ($neverShip -contains $d.Name -or $d.Name -like 'zz-*') { continue }   # zz-* = temporary test stages
     $sj = Join-Path $d.FullName 'stage.json'
     if (-not (Test-Path $sj)) { continue }
     $json = [IO.File]::ReadAllText($sj)
@@ -99,6 +100,26 @@ foreach ($id in $musicIds.Keys) {
     if ((Test-Path $wav) -and $line) { Add-Item $musicIds[$id] "party_music\$id.wav" $wav; $add += $line }
 }
 if ($add) { $tmp = Join-Path $obj 'tracks.txt'; [IO.File]::WriteAllText($tmp, ($add -join "`r`n") + "`r`n"); Add-Item 1 'party_music\tracks.txt' $tmp }
+# (2026-12-23) Extra music tracks (10): the songs that no stage uses. Only ids listed in src\installer\extra-tracks.txt ship, so a
+# song someone added in the editor (maybe not ours to share) never goes in by itself.
+if (-not $OnlyCore -or $TracksTest) {
+    $used = @{}
+    foreach ($sj in Get-ChildItem (Join-Path $Game 'party_stages\custom') -Directory | % { Join-Path $_.FullName 'stage.json' } | ? { Test-Path $_ }) {
+        $m = [regex]::Match([IO.File]::ReadAllText($sj), '"music"\s*:\s*"([^"\\]+)"')
+        if ($m.Success) { $used[$m.Groups[1].Value] = 1 }
+    }
+    $listed = Get-Content (Join-Path $srcDir 'extra-tracks.txt') | % { $_.Trim() } | ? { $_ -and -not $_.StartsWith('#') }
+    $extra = @()
+    foreach ($line in $lines | ? { $_ -like '*|*' }) {
+        $id = $line.Split('|')[0]
+        if ($used[$id]) { continue }
+        if ($listed -notcontains $id) { Write-Warning "song $id belongs to no stage and is not in extra-tracks.txt: left out"; continue }
+        $wav = Join-Path $mdir "$id.wav"
+        if (-not (Test-Path $wav)) { Write-Warning "no $wav"; continue }
+        Add-Item 10 "party_music\$id.wav" $wav; $extra += $line
+    }
+    if ($extra) { $tmp = Join-Path $obj 'tracks-extra.txt'; [IO.File]::WriteAllText($tmp, ($extra -join "`r`n") + "`r`n"); Add-Item 10 'party_music\tracks.txt' $tmp }
+}
 # Named palettes (9): party_palettes\named\<CH>\*.json from the game folder (made by src\tools\namedpalettes.py)
 $named = Join-Path $Game 'party_palettes\named'
 if ((Test-Path $named) -and -not $OnlyCore) { Get-ChildItem $named -Directory | % { $ch = $_.Name; Get-ChildItem $_.FullName -Filter *.json | % { Add-Item 9 "party_palettes\named\$ch\$($_.Name)" $_.FullName } } }
@@ -133,7 +154,7 @@ $lst = Join-Path $obj 'payload.tsv'
 python (Join-Path $PSScriptRoot 'packfiles.py') $exe $lst
 if ($LASTEXITCODE -ne 0) { throw 'packing failed: the installer is not complete' }
 $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
-Write-Output "built $exe ($mb MB): files per group - mod $($n[0]), ours $($n[1]), COTA $($n[2]), MSH $($n[4]), XvSF $($n[5]), MSHvSF $($n[6]), MvC $($n[7]), examples $($n[8]), named palettes $($n[9]); menu patch $([bool]$menuPatch)"
+Write-Output "built $exe ($mb MB): files per group - mod $($n[0]), ours $($n[1]), COTA $($n[2]), MSH $($n[4]), XvSF $($n[5]), MSHvSF $($n[6]), MvC $($n[7]), examples $($n[8]), named palettes $($n[9]), extra tracks $($n[10]); menu patch $([bool]$menuPatch)"
 # (2026-12-17) The Steam Deck / Linux installer from the same payload: <exe name>-SteamDeck next to it (makelinuxinstaller.ps1, needs Zig in tools-ext\).
 if (-not $NoLinux) {
     $linux = Join-Path (Split-Path $exe) ([IO.Path]::GetFileNameWithoutExtension($exe) + '-SteamDeck')

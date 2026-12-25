@@ -23,6 +23,8 @@ namespace music {
 void SetLog(void (*log)(const char*));
 void SetDir(const std::wstring& gameDir);
 void Install();            // hooks the sound queue (once)
+// The fight's sound-effect volume (Total x the "Env" category, without the game's trim) as a linear gain. Any thread.
+float EffectsGain();
 
 struct Track {
     std::string name;      // shown in the selector / editor

@@ -1,6 +1,8 @@
 #include "simul.h"
+#include "testkeys.h"
 #include "monitors.h"
 #include <windows.h>
+#include <emmintrin.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -375,11 +377,15 @@ void ArenaSample() {
 //   - once all three are big, the arena size +0x867950 goes from 0x200000 to the new size. The render thread lowers
 //     it by 0x20000 and puts it back every frame (FUN_1402b9100, not atomic), so the write can be lost (retried) or
 //     land in that window (size + 0x20000): the buffers are made 0x40000 bigger than the size, so either way fits.
-// party.ini [gfx] vertexArenaMB (default 6; <= 2 = the game's own 2 MB).
+// party.ini [gfx] vertexArenaMB (default 6; <= 2 = the game's own 2 MB). Without that line a Simultaneous game grows it to
+// 8 MB (2026-12-24: three matches on Hostile Takeover on 2 monitors ran past 6 MB); not from the start, as the whole
+// buffer is uploaded every frame.
 constexpr uint32_t kArenaGameSize = 0x200000;
 int g_arenaWant = -1;          // bytes (0 = off), from party.ini on the first call
 bool g_arenaDone = false, g_arenaFailLogged = false;
 int g_arenaMade = 0;
+uint32_t g_arenaRest = kArenaGameSize;   // the size it rests at now
+bool g_arenaIni = false, g_arenaSimul = false;
 using MakeBufFn = void (*)(uintptr_t obj, uint32_t size, uintptr_t init);
 // 0 = waiting / nothing this frame, 1 = remade one buffer, 2 = all big + size raised, -1 = can't (logged once)
 int GrowArenaStep(uint32_t want) {
@@ -413,13 +419,24 @@ int GrowArenaStep(uint32_t want) {
             if (!obj(k) || *reinterpret_cast<uint32_t*>(obj(k) + 0x1C) < bufSize) return 0;   // the others first
         volatile LONG* size = reinterpret_cast<volatile LONG*>(r + 0x867950);
         if (uint32_t(*size) >= want) return 2;
-        InterlockedCompareExchange(size, LONG(want), LONG(kArenaGameSize));   // (only from its resting value)
+        InterlockedCompareExchange(size, LONG(want), LONG(g_arenaRest));   // (only from its resting value)
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
+// The renderer is the whole collection's: another game's frames (or a Simultaneous match that was quit) pass straight
+// through, whatever a Party Edition session left on (2026-12-24).
+bool Mvc2Loaded() {
+    __try {
+        const uint8_t* m = Mach();
+        return m && *reinterpret_cast<const int*>(m + game::kMachGameId) == game::kGameIdMvc2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 void HookDrawJack(uintptr_t app, uintptr_t ctx, uintptr_t rt) {
+    if (!Mvc2Loaded()) { g_drawOrig(app, ctx, rt); return; }
     InterlockedExchange(&g_drawing, 1);
     HookDrawJackInner(app, ctx, rt);
     InterlockedExchange(&g_drawing, 0);
@@ -989,6 +1006,7 @@ double QpcMs(const LARGE_INTEGER& a, const LARGE_INTEGER& b) {
 constexpr int kFdSettle = 600, kFdSlices = 32;   // (180 was too early: each match's data changed once ~3 s into the fight)
 bool g_fdVerified[kMaxMatches] = {};   // whole area compared once since the match's fight settled
 int g_fdOwner = -1;                    // match whose parked fighter data equals the live area exactly (-1 unknown)
+extern uint8_t g_fdSame[kMaxMatches][kMaxMatches][kFighterDataSize / 4096];
 uint32_t g_fdVer[kMaxMatches] = {};    // bumped when a match's parked copy is rewritten
 int g_fdFight[kMaxMatches] = {};       // consecutive frames each match has been in its fight
 uint32_t g_fdCheck = 0;
@@ -997,6 +1015,8 @@ FdDiff g_fdDiff[kMaxMatches * kMaxMatches];
 long g_fdFast = 0, g_fdFull = 0, g_fdMiss = 0;   // swaps per kind (logged with the timing)
 void FdReset() {
     g_fdOwner = -1;
+    memset(g_fdSame, 0, sizeof(g_fdSame));
+    for (uint32_t& v : g_fdVer) v++;   // (the parked copies were made again)
     for (int& f : g_fdFight) f = 0;
     for (bool& v : g_fdVerified) v = false;
     for (auto& d : g_fdDiff) d = FdDiff{};
@@ -1014,6 +1034,54 @@ const std::vector<uint32_t>& FdPages(int a, int b) {
         for (uint32_t o = 0; o < kFighterDataSize; o += 4096) if (memcmp(x + o, y + o, 4096)) d.pages.push_back(o);
     }
     return d.pages;
+}
+// The full swap in 8 parts over up to 4 threads, page by page (2026-12-24: the plain copies cost 5-10 ms a frame for three
+// matches until their fights settle): a page of the live area is copied out only where it differs from L's parked copy, and
+// i's page is copied in only where the two parked copies differ (g_fdSame, forgotten when either page changes). The result is
+// the same bytes as copying everything. The caller works too and returns when every part is done.
+constexpr LONG kFdParts = 8;
+constexpr size_t kFdPages = kFighterDataSize / 4096;
+static_assert(kFighterDataSize % (size_t(kFdParts) * 4096) == 0, "fighter data parts");
+uint8_t g_fdSame[kMaxMatches][kMaxMatches][kFdPages] = {};   // parked copies a (< b) and b: 0 not known, 1 the same, 2 differ
+struct FdJob { int L = 0, i = 0; uint8_t* live = nullptr; uint8_t* out = nullptr; const uint8_t* in = nullptr; volatile LONG next = 0, changed = 0; } g_fdJob;
+bool PageSame(const uint8_t* a, const uint8_t* b) {
+    for (size_t o = 0; o < 4096; o += 64) {
+        __m128i d = _mm_setzero_si128();
+        for (size_t k = 0; k < 64; k += 16)
+            d = _mm_or_si128(d, _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + o + k)), _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + o + k))));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(d, _mm_setzero_si128())) != 0xFFFF) return false;
+    }
+    return true;
+}
+void FdParts() {
+    FdJob& J = g_fdJob;
+    constexpr size_t n = kFdPages / size_t(kFdParts);
+    for (LONG k; (k = InterlockedIncrement(&J.next) - 1) < kFdParts;) {
+        LONG changed = 0;
+        for (size_t p = size_t(k) * n; p < size_t(k + 1) * n; p++) {
+            const size_t o = p * 4096;
+            if (!PageSame(J.live + o, J.out + o)) {
+                memcpy(J.out + o, J.live + o, 4096);
+                changed++;
+                for (int m = 0; m < kMaxMatches; m++) if (m != J.L) g_fdSame[(std::min)(m, J.L)][(std::max)(m, J.L)][p] = 0;
+            }
+            uint8_t& same = g_fdSame[(std::min)(J.L, J.i)][(std::max)(J.L, J.i)][p];
+            if (!same) same = PageSame(J.out + o, J.in + o) ? 1 : 2;
+            if (same == 2) memcpy(J.live + o, J.in + o, 4096);
+        }
+        if (changed) InterlockedExchangeAdd(&J.changed, changed);
+    }
+}
+void CALLBACK FdWork(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK) { FdParts(); }
+bool FdFullSwap(uint8_t* live, int L, int i) {   // true = L's parked copy changed
+    static PTP_WORK work = CreateThreadpoolWork(FdWork, nullptr, nullptr);
+    g_fdJob.L = L; g_fdJob.i = i; g_fdJob.live = live; g_fdJob.out = g_m[L].fdata.data(); g_fdJob.in = g_m[i].fdata.data();
+    g_fdJob.changed = 0;
+    InterlockedExchange(&g_fdJob.next, 0);
+    if (work) for (int k = 0; k < 3; k++) SubmitThreadpoolWork(work);
+    FdParts();
+    if (work) WaitForThreadpoolWorkCallbacks(work, FALSE);   // (all three back: none can still see this job at the next swap)
+    return g_fdJob.changed != 0;
 }
 void SwapFighterData(int L, int i) {
     uint8_t* fd = FighterData();
@@ -1035,9 +1103,7 @@ void SwapFighterData(int L, int i) {
         for (uint32_t o : FdPages(L, i)) memcpy(fd + o, g_m[i].fdata.data() + o, 4096);
         g_fdFast++;
     } else {
-        memcpy(g_m[L].fdata.data(), fd, kFighterDataSize);
-        g_fdVer[L]++;
-        memcpy(fd, g_m[i].fdata.data(), kFighterDataSize);
+        if (FdFullSwap(fd, L, i)) g_fdVer[L]++;
         g_fdFull++;
     }
     g_fdOwner = i;
@@ -1221,6 +1287,7 @@ struct CellResult {
     int winner = -1;       // side 0 / 1, -1 = draw
     uint16_t hp[6] = {};   // fighter health (record order) at the KO / last fight frame
     int doneAt = -1;       // g_frames when it finished (collapse countdown)
+    CellHero heroes[6] = {};   // the same moment as hp, with red health / team order / assist type (deciding round)
 };
 CellResult g_res[kMaxMatches];
 // Winner portraits of every cell's fighters, taken when the cell finishes (its state is the live one then):
@@ -1253,6 +1320,11 @@ void TrackResult(int i, bool inMatch, bool winScreen) {
     if (!r.live) return;
     if (inMatch && r.koAt < 0) {
         memcpy(r.hp, hp, sizeof(hp));
+        for (int k = 0; k < 6; k++) {
+            const uint8_t* rec = Block() + game::kCharRecBase + k * game::kSideBlockStride;
+            r.heroes[k] = CellHero{hp[k], *reinterpret_cast<const uint16_t*>(rec + game::kCharRedHealth),
+                                   rec[game::kCharOrder], rec[game::kRecAssistType]};
+        }
         if (s0 == 0 || s1 == 0) { r.koAt = int(g_frames); Logf("simul: match %d K.O. (%s down)", i + 1, s0 == 0 ? (s1 == 0 ? "both sides" : "left side") : "right side"); }
     }
     bool koDone = r.koAt >= 0 && int(g_frames) - r.koAt >= kKoFrames;
@@ -1575,10 +1647,13 @@ long long FrameBudget() {
     return usable * 1450 / 1920;
 }
 void GrowArena() {
+    if (g_on && g_arenaDone && !g_arenaFailLogged && !g_arenaIni && !g_arenaSimul) {
+        g_arenaSimul = true; g_arenaRest = uint32_t(g_arenaWant); g_arenaWant = 8 << 20; g_arenaMade = 0; g_arenaDone = false;
+    }
     if (g_arenaDone) return;
     if (g_arenaWant < 0) {
-        int mb = 6;
-        if (!input::IniPath().empty()) mb = int(GetPrivateProfileIntW(L"gfx", L"vertexArenaMB", 6, input::IniPath().c_str()));
+        int mb = input::IniPath().empty() ? -1 : int(GetPrivateProfileIntW(L"gfx", L"vertexArenaMB", -1, input::IniPath().c_str()));
+        if (mb < 0) mb = 6; else g_arenaIni = true;
         g_arenaWant = mb <= 2 ? 0 : (mb > 32 ? 32 : mb) << 20;
         if (!g_arenaWant) { g_arenaDone = true; Logf("vertex arena: the game's own 2 MB (vertexArenaMB %d)", mb); return; }
     }
@@ -1591,7 +1666,7 @@ void GrowArena() {
     if (r == -1 && !g_arenaFailLogged) {
         g_arenaFailLogged = true;
         g_arenaDone = true;
-        Logf("vertex arena: can't grow it (unexpected buffer state), staying at 2 MB");
+        Logf("vertex arena: can't grow it (unexpected buffer state), staying at %u MB", g_arenaRest >> 20);
     }
 }
 bool SetDrawFilter(void (*fn)()) {
@@ -1817,6 +1892,11 @@ void RequestSelectSplit(int matches) {
 }
 bool SelectSplit() { return g_on && g_selSplit; }
 void SetFollowUpHook(bool (*followUp)(const int*, const int*, int)) { g_followUpFn = followUp; }
+bool CellHeroes(int cell, CellHero out[6]) {
+    if (cell < 0 || cell >= g_count || cell >= kMaxMatches) return false;
+    memcpy(out, g_res[cell].heroes, sizeof(g_res[cell].heroes));
+    return true;
+}
 bool EndedByGameOver() { return g_endedByGameOver; }
 void SetWinScreenHook(bool (*winScreen)(int)) { g_winScreenFn = winScreen; }
 int LiveMatch() { return g_live; }
@@ -1867,10 +1947,12 @@ void Abort(const char* why) {
 
 bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected)(int)) {
     bool inMatch = inMatchFn();
-    bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-    bool f4 = (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
-    bool f3 = (GetAsyncKeyState(VK_F3) & 0x8000) != 0;
+    auto keyDown = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0 || testkeys::Held(vk); };   // (or a test script's key)
+    bool shift = keyDown(VK_SHIFT);
+    bool ctrl = keyDown(VK_CONTROL);
+    const bool dev = input::DevKeys();   // (testing keys: off for players)
+    bool f4 = dev && keyDown(VK_F4);
+    bool f3 = dev && keyDown(VK_F3);
     bool f4Edge = f4 && !g_f4, f3Edge = f3 && !g_f3;
     g_f4 = f4; g_f3 = f3;
     __try {
@@ -1879,29 +1961,39 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
         return false;
     }
 
-    if (f4Edge && shift && inMatch && !g_on) { SelfTest(step); return true; }
+    // (not with Ctrl: Ctrl+Shift+F4 ends the final match, party.cpp; the self test in the same frame left the shown palettes stale)
+    if (f4Edge && shift && !ctrl && inMatch && !g_on) { SelfTest(step); return true; }
 
     auto stop = [&](const char* why, int which) { StopSplit(why, which); };
     PumpRelease();
     if (f4Edge && ctrl && shift && g_on) {
         // Debug (results / final match test), one cell per press (1, 2, 3, 1...): cell k's losing side
-        // (right in cells 1 / 3, left in cell 2) drops to 0 health, the winner keeps 40 / 90 / 140 at most.
+        // (right in cells 1 / 3, left in cell 2) drops to 0 health, the winner keeps 40 / 90 / 140 at most. With 2-3
+        // heroes each, the winner's 2nd hero keeps half of that (20 more red health) and one hero is K.O.'d: the 3rd
+        // in cell 1, the 2nd in cell 2 (so the deciding round has something to leave out). Ctrl+Shift+Space+F4: the
+        // left side wins every cell (a clear 2-0).
         static int next = 0;
         int k0 = next % g_count;
         next++;
         for (int k = k0; k == k0; k++) {
             uint8_t* st = (k == g_live) ? Block() : g_m[k].block.data();
-            int loser = (k % 2 == 0) ? 1 : 0;
+            int loser = (k % 2 == 0 || keyDown(VK_SPACE)) ? 1 : 0;
             for (int r = 0; r < 6; r++) {
                 auto* hp = reinterpret_cast<uint16_t*>(st + game::kCharRecBase + r * game::kSideBlockStride + game::kCharHealth);
                 uint16_t cap = (r % 2 == loser) ? 0 : static_cast<uint16_t>(40 + 50 * k);
+                uint16_t redCap = cap;
+                if (cap && g_cellTeam > 1 && r / 2 > 0) {
+                    const bool down = r / 2 == (k % 2 == 0 ? 2 : 1);
+                    cap = down ? 0 : static_cast<uint16_t>(cap / 2);
+                    redCap = down ? 0 : static_cast<uint16_t>(cap + 20);
+                }
                 if (*hp > cap) *hp = cap;
                 // Red (recoverable) health too, else a partner off screen regains health (Duo / Full Team).
                 auto* red = reinterpret_cast<uint16_t*>(st + game::kCharRecBase + r * game::kSideBlockStride + game::kCharRedHealth);
-                if (*red > cap) *red = cap;
+                if (*red > redCap) *red = redCap;
             }
         }
-        Logf("simul: debug: cell %d decided (%s side wins)", k0 + 1, k0 % 2 == 0 ? "left" : "right");
+        Logf("simul: debug: cell %d decided (%s side wins)", k0 + 1, k0 % 2 == 0 || keyDown(VK_SPACE) ? "left" : "right");
         f4Edge = false;
     }
     if (f4Edge && ctrl && g_on) { g_trace = 2; Logf("simul: tracing render calls"); f4Edge = false; }

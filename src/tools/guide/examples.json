@@ -1,0 +1,392 @@
+[
+ {
+  "id": "parallax-test",
+  "name": "Example: Parallax Depth",
+  "at": [
+   "layers"
+  ],
+  "articles": [
+   "Layers: what they are and how depth works",
+   "Depth tips: making a stage feel 3D"
+  ],
+  "look": "Drag the view left and right: the signs show each layer's Depth. The far ones hardly move, the near ones rush past.",
+  "how": "One picture per distance, from the sky at the back to the grass at +1.5 in front of the fighters. Nothing moves by itself: the camera does all the work."
+ },
+ {
+  "id": "anim-test",
+  "name": "Example: Pixel Sprite Sheet",
+  "at": [
+   "layers"
+  ],
+  "articles": [
+   "Animated layers",
+   "Pixel layers and the pixel editor"
+  ],
+  "look": "The board lights up the frame that is showing, and the big slime plays it.",
+  "how": "The slime is one pixel layer whose picture holds all its frames side by side, each with its own Frame time. The light on the board is a second picture that jumps from frame to frame with keyframes."
+ },
+ {
+  "id": "walker-test",
+  "name": "Example: Keyframes + Walker",
+  "at": [
+   "layers",
+   "keys"
+  ],
+  "articles": [
+   "Keyframes on picture layers",
+   "A walker crossing the background (Copy gap)"
+  ],
+  "look": "The balloon visits the numbered signs 1 to 4 and comes back; the tortoises keep walking across.",
+  "how": "The balloon is a picture with keys at the four signs and a Loop time. The tortoise is a small animated picture with Repeat sideways, Scroll X and a Copy gap, so a new one follows after a stretch of empty desert."
+ },
+ {
+  "id": "tilt-test",
+  "name": "Example: Repeat + Tilt",
+  "at": [
+   "layers"
+  ],
+  "articles": [
+   "Placing a layer: depth, position, size, tilt, opacity"
+  ],
+  "look": "The wall is one small tile repeated. The same picture stands at Tilt 0, leans at 45 and lies flat at 90.",
+  "how": "The wall has Repeat sideways and Repeat up / down. The three boards are the same picture with a different Tilt; the flat one also has its floor setting on, so it is drawn with the floor."
+ },
+ {
+  "id": "swap-test",
+  "name": "Example: Animation Swap",
+  "at": [
+   "keys",
+   "trig"
+  ],
+  "articles": [
+   "Extra animations, Play once, and a model that flies in on cue"
+  ],
+  "look": "Press ▶ Round on the Triggers tab: the robot hovers, spins and flips, 4 seconds each, and the lit sign says which.",
+  "how": "One model layer with three named animations. A Round start trigger plays the first; each trigger after it swaps to the next one, round and round."
+ },
+ {
+  "id": "model-test",
+  "name": "Example: 3D Models + Keyframes",
+  "at": [
+   "layers",
+   "keys"
+  ],
+  "articles": [
+   "3D model layers: adding a model",
+   "Keyframes: making a model move"
+  ],
+  "look": "The plane circles the lighthouse, in front of it and then behind it.",
+  "how": "Both are 3D model layers. The plane has keys for its place, its turn and how far it leans. Its propeller is a second model with the plane as its Parent."
+ },
+ {
+  "id": "parent-test",
+  "name": "Example: Parented Models",
+  "at": [
+   "keys"
+  ],
+  "articles": [
+   "Parented models: hanging chains and moving parts"
+  ],
+  "look": "The chain swings from the hook and the crate goes with it.",
+  "how": "Every link is its own model with the link above as its Parent and a small swing. The swings add up down the chain, so the crate moves the most."
+ },
+ {
+  "id": "surface-test",
+  "name": "Example: Moving Surfaces",
+  "at": [
+   "layers"
+  ],
+  "articles": [
+   "Moving surfaces: lava, water and glowing pulses"
+  ],
+  "look": "Lava on the left, water on the right: the pools roll and the falls pour down.",
+  "how": "The pools and falls are models with a Wave and a texture that slides. The splashes at the bottom are animated pictures."
+ },
+ {
+  "id": "nm-test",
+  "name": "Example: Relief (Normal Map)",
+  "at": [
+   "layers",
+   "lights"
+  ],
+  "articles": [
+   "How lights shade the fighters and your pictures"
+  ],
+  "look": "The same carving twice, with the same lamp moving round it. Only the right one has a normal map, so its shapes catch the light.",
+  "how": "Two layers use the same picture. The right one also has a normal map and Lights relief. The lamp is a picture with Spin, and a point light has it picked under Follows."
+ },
+ {
+  "id": "light-test",
+  "name": "Example: Stage Lights",
+  "at": [
+   "lights"
+  ],
+  "articles": [
+   "Stage lights"
+  ],
+  "look": "Walk under the three lamps: red is steady, yellow pulses, blue flickers.",
+  "how": "Three point lights at x -250 / 0 / 250, height 230, depth -0.3, reach 330, with animation Steady, Pulse and Flicker. The beams and floor pools are additive pictures; they only look like the source, the lights do the lighting.",
+  "note": "The beams and the lights run on separate clocks in a match, so the yellow beam and the yellow light may not brighten at the same moment."
+ },
+ {
+  "id": "ride-light-test",
+  "name": "Example: Light on a Moving Layer",
+  "at": [
+   "lights"
+  ],
+  "articles": [
+   "Lights that ride on a moving layer"
+  ],
+  "look": "The lantern slides along its cable and the orange light on the fighters goes with it.",
+  "how": "The lantern is a picture with keys. The point light has the lantern picked under Follows. The glow on the floor is only a picture with the same keys."
+ },
+ {
+  "id": "rain-test",
+  "name": "Example: Rain and Storm",
+  "at": [
+   "fx",
+   "adv"
+  ],
+  "articles": [
+   "Effects kit: rain, snow, petals and more"
+  ],
+  "look": "Rain falls in front of and behind the fighters, and the wet pier mirrors them.",
+  "how": "Effects = Storm clouds and rain at 100%. Stage tab > Advanced > Floor reflection at 0.34 with a ripple.",
+  "note": "The weather shows in the Regular and Hero Clash views, not in the 3D view."
+ },
+ {
+  "id": "snow-test",
+  "name": "Example: Snowfall",
+  "at": [
+   "fx"
+  ],
+  "articles": [
+   "Effects kit: rain, snow, petals and more"
+  ],
+  "look": "Snow and gusts of wind; snow gathers on the fighters.",
+  "how": "Effects = Snow and blizzard at 150%. A light from below in pale blue is the light off the snow.",
+  "note": "The weather shows in the Regular and Hero Clash views, not in the 3D view."
+ },
+ {
+  "id": "petals-test",
+  "name": "Example: Cherry Blossoms",
+  "at": [
+   "fx"
+  ],
+  "articles": [
+   "Effects kit: rain, snow, petals and more"
+  ],
+  "look": "Petals drift down across the garden.",
+  "how": "Effects = Cherry blossoms at 100%.",
+  "note": "The weather shows in the Regular and Hero Clash views, not in the 3D view."
+ },
+ {
+  "id": "sand-test",
+  "name": "Example: Blowing Sand",
+  "at": [
+   "fx"
+  ],
+  "articles": [
+   "Effects kit: rain, snow, petals and more"
+  ],
+  "look": "Dust and grains blow along the ground in gusts.",
+  "how": "Effects = Blowing sand at 200%, over a dark dusk desert so the pale dust shows. A light from below in sand colour.",
+  "note": "The weather shows in the Regular and Hero Clash views, not in the 3D view."
+ },
+ {
+  "id": "ember-test",
+  "name": "Example: Lava and Embers",
+  "at": [
+   "fx"
+  ],
+  "articles": [
+   "Effects kit: rain, snow, petals and more"
+  ],
+  "look": "Embers rise, and the lava lights the fighters from below.",
+  "how": "Effects = Lava haze, glow and embers at 100%. A Light from below in orange, set to Flicker.",
+  "note": "The weather shows in the Regular and Hero Clash views, not in the 3D view."
+ },
+ {
+  "id": "haze-test",
+  "name": "Example: Haze",
+  "at": [
+   "haze"
+  ],
+  "articles": [
+   "Haze: making far things fade into the air"
+  ],
+  "look": "Five ridges, each on its own layer and equally strong in colour. The haze fades the far ones; every 12 seconds it clears and comes back.",
+  "how": "Haze is strong and starts just behind the fighters. The sky, floor and near props have No haze ticked. A repeating trigger takes the haze away for 3 seconds."
+ },
+ {
+  "id": "fx-test",
+  "name": "Example: Shadows on Walls",
+  "at": [
+   "shadow"
+  ],
+  "articles": [
+   "Where fighter shadows land and bend",
+   "Fighter shadows: the light, and changing it in a round"
+  ],
+  "look": "The shadows cross the floor, then bend up the wall. Fireballs light the wall as they pass.",
+  "how": "The wall layer has Shadows set to As a wall and Lit by special moves ticked. Fighter shadows (Stage tab) sets the light low, so the shadows are long.",
+  "note": "The preview draws the shadow in its own simple way; the fold and the light from moves are the game's."
+ },
+ {
+  "id": "sun-test",
+  "name": "Example: A Sun That Turns",
+  "at": [
+   "sun",
+   "adv"
+  ],
+  "articles": [
+   "A sun that turns with a moving stage"
+  ],
+  "look": "The golden sun swings over from side to side and the shadows swing the other way.",
+  "how": "The sun arm is a 3D model with roll keyframes from 58 to -58 and back in 18 s. Sun follows a layer = Sun arm, sun direction 0, -0.866, 0.5.",
+  "note": "In the preview the sun moves but the shadows stay still: the turning shadows only show in a match."
+ },
+ {
+  "id": "glow-test",
+  "name": "Example: Drawn as Light",
+  "at": [
+   "layers"
+  ],
+  "articles": [
+   "The Layers tab and layer cards"
+  ],
+  "look": "The same picture and model twice. On the left the picture's black background shows as a box; on the right Additive is ticked and only the light is left.",
+  "how": "One beam picture on black and one crystal model, each used by two layers. The right-hand pair has Additive ticked."
+ },
+ {
+  "id": "daynight-test",
+  "name": "Example: Day to Night",
+  "at": [
+   "trig",
+   "lights"
+  ],
+  "articles": [
+   "Trigger effects: what a trigger can change"
+  ],
+  "look": "After 5 seconds night falls, the lamps come on and the fighters turn blue; day returns, again and again.",
+  "how": "Every picture has a night copy at Opacity 0. One repeating trigger fades the night copies in and changes the lights, sky colour, fighter tint and shadows with them."
+ },
+ {
+  "id": "sound-test",
+  "name": "Example: Stage Sounds",
+  "at": [
+   "sound"
+  ],
+  "articles": [
+   "Stage sounds"
+  ],
+  "look": "Water drips all the time; when a fighter is knocked down the big drum booms and its skin ripples.",
+  "how": "Ambient sound drips_loop.wav at 0.35. A Knockdown trigger (every time) plays drum.wav, restarts the ripple layer and shakes the stage a little."
+ },
+ {
+  "id": "timed-test",
+  "name": "Example: Timed Triggers",
+  "at": [
+   "trig"
+  ],
+  "articles": [
+   "Trigger kinds: when a trigger fires",
+   "Triggers: things that happen during a round"
+  ],
+  "look": "The lamps on the sign light one by one: balloons rise at the start, the sun sets at 30% of the fight, the lanterns come on at 80% of the timer.",
+  "how": "Three triggers, one for each moment: Round start, Fight progress and Timer. At sunset a second sky fades in over the day sky, and one effect on \"Scene *\" tints every layer whose name starts with Scene.",
+  "note": "The timer trigger needs a match with a running timer."
+ },
+ {
+  "id": "ko-hyper-test",
+  "name": "Example: K.O. and Hyper",
+  "at": [
+   "trig"
+  ],
+  "articles": [
+   "Trigger kinds: when a trigger fires",
+   "Trigger effects: what a trigger can change"
+  ],
+  "look": "A hyper lights the stars, the beams and the confetti. A K.O. turns the hall dark for a moment. Both go back by themselves.",
+  "how": "Two triggers set to fire every time. Each effect has a hold time, after which the layer returns to how it was."
+ },
+ {
+  "id": "breakables-test",
+  "name": "Example: Breakable Props",
+  "at": [
+   "trig"
+  ],
+  "articles": [
+   "Breakable props"
+  ],
+  "look": "Any knockdown makes a puff of dust where the fighter lands. A knockdown close to a pot also breaks that pot.",
+  "how": "Each pot is three layers: whole, broken and flying shards. Its trigger is a Knockdown with Only near set around the pot: it hides the whole one, shows the broken one and plays the shards once. The dust layer has At the knockdown ticked, so it comes up under the fighter.",
+  "note": "Only a match has real knockdowns; the preview's Fire button plays the dust at the middle."
+ },
+ {
+  "id": "chain-test",
+  "name": "Example: Chains and Random Picks",
+  "at": [
+   "trig"
+  ],
+  "articles": [
+   "Chains and random choices: Needs, Group and Pick one from"
+  ],
+  "look": "About every 9 seconds the numbers 1, 2, 3 light in a row and one of three doors opens at random. After the first K.O. the gold door opens too.",
+  "how": "Step 1 is a Random trigger, steps 2 and 3 are After triggers. Step 3 picks one trigger from the group doors, which are off by themselves. The gold door comes after step 3 but Needs the K.O. trigger first."
+ },
+ {
+  "id": "camera-test",
+  "name": "Example: Camera Trigger",
+  "at": [
+   "trig"
+  ],
+  "articles": [
+   "Camera triggers (Hero Clash)"
+  ],
+  "look": "Move the camera to the right and the bird flies over to the right post; move it back to the left and the bird flies back.",
+  "how": "Two Camera triggers at x 150 and x -150, one for each direction. Each fires again only after the other one has. The bird is two flights drawn as layers that swap places.",
+  "note": "Works in Hero Clash only."
+ },
+ {
+  "id": "floorbreak-test",
+  "name": "Example: Floor Break",
+  "at": [
+   "floor",
+   "adv"
+  ],
+  "articles": [
+   "Breaking floors: setting one up",
+   "Breaking floors: cracks, effects and previewing the fall"
+  ],
+  "look": "Hard landings crack the floor, then it gives way and everyone falls to the workshop, and later to the crystal cellar.",
+  "how": "Hits 2, Breaks 2, Drop 1500. Every floor's layers stand 1500 lower than the last. The slabs are small 3D models wearing the floor's own picture, so nothing jumps when they let go. Three thumbnails, one per floor.",
+  "note": "Hero Clash needs 4 hard landings a floor instead of 2."
+ },
+ {
+  "id": "platform-test",
+  "name": "Example: Platforms",
+  "at": [
+   "layers",
+   "adv"
+  ],
+  "articles": [
+   "Platforms fighters can stand on"
+  ],
+  "look": "Super jump onto a shelf; double tap down to drop through it. When the floor breaks, the kitchen below has a shelf of its own.",
+  "how": "A shelf is a picture layer with Platform on; its standing line is set just at its top edge. The ropes are a second layer that nobody can stand on. Platforms move with the break is on, so each floor keeps its own.",
+  "note": "Standing on platforms works in Hero Clash only."
+ },
+ {
+  "id": "wide-test",
+  "name": "Example: Wide Stage",
+  "at": [
+   "camera"
+  ],
+  "articles": [
+   "Camera: Max width, Stage width, Stage centre"
+  ],
+  "look": "Zoom out: the bunting is exactly as wide as the widest view. Walk to the red signs, which mark both ends of the stage, and the green one, its centre.",
+  "how": "Max width 1600, Stage width 2200, Stage centre 180, so the ends are at x -920 and x 1280."
+ }
+]

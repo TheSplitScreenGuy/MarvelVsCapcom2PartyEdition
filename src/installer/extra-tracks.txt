@@ -1,0 +1,16 @@
+# Songs in the installers' "Extra music tracks" option: made for the mod, used by no stage. One track id per line
+# (party_music\tracks.txt). A song a stage uses is skipped here: it comes with its stage. Only add songs we may share.
+tollforge-deep-r304
+rivets-at-sundown
+next-stop-olympus
+evacuation-order
+the-thirteenth-guest
+under-the-ice
+rope-bridge-runners
+strike-while-it-glows
+rain-on-level-nine
+bottomless-cup
+your-call-is-important
+eight-arms-on-the-decks
+minutes-of-the-last-meeting
+the-glaziers-dragon

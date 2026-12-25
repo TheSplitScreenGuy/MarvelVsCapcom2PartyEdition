@@ -19,7 +19,6 @@ namespace shaderfx {
 void SetLog(void (*log)(const char*));
 bool Install();                 // early (DLL load): dummy device -> vtable hooks
 void UpdateFighterTiles();      // game thread, every frame: the D3D views of engine textures 0x10..0x3FF
-void RequestSeq(int frames);    // log the draw order (fighter draws, mask clear, lighting) of the next frames
 void RequestTrace();            // log the next frame's draws
 void DumpMemoryShaders();       // save every DXBC blob found in memory (Ctrl+Shift+F7)
 void OnPresent();               // from the Present hook: frame boundary
@@ -29,6 +28,9 @@ bool TakeHookTimes(int phase, double out[6]);   // [5]: ms in calls that can wai
 // thread records on deferred contexts played back later, so copies made "after a draw" must go on this context
 // (monitors.cpp, 2026-12-16).
 void* LastDrawContext();
+// Two monitors, draw thread: keeps the camera + lights of the match just drawn for the lighting pass at marker k (-1 = the
+// main screen's match, drawn last).
+void KeepLightView(int k);
 // Command-list playbacks (ExecuteCommandList on the immediate context): how many so far, the thread of the last one,
 // and a callback right after each (render thread; the count so far).
 long ExecCount();
@@ -70,5 +72,6 @@ void SetRimStyle(int style);
 int RimStyle();
 void SetDebug(int mode);        // party.ini [gfx] shaderDebug: 1 marked fighter pixels magenta, 2 rim amount
 void SetActive(bool on);        // game thread: in a Party Edition match (else nothing is redirected)
+void SetSession(bool on);       // a Party Edition session runs (menus too): GPU overlap; off = the game's own GPU timing
 
 }  // namespace shaderfx

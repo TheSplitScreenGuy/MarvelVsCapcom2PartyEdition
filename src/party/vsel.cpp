@@ -720,6 +720,17 @@ bool StageWanted(int side) {
 
 // ---- Danger Room screens (TheSplitScreenGuy 2026-12-17) -------------------------------------------------------------------
 drset::Settings g_dr;
+// Presets (TheSplitScreenGuy 2026-12-24; drset.h, made in the editor only): PRESET row above START -> a list, CUSTOM (the player's
+// own settings) first. While one is on, g_dr = its settings: every row shows them, none can be changed, and nothing is
+// saved; the own settings wait in g_drOwn.
+std::vector<drset::Preset> g_drPresets;
+std::vector<int> g_drPresetN;          // stages each one gives here (counted when the list opens; [0] = CUSTOM)
+int g_drPreset = -1;                   // -1 = CUSTOM
+drset::Settings g_drOwn;
+std::string g_drMsg;                   // shown in place of the stage count
+int g_drMsgTo = 0;                     // ... until this frame of the screen
+constexpr int kDrSubFilters = 1000, kDrSubPresets = 1001;   // MusicView::drSub: the MORE FILTERS / PRESET lists
+void DrSaveOwn() { if (g_drPreset < 0) drset::Save(g_dr); }
 bool IsTestId(const std::string& id) { return id.size() > 5 && id.compare(id.size() - 5, 5, "-test") == 0; }
 // The stages a Danger Room can show here (offered in this mode, no Danger Rooms, no test stages).
 std::vector<const customstage::Entry*> DrCandidates() {
@@ -743,10 +754,15 @@ bool DrTabOff(const customstage::Entry& e) {
     for (int t = 0; t < 64; t++) if ((e.tabs & (1ull << t)) && drset::Has(g_dr.offTabs, customstage::TabName(t))) return true;
     return false;
 }
-bool DrFiltered(const customstage::Entry& e) {   // left out by floor breaks / favourites
-    return (g_dr.floor == 1 && !e.floors) || (g_dr.floor == 2 && e.floors) || (g_dr.favOnly && !IsFavCustom(e.id));
+const char* DrFiltered(const customstage::Entry& e) {   // why the filters leave it out (nullptr = they don't)
+    if (g_dr.floor == 1 && !e.floors) return "NO FLOOR BREAKS";
+    if (g_dr.floor == 2 && e.floors) return "FLOOR BREAKS";
+    if (g_dr.favOnly && !IsFavCustom(e.id)) return "NOT A FAVOURITE";
+    if (!drset::TraitsPass(g_dr, e.traits)) return "FILTERED OUT";
+    return nullptr;
 }
-bool DrStageOn(const customstage::Entry& e) { return !drset::Has(g_dr.offStages, e.id) && !DrTabOff(e) && !DrFiltered(e); }
+bool DrListed(const std::string& id) { return g_dr.useList ? drset::Has(g_dr.list, id) : !drset::Has(g_dr.offStages, id); }   // ticked
+bool DrStageOn(const customstage::Entry& e) { return DrListed(e.id) && !DrTabOff(e) && !DrFiltered(e); }
 std::vector<int> DrGames() { int g[music::kGames]; const int n = music::Tabs(g); return std::vector<int>(g, g + n); }
 std::vector<int> DrSongs(int game) {
     std::vector<int> v;
@@ -754,7 +770,7 @@ std::vector<int> DrSongs(int game) {
     for (int i = 0; i < int(tr.size()); i++) if (tr[size_t(i)].game == game) v.push_back(i);
     return v;
 }
-constexpr int kDrOptRows = 5;   // STAGES page: floor breaks, favourites, time per stage, platforms (TheSplitScreenGuy 2026-12-19), start floor (2026-12-21)
+constexpr int kDrOptRows = 6;   // (+ MORE FILTERS, 2026-12-24) STAGES page: floor breaks, favourites, time per stage, platforms (TheSplitScreenGuy 2026-12-19), start floor (2026-12-21)
 const char* kDrStartFloor[2] = {"FLOOR 1", "RANDOM FLOOR"};
 const char* kDrPlat[3] = {"ON", "OFF", "RANDOM PER STAGE"};
 int DrOptRows(int page) { return page == 0 ? kDrOptRows : 2; }   // MUSIC page: when the song changes (TheSplitScreenGuy 2026-12-19), favourites only
@@ -767,8 +783,45 @@ const char* SecsName(int s) {
     return b;
 }
 std::string Upper(std::string s) { for (auto& ch : s) ch = char(toupper(static_cast<unsigned char>(ch))); return s; }
+// A preset's name in the select font (capitals, plain letters only)
+std::string DrName(const std::string& s) {
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 0x80 && c < 0xC0) continue;   // (the rest of a letter already shown as ?)
+        o += c >= 0x80 ? '?' : c < 32 ? ' ' : char(toupper(c));
+    }
+    return o;
+}
+// MORE FILTERS: {row, its values, how many, the setting}
+struct DrFilter { const char* label; const char* v[3]; int n; int drset::Settings::*p; };
+const DrFilter kDrFilters[] = {
+    {"ORDER", {"SHUFFLED", "ONE AFTER THE OTHER", ""}, 2, &drset::Settings::order},
+    {"HERO CLASH PLATFORMS", {"ANY", "ONLY STAGES WITH THEM", "ONLY STAGES WITHOUT"}, 3, &drset::Settings::ledges},
+    {"RIDES (MOVING STAGES)", {"ANY", "ONLY RIDES", "NO RIDES"}, 3, &drset::Settings::moving},
+    {"STAGE SOUNDS", {"ANY", "ONLY WITH SOUNDS", "ONLY WITHOUT"}, 3, &drset::Settings::sounds},
+    {"STAGE EVENTS", {"ANY", "ONLY WITH EVENTS", "ONLY WITHOUT"}, 3, &drset::Settings::events},
+    {"STAGE SIZE", {"ANY", "BIG STAGES", "SMALL STAGES"}, 3, &drset::Settings::size}};
+constexpr int kDrFilterN = int(sizeof(kDrFilters) / sizeof(kDrFilters[0]));
 std::vector<DrRow> BuildDrRows(int page, int sub) {
     std::vector<DrRow> r;
+    if (sub == kDrSubFilters) {
+        for (const auto& f : kDrFilters) r.push_back({f.label, f.v[(std::max)(0, (std::min)(f.n - 1, g_dr.*f.p))], -1, false, false});
+        return r;
+    }
+    if (sub == kDrSubPresets) {
+        for (int i = -1; i < int(g_drPresets.size()); i++) {
+            DrRow w;
+            w.label = i < 0 ? "CUSTOM - YOUR OWN SETTINGS" : DrName(g_drPresets[size_t(i)].name);
+            w.check = i == g_drPreset ? 1 : 0;
+            char b[32];
+            const int k = size_t(i + 1) < g_drPresetN.size() ? g_drPresetN[size_t(i + 1)] : 0;
+            _snprintf_s(b, _TRUNCATE, k == 1 ? "%d STAGE" : k ? "%d STAGES" : "NO STAGES HERE", k);
+            w.value = b;
+            r.push_back(w);
+        }
+        return r;
+    }
     if (page == 0) {
         const auto tabs = DrStageTabs();
         const auto c = DrCandidates();
@@ -779,10 +832,10 @@ std::vector<DrRow> BuildDrRows(int page, int sub) {
                 if (!(e->tabs & (1ull << t))) continue;
                 DrRow w;
                 w.label = Upper(e->name);
-                w.check = drset::Has(g_dr.offStages, e->id) ? 0 : 1;
+                w.check = DrListed(e->id) ? 1 : 0;
                 if (w.check && tabOff) w.value = "TAB OFF";
                 else if (w.check && DrTabOff(*e)) w.value = "OTHER TAB OFF";
-                else if (w.check && DrFiltered(*e)) w.value = g_dr.favOnly && !IsFavCustom(e->id) ? "NOT A FAVOURITE" : e->floors ? "FLOOR BREAKS" : "NO FLOOR BREAKS";
+                else if (w.check && DrFiltered(*e)) w.value = DrFiltered(*e);
                 r.push_back(w);
             }
             return r;
@@ -793,12 +846,15 @@ std::vector<DrRow> BuildDrRows(int page, int sub) {
         r.push_back({"TIME PER STAGE", SecsName(g_dr.secs), -1, false, false});
         r.push_back({"PLATFORMS", kDrPlat[g_dr.platforms], -1, false, false});
         r.push_back({"START FLOOR", kDrStartFloor[g_dr.startFloor ? 1 : 0], -1, false, false});
+        int inUse = 0;
+        for (const auto& f : kDrFilters) if (g_dr.*f.p) inUse++;
+        r.push_back({"MORE FILTERS", inUse ? std::to_string(inUse) + " IN USE" : "NONE IN USE", -1, true, false});
         for (int t : tabs) {
             int on = 0, all = 0, listed = 0;
             for (const auto* e : c) {
                 if (!(e->tabs & (1ull << t))) continue;
                 all++;
-                if (!drset::Has(g_dr.offStages, e->id)) listed++;
+                if (DrListed(e->id)) listed++;
                 if (DrStageOn(*e)) on++;
             }
             DrRow w;
@@ -842,6 +898,7 @@ std::vector<DrRow> BuildDrRows(int page, int sub) {
             r.push_back(w);
         }
     }
+    r.push_back({"PRESET", g_drPreset < 0 ? "CUSTOM" : DrName(g_drPresets[size_t(g_drPreset)].name), -1, true, false});
     DrRow st;
     st.label = "START THE DANGER ROOM";
     st.start = true;
@@ -849,6 +906,29 @@ std::vector<DrRow> BuildDrRows(int page, int sub) {
     return r;
 }
 int DrStageCount() { int n = 0; for (const auto* e : DrCandidates()) if (DrStageOn(*e)) n++; return n; }
+int DrMissing() {   // a preset's hand-picked stages that aren't here (deleted, switched off, not for this mode)
+    if (!g_dr.useList) return 0;
+    const auto c = DrCandidates();
+    int n = 0;
+    for (const auto& id : g_dr.list) if (std::none_of(c.begin(), c.end(), [&](const customstage::Entry* e) { return e->id == id; })) n++;
+    return n;
+}
+void DrSay(const char* s) { g_drMsg = s; g_drMsgTo = g_s->music.frames + 150; }
+// CUSTOM (-1) or a preset for this match; the player's own settings are only put aside, never written.
+void DrPickPreset(int i) {
+    if (g_drPreset < 0) g_drOwn = g_dr;
+    g_drPreset = i >= 0 && i < int(g_drPresets.size()) ? i : -1;
+    g_dr = g_drPreset < 0 ? g_drOwn : g_drPresets[size_t(g_drPreset)].s;
+    g_drMsgTo = 0;
+}
+void DrCountPresets() {
+    const drset::Settings now = g_dr;
+    g_drPresetN.clear();
+    g_dr = g_drPreset < 0 ? now : g_drOwn;
+    g_drPresetN.push_back(DrStageCount());
+    for (const auto& p : g_drPresets) { g_dr = p.s; g_drPresetN.push_back(DrStageCount()); }
+    g_dr = now;
+}
 int DrSongCount() {
     music::SetDangerRoomOff(g_dr.offGames, g_dr.offSongs, g_dr.musicFavOnly);
     int n = 0;
@@ -865,6 +945,9 @@ void OpenDr() {
     auto& m = g_s->music;
     music::Reload();
     g_dr = drset::Load();
+    g_drPreset = -1;   // (a preset is for one match: CUSTOM again each time)
+    g_drMsgTo = 0;
+    g_drPresets = drset::Presets();
     if (!drset::Exists()) {   // no settings yet: the stages the editor's old Danger Room page ticked (the stage's "cycle" list)
         const std::string id = customstage::MatchStage();
         for (const customstage::Entry& e : CustomStages())
@@ -880,14 +963,26 @@ void OpenDr() {
     m.drSub = -1;
     m.drSel = int(BuildDrRows(0, -1).size()) - 1;   // on START: one press goes with the saved settings
     for (int p = 0; p < 6; p++) { m.prev[p] = input::Connected(p) ? input::Word(p) : 0; m.hold[p] = 0; }
-    Logf("dangerroom: setup open (%d stages, %d songs on)", DrStageCount(), DrSongCount());
+    Logf("dangerroom: setup open (%d stages, %d songs on; %zu presets)", DrStageCount(), DrSongCount(), g_drPresets.size());
 }
 void DrStart() {
     auto& m = g_s->music;
     std::vector<std::string> ids;
     for (const auto* e : DrCandidates()) if (DrStageOn(*e)) ids.push_back(e->id);
-    drset::Save(g_dr);
-    customstage::SetCycleChoice(ids, g_dr.secs);
+    if (g_drPreset >= 0) {
+        if (ids.empty()) {   // (all its stages deleted / switched off / filtered: say so, play nothing else instead)
+            DrSay("NO STAGES LEFT IN THIS PRESET - PICK ANOTHER");
+            Logf("dangerroom: preset \"%s\" has no stages here", g_drPresets[size_t(g_drPreset)].name.c_str());
+            return;
+        }
+        if (g_dr.useList) {   // in the order of its list
+            auto at = [&](const std::string& s) { return std::find(g_dr.list.begin(), g_dr.list.end(), s) - g_dr.list.begin(); };
+            std::stable_sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) { return at(a) < at(b); });
+        }
+        Logf("dangerroom: preset \"%s\" (%d of its stages not here)", g_drPresets[size_t(g_drPreset)].name.c_str(), DrMissing());
+    }
+    DrSaveOwn();
+    customstage::SetCycleChoice(ids, g_dr.secs, g_dr.order == 1);
     music::SetDangerRoomOff(g_dr.offGames, g_dr.offSongs, g_dr.musicFavOnly);
     music::SetCycleOnStage(g_dr.musicSwitch == 1);
     customstage::SetDangerPlatforms(g_dr.platforms);
@@ -904,6 +999,7 @@ void DrStart() {
 void DrUpdate() {
     auto& m = g_s->music;
     m.frames++;
+    if (g_s->forceStage >= 0) g_s->forceSince = GetTickCount();   // (looking through the presets takes as long as it takes: ForceStage gives up after 2 min, and the match then ran on a random stage)
     auto rows = BuildDrRows(m.drPage, m.drSub);
     int n = int(rows.size());
     if (m.drSel >= n) m.drSel = n - 1;
@@ -929,7 +1025,7 @@ void DrUpdate() {
         else m.hold[p] = 0;
         const DrRow& row = rows[size_t(m.drSel)];
         auto moved = [&] { m.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Move); };
-        auto changed = [&] { drset::Save(g_dr); m.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick); };
+        auto changed = [&] { DrSaveOwn(); m.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick); };
         if (raw & input::kPadY) { m.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick); DrStart(); return; }
         if (fire && (dirs & (game::kUp | game::kDown))) {
             m.drSel = (m.drSel + ((dirs & game::kUp) ? n - 1 : 1)) % n;
@@ -946,13 +1042,13 @@ void DrUpdate() {
         const bool right = fire && (dirs & game::kRight), left = fire && (dirs & game::kLeft);
         const bool a = (raw & input::kPadA) || (down & kAttack);
         if (m.drSub >= 0 && (left || (raw & input::kPadB))) {   // back to the page's main rows
-            m.drSel = m.drSub + DrOptRows(m.drPage);
+            m.drSel = m.drMainSel[m.drPage];   // (the row it was opened from)
             m.drSub = -1;
             moved();
             continue;
         }
         if (m.drSub < 0 && (raw & input::kPadB)) {   // back to the stage selector
-            drset::Save(g_dr);
+            DrSaveOwn();
             m.open = false;
             m.dr = false;
             g_s->stage.chosen = false;
@@ -963,6 +1059,39 @@ void DrUpdate() {
             return;
         }
         if (row.start) { if (a) { m.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick); DrStart(); return; } continue; }
+        const bool presetRow = m.drSub < 0 && m.drSel == n - 2, filterRow = m.drSub < 0 && m.drPage == 0 && m.drSel == kDrOptRows - 1;
+        if ((presetRow || filterRow) && (a || right)) {   // PRESET / MORE FILTERS: their lists (A opens them too)
+            m.drMainSel[m.drPage] = m.drSel;
+            m.drSub = presetRow ? kDrSubPresets : kDrSubFilters;
+            m.drSel = presetRow ? g_drPreset + 1 : 0;
+            if (presetRow) DrCountPresets();
+            moved();
+            return;   // (other rows now: the second player's press waits a frame)
+        }
+        if (presetRow || filterRow) continue;
+        if (m.drSub == kDrSubPresets) {   // A picks it for this match, back to START
+            if (!a) continue;
+            DrPickPreset(m.drSel - 1);
+            m.drSub = -1;
+            m.drSel = int(BuildDrRows(m.drPage, -1).size()) - 1;
+            m.mover = p;
+            sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick);
+            Logf("dangerroom: player %d picked %s", input::RealPlayer(p) + 1, g_drPreset < 0 ? "CUSTOM" : g_drPresets[size_t(g_drPreset)].name.c_str());
+            return;
+        }
+        if (g_drPreset >= 0 && (a || ((left || right) && !row.more))) {   // a preset's settings: look, don't change
+            DrSay("PICK \"CUSTOM\" UNDER PRESET TO CHANGE THESE");
+            moved();
+            continue;
+        }
+        if (m.drSub == kDrSubFilters) {
+            const int step = left ? -1 : (a || right) ? 1 : 0;
+            if (!step) continue;
+            const DrFilter& f = kDrFilters[m.drSel];
+            g_dr.*f.p = (g_dr.*f.p + f.n + step) % f.n;
+            changed();
+            continue;
+        }
         if (m.drSub < 0 && row.more && right) {   // a tab's / game's own list
             m.drMainSel[m.drPage] = m.drSel;
             m.drSub = m.drSel - DrOptRows(m.drPage);
@@ -2141,7 +2270,7 @@ uint32_t Feed(int side, int pick, VCursor& v, int player) {
         }
         if (AutoAssist(side, pick)) {
             // No assist choice: fillers never fight, a one-fighter team never calls an assist, and with
-            // Player Assists the type is chosen per call (LP / HP / HK) in the match. The
+            // Player Assists the type is chosen per call (LK / HK / HP) in the match. The
             // default type is confirmed once the menu has animated in (retried if the game swallows it);
             // the team's last confirm is held for the colour phase as usual.
             if (pick == 2) {
@@ -2423,7 +2552,8 @@ void LiveCards() {
             if (Filler(side, s)) continue;
             const int owner = Owner(side, s), r = owner;   // record index = side + 2 * pick = owner
             const VCursor& v = g_v[owner];
-            if (!v.active || v.fed) continue;
+            // (a fed Abyss slot stays watched: its stand-in's name is replaced below)
+            if (!v.active || (v.fed && !IsBoss(v.lockId))) continue;
             int ch;
             if (v.state == State::Browse) {
                 // a teammate runs this slot but is still on another one: nothing to show yet
@@ -2434,7 +2564,17 @@ void LiveCards() {
             }
             if (ch < 0 || ch > 0x3A) continue;   // empty cell: the card keeps what it showed
             if (IsBoss(ch)) {   // Abyss: no select art; its strip is written below, the name is drawn by selui
-                if (g_s->cardShown[r] != ch) { g_s->cardShown[r] = ch; g_s->bannerBoss[side] = ch; BossStrip(side, s); }
+                // Also when the game copied this slot's card itself: the feeder enters a stand-in (ComputeFeedIds: the
+                // lowest free character, usually Ryu), and with a preset the banner no longer belonged to the Abyss by
+                // then (a later slot had taken it), so "RYU" stayed (TheSplitScreenGuy 2026-12-18).
+                int game = g_s->cardGame[r];
+                __try { game = *Ptr<int>(kCardLoaded + size_t(r) * 4); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                if (g_s->cardShown[r] != ch || game != g_s->cardGame[r]) {
+                    g_s->cardShown[r] = ch;
+                    g_s->cardGame[r] = game;
+                    g_s->bannerBoss[side] = ch;
+                    BossStrip(side, s);
+                }
                 continue;
             }
             uint8_t* slotChar = Ptr<uint8_t>(st + game::kCharRecBase + size_t(r) * game::kSideBlockStride + 0x6C0);
@@ -2688,6 +2828,8 @@ int DrSel() { return g_s->music.drSel; }
 std::string DrHeading() {
     const auto& m = g_s->music;
     if (m.drSub < 0) return m.drPage == 0 ? "DANGER ROOM - STAGES" : "DANGER ROOM - MUSIC";
+    if (m.drSub == kDrSubPresets) return "DANGER ROOM - PRESETS";
+    if (m.drSub == kDrSubFilters) return "DANGER ROOM - MORE FILTERS";
     if (m.drPage == 0) {
         const auto tabs = DrStageTabs();
         return m.drSub < int(tabs.size()) ? "DANGER ROOM - " + Upper(customstage::TabName(tabs[size_t(m.drSub)])) + " STAGES" : "DANGER ROOM";
@@ -2697,7 +2839,11 @@ std::string DrHeading() {
 }
 std::string DrCount() {
     char b[64];
-    if (g_s->music.drPage == 0) _snprintf_s(b, _TRUNCATE, "%d STAGES IN THE ROTATION", DrStageCount());
+    if (g_s->music.frames < g_drMsgTo) return g_drMsg;
+    if (g_s->music.drSub == kDrSubPresets) return g_drPresets.empty() ? "NO PRESETS YET - MAKE THEM IN THE EDITOR" : "FOR THIS MATCH - MADE IN THE EDITOR";
+    const int gone = DrMissing();
+    if (g_s->music.drPage == 0 && gone) _snprintf_s(b, _TRUNCATE, "%d STAGES - %d OF THE PRESET NOT HERE", DrStageCount(), gone);
+    else if (g_s->music.drPage == 0) _snprintf_s(b, _TRUNCATE, "%d STAGES IN THE ROTATION", DrStageCount());
     else _snprintf_s(b, _TRUNCATE, "%d SONGS IN THE MIX", DrSongCount());
     return b;
 }

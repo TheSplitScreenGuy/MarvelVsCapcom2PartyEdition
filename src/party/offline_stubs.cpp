@@ -119,7 +119,7 @@ uint32_t TeamColorArgb(int team) {   // (default: party.ini [colors] p1 / p2, el
     return (team & 1) ? 0xFF66CCFFu : 0xFFFF00FFu;
 }
 }  // namespace selgame
-namespace shaderfx { void SetDebug(int) {} void RequestTrace() {} void RequestSeq(int) {} }   // a live view only
+namespace shaderfx { void SetDebug(int) {} void RequestTrace() {} }   // a live view only
 
 // live-only / cache invalidation: nothing to do offline
 namespace skins { void Invalidate(int) {} }

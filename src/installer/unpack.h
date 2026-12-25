@@ -4,9 +4,12 @@
 //   2 WAV: LZMA1 of { u32 bytes before the samples, u32 frames, u8 channels, u8 difference order 0-2, u8 right = right - left, u8 0,
 //     the bytes before, every sample's low byte then every high byte (channel after channel), the bytes after }
 //   3 / 4 picture: a lossless WebP (VP8L) -> PNG with the same pixels, colours under transparent pixels included (3 RGBA, 4 RGB)
-// Each record carries a CRC32: of the file (1, 2) or of the RGBA pixels (3, 4), checked before anything is written.
+//   5 a song: Vorbis packets -> a WAV of the same length (vorbis.h; the only one that isn't lossless)
+// Each record carries a CRC32: of the file (1, 2), of the RGBA pixels (3, 4) or of the packed data (5: rounding may differ per compiler),
+// checked before anything is written.
 #pragma once
 #include "rebuild.h"
+#include "vorbis.h"
 
 namespace unpack {
 using rebuild::Bytes;
@@ -387,6 +390,7 @@ public:
 // ---- one payload file -> path (pictures) or bytes. false = damaged data / couldn't write
 inline uint32_t PixelCrc(const std::vector<uint32_t>& px) { return rebuild::Crc32(reinterpret_cast<const uint8_t*>(px.data()), px.size() * 4); }   // B, G, R, A bytes
 inline bool ToBytes(int codec, const uint8_t* p, size_t n, size_t size, uint32_t crc, Bytes& out) {
+    if (codec == 5) return rebuild::Crc32(p, n) == crc && Song(p, n, size, out);
     if (codec == 0) out.assign(p, p + n);
     else if (codec == 1) { if (!Lzma(p, n).Run(out, size)) return false; }
     else if (codec == 2) { if (!Wav(p, n, size, out)) return false; }

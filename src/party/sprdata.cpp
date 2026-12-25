@@ -390,6 +390,32 @@ bool BuildSkin(int ch, const std::vector<PieceEdit>& edits, const std::vector<Fr
     for (auto& v : perFrame) for (auto& p : v) pieces.push_back(std::move(p));
     perFrame.clear();
 
+    // ---- Keep-direction boxes: the same frame cut again with each box mirrored in place, for a fighter facing left.
+    // Pieces that come out the same are shared; the new ones carry frame -1 (not part of the normal frame).
+    std::vector<std::vector<size_t>> left(redraws.size());
+    bool anyLeft = false;
+    for (size_t k = 0; k < redraws.size(); k++) {
+        const FrameRedraw& r = redraws[k];
+        if (r.keep.size() < 4) continue;
+        FrameRedraw f = r;
+        for (size_t b = 0; b + 3 < r.keep.size(); b += 4) {
+            int x0 = (std::max)(0, r.keep[b]), y0 = (std::max)(0, r.keep[b + 1]);
+            int x1 = (std::min)(r.w, r.keep[b] + r.keep[b + 2]), y1 = (std::min)(r.h, r.keep[b + 1] + r.keep[b + 3]);
+            for (int y = y0; y < y1; y++)
+                for (int a = x0, z = x1 - 1; a < z; a++, z--) std::swap(f.px[size_t(y) * r.w + a], f.px[size_t(y) * r.w + z]);
+        }
+        if (f.px == r.px) continue;
+        const size_t normalEnd = pieces.size();
+        for (NewPiece& p : cut(f)) {
+            size_t at = SIZE_MAX;
+            for (size_t j = 0; j < normalEnd && at == SIZE_MAX; j++)
+                if (pieces[j].frame == frameId[k] && pieces[j].cx == p.cx && pieces[j].cy == p.cy && pieces[j].row == p.row && pieces[j].raw == p.raw) at = j;
+            if (at == SIZE_MAX) { at = pieces.size(); p.frame = -1; pieces.push_back(std::move(p)); }
+            left[k].push_back(at);
+        }
+        anyLeft |= !left[k].empty();
+    }
+
     // ---- Graphics block: the file's [gfxTable, frameTable) with room for the new pieces' table entries.
     std::vector<uint8_t> src(ft - gt);
     if (!CopyBytes(d.p + gt, src.data(), src.size())) return false;
@@ -474,6 +500,26 @@ bool BuildSkin(int ch, const std::vector<PieceEdit>& edits, const std::vector<Fr
             frm.insert(frm.end(), reinterpret_cast<uint8_t*>(rec.data()), reinterpret_cast<uint8_t*>(rec.data() + rec.size()));
             memcpy(frm.data() + size_t(fid) * 4, &no, 4);
             out->redrawnFrames++;
+        }
+        if (anyLeft) {   // facing left: the same block, the frames with keep-direction boxes re-pointed
+            std::vector<uint8_t>& fr = out->frmLeft;
+            fr = frm;
+            for (size_t ri = 0; ri < redraws.size(); ri++) {
+                if (left[ri].empty()) continue;
+                while (fr.size() & 3) fr.push_back(0);
+                uint32_t no = uint32_t(fr.size());
+                std::vector<uint16_t> rec{uint16_t(left[ri].size())};
+                int px = 0, py = 0;
+                for (size_t k : left[ri]) {
+                    rec.push_back(uint16_t(int16_t(px - pieces[k].cx)));
+                    rec.push_back(uint16_t(int16_t(py - pieces[k].cy)));
+                    rec.push_back(uint16_t((pieces[k].row & 63) << 4));
+                    rec.push_back(newGi[k]);
+                    px = pieces[k].cx; py = pieces[k].cy;
+                }
+                fr.insert(fr.end(), reinterpret_cast<uint8_t*>(rec.data()), reinterpret_cast<uint8_t*>(rec.data() + rec.size()));
+                memcpy(fr.data() + size_t(frameId[ri]) * 4, &no, 4);
+            }
         }
     }
 

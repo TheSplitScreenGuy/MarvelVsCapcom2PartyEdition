@@ -12,6 +12,7 @@
 #include "skins.h"
 #include "game.h"
 #include "vsel.h"
+#include "music.h"
 
 namespace sndrep {
 namespace {
@@ -96,6 +97,7 @@ bool EnsureAudio() {
 }
 
 float GameSeGain();
+float MenuSe();
 
 void Play(int rec, const std::shared_ptr<Clip>& clip) {
     if (rec < 0 || rec >= 6 || !EnsureAudio()) return;
@@ -112,10 +114,10 @@ void Play(int rec, const std::shared_ptr<Clip>& clip) {
     b.pAudioData = clip->data.data();
     b.Flags = XAUDIO2_END_OF_STREAM;
     vc.playing = clip;   // keep the samples alive while queued (a later Invalidate doesn't free them)
-    float gain = GameSeGain();       // follows the game's master + sound effects volume
+    float gain = GameSeGain();       // follows the game's own effects volume (music::EffectsGain)
     vc.v->SetVolume(gain);
     static float lastLogged = -1.0f;
-    if (gain != lastLogged) { lastLogged = gain; Logf("sndrep: replacement volume %.3f (game master x SE)", gain); }
+    if (gain != lastLogged) { lastLogged = gain; Logf("sndrep: replacement volume %.3f (the fight's effects volume; menu SE master %.3f)", gain, MenuSe()); }
     if (SUCCEEDED(vc.v->SubmitSourceBuffer(&b))) vc.v->Start();
 }
 
@@ -124,15 +126,13 @@ template <class T> T Rd(uintptr_t a) { return *reinterpret_cast<const T*>(a); }
 // The game's own volume settings (sSound, the manager the MvC2 sound commands go to): linear gains
 // stored by the TotalMasterVol / SeMasterVol property setters (0 .. ~2.0, 1.0 = 0 dB).
 constexpr uintptr_t kSoundMgrPtr = 0x142EBC010;
-constexpr size_t kTotalMasterVol = 0x33278, kSeMasterVol = 0x3327C;
-float GameSeGain() {
+constexpr size_t kSeMasterVol = 0x3327C;
+float GameSeGain() { return music::EffectsGain(); }
+float MenuSe() {   // (the collection menus' effects volume: only for the log, to compare the two)
     __try {
         uintptr_t s = Rd<uintptr_t>(kSoundMgrPtr);
         if (!s) return 1.0f;
-        float t = Rd<float>(s + kTotalMasterVol), se = Rd<float>(s + kSeMasterVol);
-        if (!(t >= 0.0f && t <= 4.0f)) t = 1.0f;
-        if (!(se >= 0.0f && se <= 4.0f)) se = 1.0f;
-        return t * se;
+        return Rd<float>(s + kSeMasterVol);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 1.0f;
     }

@@ -161,6 +161,7 @@ struct Ui {
             const size_t n = it == g_stat.end() ? 0 : it->second.stages.size();
             const uint64_t b = it == g_stat.end() ? 0 : it->second.bytes;
             const std::string meta = o.group == kPalettes ? std::to_string(it == g_stat.end() ? 0 : it->second.files) + " palettes  \xC2\xB7  " + Mb(b)
+                                     : o.group == kTracks ? std::to_string(it == g_stat.end() ? 0 : it->second.files) + " songs  \xC2\xB7  " + Mb(b)
                                                           : std::to_string(n) + (n == 1 ? " stage" : " stages") + "  \xC2\xB7  " + Mb(b);
             cv.TextIn(F(2), meta, {r.l + S(46), r.t + S(9), r.r - S(12), r.t + S(29)}, on ? kBlue : kMuted, canvas::Canvas::kRight);
         }

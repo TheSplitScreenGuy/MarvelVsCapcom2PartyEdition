@@ -5,7 +5,7 @@
 const GUIDE_ORDER = ["Getting started", "Playing the Party Edition", "Characters", "Music", "Stage editor: basics",
   "Stage editor: advanced", "Other stage pages", "Presets", "Game settings"];
 const guide = { cur: -1, q: "" };
-function guideText(a) { if (a._txt === undefined) { const d = document.createElement("div"); d.innerHTML = a.b; a._txt = d.textContent.replace(/\s+/g, " "); } return a._txt; }
+function guideText(a) { if (a._txt === undefined) { const d = document.createElement("div"); d.innerHTML = a.b + guideExBoxes(a); a._txt = d.textContent.replace(/\s+/g, " "); } return a._txt; }
 function guideSections() {
   const secs = [...new Set(GUIDE_PARTS.map(a => a.s))];
   secs.sort((x, y) => (GUIDE_ORDER.indexOf(x) + 1 || 99) - (GUIDE_ORDER.indexOf(y) + 1 || 99));
@@ -68,6 +68,16 @@ function guideList() {
     });
   }
 }
+// Example stages (GUIDE_EXAMPLES from examples.json): a box with an Open example button at the end of every article an
+// example names; <div data-examples></div> in an article = the whole list. A link in the text: <a data-example="walker-test">...</a>
+// (the click is handled by exOpen in the editor; the stand-alone page shows the boxes without the button).
+function guideExBox(x) {
+  return `<div class="gEx"><b>${guideEsc(x.name)}</b><p>${guideEsc(x.look)}</p><p>How it's made: ${guideEsc(x.how)}</p>${x.note ? `<p>${guideEsc(x.note)}</p>` : ""}<button data-example="${x.id}">Open example</button></div>`;
+}
+function guideExBoxes(a) {
+  const L = GUIDE_EXAMPLES.filter(x => x.articles.includes(a.t));
+  return L.length ? `<h4>${L.length === 1 ? "Example stage" : "Example stages"}</h4>` + L.map(guideExBox).join("") : "";
+}
 // Pictures (GUIDE_PICS from pictures.json, files in the editor's guide\ folder): the first goes after the article's
 // first paragraph, a second one at the end. Click a picture to see it full size; click again (or Esc) to close.
 function guidePics(a, body) {
@@ -88,8 +98,10 @@ function guideShow(i) {
   const secArts = GUIDE_PARTS.map((x, j) => [x, j]).filter(([x]) => x.s === a.s);
   const pos = secArts.findIndex(([, j]) => j === i);
   const prev = pos > 0 ? secArts[pos - 1] : null, next = pos < secArts.length - 1 ? secArts[pos + 1] : null;
-  art.innerHTML = `<div class="gCrumb">${guideEsc(a.s)}</div><h2>${guideEsc(a.t)}</h2><div class="gBody">${a.b}</div>
+  art.innerHTML = `<div class="gCrumb">${guideEsc(a.s)}</div><h2>${guideEsc(a.t)}</h2><div class="gBody">${a.b}${guideExBoxes(a)}</div>
     <div class="gNav">${prev ? `<button class="gPrev">‹ ${guideEsc(prev[0].t)}</button>` : "<span></span>"}${next ? `<button class="gNext">${guideEsc(next[0].t)} ›</button>` : ""}</div>`;
+  const all = art.querySelector("[data-examples]");
+  if (all) all.innerHTML = GUIDE_EXAMPLES.map(x => `<div class="gEx"><b>${guideEsc(x.name)}</b><p>${guideEsc(x.look)}</p><button data-example="${x.id}">Open example</button></div>`).join("");
   if (prev) art.querySelector(".gPrev").onclick = () => guideShow(prev[1]);
   if (next) art.querySelector(".gNext").onclick = () => guideShow(next[1]);
   const r = guideSearch(guide.q);   // the search words lit up in the article
@@ -116,10 +128,17 @@ function guideOpen() {
   let d = $("guideDlg");
   if (!d) {
     d = document.createElement("dialog"); d.id = "guideDlg";
-    d.innerHTML = `<div class="gTop"><h3>📖 Party Edition guide</h3><input class="gSearch" type="search" placeholder="Search the guide (e.g. floor break, skins, music)" spellcheck="false"><button class="gClose" title="Close (Esc)">✕</button></div>
+    d.innerHTML = `<div class="gTop"><h3>📖 Party Edition guide</h3><input class="gSearch" type="search" placeholder="Search the guide (e.g. floor break, skins, music)" spellcheck="false"><button class="gDock" title="Keep the guide open beside the editor, so you can follow its steps (click again: a big window)">⇥ Beside</button><button class="gClose" title="Close (Esc)">✕</button></div>
       <div class="gMain"><div class="gList"></div><article class="gArt"></article></div>`;
     document.body.appendChild(d);
     d.querySelector(".gClose").onclick = () => d.close();
+    // (QoL review 2026-12-19) docked: a panel on the right that leaves the editor usable
+    d.querySelector(".gDock").onclick = () => {
+      const dock = !d.classList.contains("docked");
+      try { localStorage.setItem("mvc2ed.guideDock", dock ? "1" : ""); } catch (e) {}
+      d.close(); d.classList.toggle("docked", dock); guideOpen();
+    };
+    d.addEventListener("keydown", e => { if (e.key === "Escape" && d.classList.contains("docked")) { const b = d.querySelector(".gPic.big"); if (b) b.classList.remove("big"); else d.close(); } });
     const inp = d.querySelector(".gSearch");
     inp.oninput = () => { guide.q = inp.value; guideList(); };
     inp.onkeydown = e => {
@@ -135,7 +154,19 @@ function guideOpen() {
     } catch (e) {}
     if (GUIDE_PARTS.length) guideShow(start);
   }
-  d.showModal();
+  try { d.classList.toggle("docked", localStorage.getItem("mvc2ed.guideDock") === "1"); } catch (e) {}
+  d.querySelector(".gDock").textContent = d.classList.contains("docked") ? "⇤ Big window" : "⇥ Beside";
+  if (d.open) d.close();
+  if (d.classList.contains("docked")) d.show(); else d.showModal();
   d.querySelector(".gSearch").focus();
 }
+// F1: the guide, at the article about the page you are on (QoL review 2026-12-19)
+const GUIDE_FOR_PAGE = { sprite: "skins", moves: "hit boxes", sounds: "sounds", art: "character art", presets: "presets", music: "music", lights: "stage lights", danger: "danger room", stages: "stage editor", game: "game settings" };
+document.addEventListener("keydown", e => {
+  if (e.key !== "F1") return;
+  e.preventDefault();
+  guideOpen();
+  const q = GUIDE_FOR_PAGE[page];
+  if (q && typeof guideSearch === "function") { const r = guideSearch(q); if (r && r.hits && r.hits.length) guideShow(r.hits[0].i); }
+});
 $("guideBtn").onclick = e => { e.currentTarget.blur(); guideOpen(); };

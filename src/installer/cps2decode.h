@@ -12,7 +12,7 @@
 
 namespace cps2decode {
 
-enum { kCota = 1, kMvc = 2, kBugle = 3, kRapids = 4, kLvStill = 5 };
+enum { kCota = 1, kMvc = 2, kBugle = 3, kRapids = 4, kLvStill = 5, kRapids2 = 6 };
 
 // The 68000 program as stored in the package (byte-swapped: byte at address a = prog[a ^ 1]) and the graphics.
 struct Rom {
@@ -406,7 +406,7 @@ inline uint32_t Shade(uint32_t c, uint64_t bits) {   // floor(c * d), the produc
     }
     return 1075 - e >= 64 ? 0 : uint32_t(P >> (1075 - e));
 }
-inline bool Rapids(Rom& R, Rd& q, size_t W, size_t H, std::vector<uint32_t>& o) {
+inline bool Rapids(Rom& R, Rd& q, size_t W, size_t H, std::vector<uint32_t>& o, bool cut = false) {   // (cut: 6, 2026-12-24)
     const uint32_t ptab = q.Get<uint32_t>(), stage = q.Get<uint8_t>(), blocks = q.Get<uint32_t>(), chunks = q.Get<uint32_t>();
     const size_t tpx = q.Get<uint8_t>(), ct = q.Get<uint8_t>(), bc = q.Get<uint8_t>();
     const bool cm = q.Get<uint8_t>() != 0;
@@ -449,7 +449,9 @@ inline bool Rapids(Rom& R, Rd& q, size_t W, size_t H, std::vector<uint32_t>& o) 
         full = (std::min)(full, lastFull);
     }
     if (r0 > full) return false;
-    const size_t k = full + 1 - r0, L = m0 - m1, Hc = k + EX;
+    size_t k = full + 1 - r0;
+    if (cut) { r0 = q.Get<uint16_t>(); k = q.Get<uint16_t>(); if (!q.ok || r0 + k > wh) return false; }
+    const size_t L = m0 - m1, Hc = k + EX;
     if (m0 <= m1 || k < m0 || EX > 4 * L) return false;
     std::vector<uint32_t> lut(256);
     for (size_t i = 0; i < cells.size(); i++) {
@@ -517,6 +519,7 @@ inline bool Render(int sub, const uint8_t* data, size_t n, Rom& R, size_t w, siz
     else if (sub == kMvc) ok = Mvc(R, q, w, h, o);
     else if (sub == kBugle) ok = Bugle(R, q, w, h, o);
     else if (sub == kRapids) ok = Rapids(R, q, w, h, o);
+    else if (sub == kRapids2) ok = Rapids(R, q, w, h, o, true);
     else if (sub == kLvStill) ok = LvStill(R, q, w, h, o);
     return ok && R.ok && q.ok && q.o == n;
 }

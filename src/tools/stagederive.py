@@ -873,8 +873,56 @@ def run_carn(r, td, dec, files=None):
     return p.write(maxw)
 
 
+# ------------------------------------------------------------------------------------------------- 12 softened ground (desert_ground_lod.py)
+def run_soft(r, td, dec):
+    """the desert's far ground: the game's sand averaged down as light (gamma 2.2) in blocks, its detail pulled towards the mean colour"""
+    t = get_tex(r, td, dec)
+    w, h = r.get("2H")
+    keep = r.get("d")
+    H, Wd = t.shape[:2]
+    a = D.pow(rgb_of(t).astype(np.float64) / 255.0, 2.2)
+    n = float(H * Wd)
+    mean = np.array([np.cumsum(a[..., k].ravel())[-1] for k in range(3)]) / n   # (cumsum: added one by one, in raster order)
+    bh, bw = H // h, Wd // w
+    s = np.zeros((h, w, 3))
+    for dy in range(bh):
+        for dx in range(bw): s = s + a[dy::bh, dx::bw]
+    s = s / float(bh * bw)
+    o = D.pow(np.clip(mean + (s - mean) * keep, 0.0, 1.0), 1 / 2.2) * 255.0
+    return with_alpha(np.clip(o + 0.5, 0, 255).astype(np.uint8))
+
+
+def run_softrep(r, td, dec):
+    """14: family 12's picture, repeated kx times across and ky times down (desert_fast.py: fewer cuts in the game)"""
+    a = run_soft(r, td, dec)
+    kx, ky = r.get("2H")
+    return np.tile(a, (ky, kx, 1))
+
+
+# ------------------------------------------------------------------------------------------------- 13 normal map (the editor's csGenMap)
+def run_normal(r, td, dec):
+    """the normal map the editor makes from a colour texture (index.html csGenMap): brightness = height, softened, its slopes"""
+    t = get_tex(r, td, dec).astype(np.float64)
+    strength = r.get("d")
+    H, Wd = t.shape[:2]
+    h = ((0.3 * t[..., 0] + 0.59 * t[..., 1] + 0.11 * t[..., 2]) / 255 * (t[..., 3] / 255)).astype(np.float32)
+    rad = max(1, (max(Wd, H) + 256) // 512)
+    ix = lambda n, k: np.clip(np.arange(n) + k, 0, n - 1)
+    for _ in range(2):
+        for ax in (1, 0):
+            s = np.zeros((H, Wd))
+            for k in range(-rad, rad + 1): s = s + np.take(h, ix(h.shape[ax], k), ax).astype(np.float64)
+            h = (s / (2 * rad + 1)).astype(np.float32)
+    lo, hi = min(1.0, float(h.min())), max(0.0, float(h.max()))
+    h = ((h.astype(np.float64) - lo) / max(1e-4, hi - lo)).astype(np.float32).astype(np.float64)
+    nx = -(h[:, ix(Wd, 1)] - h[:, ix(Wd, -1)]) * 4 * strength
+    ny = (h[ix(H, 1)] - h[ix(H, -1)]) * 4 * strength
+    l = np.sqrt(nx * nx + ny * ny + 1.0)
+    return with_alpha(np.stack([np.floor((v * 0.5 + 0.5) * 255 + 0.5) for v in (nx / l, ny / l, 1.0 / l)], -1).astype(np.uint8))
+
+
 FAMILIES = {1: run_town, 2: run_castle, 3: run_strip, 4: run_gate, 5: run_bulbs, 6: run_shade, 7: run_water, 8: run_drum, 9: run_hill,
-            10: run_cave, 11: run_carn}
+            10: run_cave, 11: run_carn, 12: run_soft, 13: run_normal, 14: run_softrep}
 NEEDS_FILES = {11}   # (families that read a model the recipe rebuilt before them)
 
 
@@ -1336,9 +1384,27 @@ MAKERS.update({('swamp', 'gap_cliff_shade.png'): (6, make_shade), ('swamp', 'gap
                ('carnival', 'gap_carousel_drum.png'): (8, make_drum)})
 
 
+def make_soft(d, sid, texs, name):
+    """(sizes and kept detail: desert_ground_lod.py BANDS)"""
+    w_, h_, keep, *rep = SOFT[name]   # (rep: how often it stands across / down in its picture, desert_fast.py BANDS)
+    w = put_tex_w(_tex_rec(f"{d}/C17_ground.png", texs)).put("2H", w_, h_).put("d", keep)
+    return (w.put("2H", *rep) if rep else w).b
+
+
+def put_tex_w(rec):
+    w = W()
+    put_tex(w, rec)
+    return w
+
+
+SOFT = {'C17_ground_far%d.png' % (i + 1): q for i, q in enumerate(((256, 64, 1.0), (128, 32, 1.0), (128, 16, .9, 8, 4), (64, 8, .75, 16, 8), (32, 4, .6, 32, 16), (16, 2, .45, 64, 32), (16, 2, .3, 64, 32), (16, 2, .15, 64, 64)))}
+MAKERS.update({('desert', n): (14 if len(SOFT[n]) > 3 else 12, (lambda n: lambda d, sid, texs: make_soft(d, sid, texs, n))(n)) for n in SOFT})
+MAKERS[('lava', 'Floor_n_mxfiwjd2.png')] = (13, lambda d, sid, texs: put_tex_w(_tex_rec(f"{d}/C17.png", texs)).put("d", 2.0).b)
+
+
 def make(d, sid, name, texs, target, td, dec, files=None):
     """-> (record bytes, correction or None) for a derived picture, or None"""
-    group = 'clock' if sid in CLOCK else 'carnival' if sid.startswith('decoded-carnival') else 'swamp' if sid.startswith('decoded-swamp') else None
+    group = 'clock' if sid in CLOCK else 'carnival' if sid.startswith('decoded-carnival') else 'swamp' if sid.startswith('decoded-swamp') else 'desert' if sid.startswith('decoded-desert') else 'lava' if sid == 'decoded-cave-lava' else None
     m = MAKERS.get((group, name))
     if not m: return None
     fam, fn = m

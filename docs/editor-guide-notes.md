@@ -68,6 +68,13 @@ not show them by default:
 - **Offline editor:** party_editor.exe in the game folder runs the editor without the game (the game must have run once);
   it quits by itself when the last editor tab closes or the game starts.
 
+## Skins: words that must not turn backwards (2026-12-24)
+
+The game mirrors a sprite when the character faces left, so text drawn on a skin reads backwards on one side. On a redrawn
+frame: draw the words so they read right with **Face right** on, click **Keep text direction**, drag a box around just the
+words (not the bubble's outline), **Box on all redrawn frames** if every frame has them, save. The bubble still changes
+sides; the words read right both ways. Up to 8 boxes a frame, redrawn frames only. Advanced mode only.
+
 ## Making a stage feel 3D (depth tips, 2026-12-06)
 
 A stage reads as a painted backdrop when everything behind the fighters is equally sharp and nothing stands between
@@ -641,7 +648,7 @@ Pulse start that steps down a little from strip to strip. Training's grid works 
 ### Effects kit trigger (stops or starts rain, petals, snow...)
 In a trigger, add an effect with the target "Effects kit" and an Amount from 0 to 1. The stage's effects kit (rain,
 petals, snow and so on) fades to that amount over the effect's In time. Use 0 to stop the rain after a set time, or
-start the stage with the kit and fade it back in later. The editor preview doesn't draw kits, so check it in the game.
+start the stage with the kit and fade it back in later. The preview shows the kit and its fades (Regular and Hero Clash views, not the 3D view).
 On custom stages the Airship rain no longer stops by itself when the sky clears; use this trigger instead.
 
 ### "behind" (stage.json layer flag, 2026-12-12)
@@ -820,7 +827,7 @@ There is a second installer for the Deck: **MvC2PartySetup-SteamDeck** (one file
   - **Players** - 1, 2 or 3 players on one team. With fewer players than heroes, in Tag Team player 1 also runs the extra heroes; in Team Brawl the CPU fights as your extra heroes, and the team leader picks them.
   - **Heroes** - how many heroes your team takes in: **1 Hero**, **2 Heroes** or **3 Heroes** (default), always against the CPU's 3. Never fewer than the players (3 players = 3 heroes). Two players can play 2 heroes with no extra hero; one player with 1 hero is a challenge run. Your team is out when all its heroes are down.
   - **Match** - **Tag Team** (the classic arcade: one hero on screen, tag partners in) or **Team Brawl** (all your heroes fight the CPU's three at once, like Team Play). The last boss, Abyss, always comes one form at a time.
-  - **Assist Calls** - **On-screen Player** (the player on screen calls every assist) or **Each Player** (teammates call their own assist with LP / HP / HK). Only for Tag Team with 2 or 3 players.
+  - **Assist Calls** - **On-screen Player** (the player on screen calls every assist) or **Each Player** (teammates call their own assist: A = alpha, B = beta, Y = gamma on the default buttons, which are LK / HK / HP). Only for Tag Team with 2 or 3 players.
   - **Stages** - **Random Stages** (every match on a random stage) or **Arcade Order** (the arcade's own stages, but the rebuilt MvC2 versions from the MVC2 tab). The final stage is always the game's own.
   - **Stage Pool** (Random Stages only) - **MvC2 Stages** (the MVC2 tab), **All Stages** (MvC2, the other games' and custom stages) or **Favorites** (the stages you starred in the stage selector; with none starred it uses MvC2 Stages). Danger Room, test stages and Training are never picked. Stages set not to play in a mode (Plays in) are skipped.
 - **Controllers:** move up to that many pads onto **Team 1**. Team 2 is the arcade's CPU team: nobody can join there, and no pad can join mid-game as a challenger.
@@ -888,3 +895,26 @@ Four ways of drawing that mostly matter for speed on the Steam Deck. Leave them 
 - The Danger Room has its own START FLOOR row (Floor 1 / Random floor).
 - In Hero Clash, Y in the panel turns the platforms on / off (as on the selector); the floor pictures follow.
 - Stage makers: the editor saves the floor pictures (thumb_floor2.png, thumb_floor3.png, ..., and with platforms also thumb_floor2_plat.png / thumb_floor2_noplat.png) with the stage's other selector pictures, drawn with the "Preview floor" view and the floors above's crack / break / landing triggers already done (so the Rocky Mountains' rapids and Gravenholt Manor's library and crypt show). The installer draws the same pictures for the stages it rebuilds.
+
+## Fireball (2026-12-23, in the guide)
+View bar > Fireball: drag it over the preview to see special-move light. A dark box = a pasted piece without "Lit by special moves".
+
+- 2026-12-23: **Preview heroes** is one button now (a small window: up to six heroes, character + skin each, Reset positions). In Hero Clash + Follow camera each hero is dragged sideways or up. **Max width** goes to 3200. Guide text updated; the guide's screenshots of the view bar still show the old four dropdowns.
+
+## Example stages and "Open example" (2026-12-24, in the guide)
+- `src\tools\guide\examples.json` is the one list: id, name, `at` (which editor buttons offer it: layers, keys, trig, fx, lights, haze, shadow, sound, camera, sun, floor, adv), `articles` (guide titles that show it), look, how, note.
+- `build-guide.ps1` puts it into the editor as GUIDE_EXAMPLES. Articles get their example box by themselves; in the text, `<a data-example="walker-test">...</a>` opens one; `<div data-examples></div>` = the whole list.
+- In the editor, `data-ex-at="layers"` on a button offers that place's examples. A stage that isn't installed gives a plain message.
+- Never edit the guide part of index.html by hand. It had drifted from the sources (docked guide, F1, fireball, Camera article); they were synced back on 2026-12-24. A hand edit there is lost at the next build.
+
+## Danger Room presets and share packages (2026-12-25, in the guide)
+- **Make a preset:** Stages > Danger Room, set the page up, **+ Save as preset...**, give it a name. Later: pick it at **Set-up**, change the page, **Save preset**. "My own settings" = the normal settings.
+- **Fixed list:** turn off **New stages join by themselves**. More filters > Order > One after the other plays them in the order you ticked them (yellow numbers).
+- **In the game:** Danger Room screen > **PRESET** row (above START) > A > pick one. For that match only; your own settings stay. Presets can't be made or changed in the game.
+- **Share:** Export... on a stage (its song can go along), a team (Presets page), a Danger Room preset, a skin; or **Export everything...** with a tick list. Songs are big: the size is shown.
+- **Import:** any Import button takes any package. It shows what is inside first. Nothing is replaced: a taken name comes in as "... (imported)"; what you already have is left out.
+
+## Films on a stage (prototype, 2026-12-25; NOT in the guide yet: the editor has no buttons for it)
+- A layer can play a video: put `name.avi` in the stage's folder and add `"video": "name.avi"` to the layer in stage.json. Keep its picture: it shows when the film can't play.
+- The file must be a Motion-JPEG .avi (command in docs\stage-maker.md section 35). It has no sound in the game, stops with the pause menu and loops by itself.
+- Write the guide article once the editor has a "Film" button on the layer card.

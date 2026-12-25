@@ -58,6 +58,23 @@ GUIDE_PARTS.push(...[
 </ul>
 <p>Prefer not to touch the original? Use <b>⋯</b> &gt; <b>Duplicate</b> on its card: the copy is unlocked and you can change it freely.</p>` },
 
+  { s: "Stage editor: basics", t: "Example stages: one feature each", k: "example stages test tab open example button learn sample demo template how is it made not installed", b: `<p>The mod comes with small example stages. Each one shows a single feature by itself, with a sign that says what it is, so you can see how it's done and copy it.</p>
+<h4>Open one</h4>
+<ul>
+<li>Press <b>Open example</b> next to a feature: at the top of the <b>Layers</b>, <b>Lighting &amp; effects</b> and <b>Triggers</b> tabs, in several parts of the <b>Stage</b> tab, and in a layer's <b>Keyframes &amp; parent</b> section.</li>
+<li>Press <b>Open example</b> in a guide article like this one.</li>
+<li>Or find them on <b>All stages</b> in the <b>TEST</b> group. In the game they are on the stage selector's <b>TEST</b> tab.</li>
+</ul>
+<h4>Learn from one</h4>
+<ol>
+<li>Open it and watch it in the <b>Regular</b> and <b>Hero Clash</b> views. If it uses triggers, press <b>▶ Round</b> on the <b>Triggers</b> tab.</li>
+<li>Click its layer cards to see their settings.</li>
+<li>To try your own changes, duplicate the stage first (the menu on its card on <b>All stages</b>), so the example stays as it was.</li>
+<li>To use a part in your own stage, open your stage and pick <b>+ Add layer</b> &gt; <b>From another stage</b>.</li>
+</ol>
+<p>If the editor says an example isn't installed, run the Party Edition installer again and tick <b>Example stages</b>.</p>
+<h4>All the examples</h4>
+<div data-examples></div>` },
   { s: "Stage editor: basics", t: "Making a new stage", k: "create new stage blank start first stage name built on", b: `<ol>
 <li>On <b>All stages</b>, press <b>+ New stage</b>.</li>
 <li>Type a name and press OK.</li>
@@ -92,7 +109,7 @@ GUIDE_PARTS.push(...[
 <h4>Screen shape</h4>
 <p>Pick <b>Full 4:3</b> or <b>Wide 16:9</b> to match the game's Display setting: Full 4:3 is MvC2's own screen, Wide 16:9 is the same picture stretched to fill a wide screen.</p>
 <h4>Preview heroes</h4>
-<p>At the right of the bar, choose two characters and their skins to stand in the preview, so you can judge sizes and colours against real fighters.</p>
+<p>The <b>Preview heroes</b> button at the right of the bar opens a small window with the fighters standing in the preview, so you can judge sizes and colours against real fighters. Pick each one's character and skin, press <b>+ Add hero</b> for more (up to six, as in a match) or <b>✕</b> to take one out. They are never saved with the stage.</p>
 <h4>Timeline</h4>
 <p>Under the preview: play / pause (<kbd>Space</kbd> while the mouse is over the view), <b>⏮</b> back to 0, a slider to see any moment of the stage's animations, and the speed (¼× to 2×).</p>
 <p>On a stage with a breaking floor, <b>Preview floor</b> (Stage tab &gt; <b>Advanced</b> &gt; Breaking floor) shows the stage as it looks after that many breaks. It is for the preview only and is never saved; floor breaks have their own section in this guide.</p>
@@ -102,8 +119,10 @@ GUIDE_PARTS.push(...[
 <ol>
 <li>Switch the preview to <b>Hero Clash</b>.</li>
 <li>Press <b>Follow camera</b>.</li>
-<li>Drag anywhere in the view to move the two preview fighters. The camera pans after them the same smooth way as in a match and stops at the arena's edges.</li>
-<li>Drag one of the blue markers, or turn the mouse wheel, to spread the fighters apart or bring them together. The camera zooms out to fit them (up to the whole arena, 3x) and back in when they're close (1.7x at the closest).</li>
+<li>Drag a preview hero sideways or up, as if it jumped. The camera moves and zooms out to fit everyone, the same smooth way as in a match.</li>
+<li>Drag anywhere else in the view to move them all. The camera stops at the arena's edges.</li>
+<li>Drag one of the blue markers, or turn the mouse wheel, to spread the fighters apart or bring them together. The camera zooms out to fit them (up to the stage's widest view) and back in when they're close (1.7x at the closest).</li>
+<li><b>Reset positions</b> in the <b>Preview heroes</b> window puts everyone back on the ground.</li>
 </ol>
 <p>The numbers at the top left show the camera's zoom and position.</p>
 <p>Use it to check props, ceilings and front pieces at every zoom: close together, the game shows far less of the stage than the whole-arena view.</p>
@@ -283,7 +302,7 @@ GUIDE_PARTS.push(...[
 <li><b>Floor colour</b> and <b>Floor image</b> (<b>Choose image…</b>, <b>✕</b> to remove it), with <b>Floor tile</b> for the size of one tile.</li>
 <li><b>Floor ends</b>: the depth where the floor stops, for example just behind your back wall, so the floor doesn't run on to the horizon. 0 = it runs back to the farthest layer.</li>
 </ul>
-<p>Further down: <b>Hero Clash camera</b>, <b>Haze (distance)</b>, <b>Fighter shadows</b>, <b>Fighter tint</b>, <b>Ambient sound</b> and <b>Advanced</b> (floor reflection, breaking floor). Those are covered in the Hero Clash camera article and the lighting and effects sections of this guide.</p>` },
+<p>Further down: <b>Camera</b>, <b>Haze (distance)</b>, <b>Fighter shadows</b>, <b>Fighter tint</b>, <b>Ambient sound</b> and <b>Advanced</b> (floor reflection, breaking floor). Those are covered in the Camera article and the lighting and effects sections of this guide.</p>` },
 
   { s: "Stage editor: basics", t: "Where a stage shows: Tabs and Plays in", k: "plays in regular hero clash both tabs custom mvc2 x-men msh xvsf mshvsf mvc punisher danger room test stage selector tab own tabs new tab rename order tab manager tabs.json", b: `<h4>Plays in</h4>
 <p>On the <b>Stage</b> tab, <b>Plays in</b> decides in which matches the stage is offered:</p>
@@ -308,10 +327,10 @@ GUIDE_PARTS.push(...[
 <p>In the game, <kbd>LB</kbd> / <kbd>RB</kbd> on the stage selector move between the tabs that have stages.</p>
 <p>The original built-in MvC2 stages are hidden from the stage selector: their rebuilt copies in the <b>MVC2</b> tab replace them.</p>` },
 
-  { s: "Stage editor: basics", t: "Hero Clash camera: Max width, Stage width, Stage centre", k: "max width stage width stage centre center zoom limit camera pans wide stage cyan box red lines walls hero clash", b: `<p>In Hero Clash the camera zooms out to fit everyone. The <b>Hero Clash camera</b> part of the <b>Stage</b> tab controls how far it can go. Switch the preview to <b>Hero Clash</b> to see the guides: the cyan dashed box is the widest view, the red lines are the stage's ends.</p>
+  { s: "Stage editor: basics", t: "Camera: Max width, Stage width, Stage centre", k: "max width stage width stage centre center zoom limit camera pans wide stage cyan box red lines walls hero clash regular camera clamp limit scroll", b: `<p>The <b>Camera</b> part of the <b>Stage</b> tab controls how far the camera can go. In Hero Clash the camera zooms out to fit everyone; in a regular match it scrolls left and right after the fighters and stops at the stage's ends: the red lines when Stage width is wider than Max width, else the edges of the Max width box. Switch the preview to <b>Hero Clash</b> to see the guides: the cyan dashed box is the widest view, the red lines are the stage's ends.</p>
 <ul>
-<li><b>Max width</b> (640 to 1920 fighter pixels): the widest the camera zooms out. 1920 is the usual Hero Clash widest (no limit), 640 the normal one-on-one view. Lower it on a small stage (a remade arcade screen) so the view never shows the picture's edges; the arena walls move in to match.</li>
-<li><b>Stage width</b>: how far left and right the camera and fighters can travel. 0 = only inside the widest view. Make it wider than Max width and the camera pans as the fighters move, like the arcade games; the ends are walls. Make sure your pictures reach both ends.</li>
+<li><b>Max width</b> (640 to 3200 fighter pixels): the widest the Hero Clash camera zooms out. Without a wider Stage width, it is also where the regular camera stops scrolling (centred on the stage's middle; the regular view shows 640 at a time, so 640 = no scrolling). 1920 is the usual widest view. Raise it above 1920 only on a very wide stage: the camera then zooms out further, the fighters get smaller, and the view is taller too, so check the sky and both ends for gaps. Lower it on a small stage (a remade arcade screen) so neither camera shows the picture's edges; the arena walls move in to match.</li>
+<li><b>Stage width</b>: how far left and right the camera and fighters can travel. 0 = only inside the widest view. Make it wider than Max width and the camera pans as the fighters move, like the arcade games; the ends are walls. Make sure your pictures reach both ends. When it is wider than Max width, the regular camera stops at these ends too.</li>
 <li><b>Stage centre</b>: moves that whole range left (minus) or right (plus). It only matters when Stage width is wider than Max width. The fighters still start in the middle.</li>
 </ul>
 <p><b>◀ Camera at the left end</b> and <b>Camera at the right end ▶</b> show the preview zoomed all the way out at each end, where the most background shows. Check that nothing runs out there. Then turn on <b>Follow camera</b> and drag the fighters to watch the camera move inside these limits.</p>
@@ -339,20 +358,24 @@ GUIDE_PARTS.push(...[
 <p>If nothing happens, check that the game is running and in a fight; the status line under the preview says when it couldn't reach the game. The next match picks its stage on the stage selector as usual.</p>
 <p>Triggers can be tried the same way: firing a trigger in the editor also fires it in the game when a match is on that stage.</p>` },
 
-  { s: "Stage editor: basics", t: "Sharing stages as packages", k: "share export import mvc2pkg package send stage friend zip export everything", b: `<p>Stages (and skins) are shared as <code>.mvc2pkg</code> package files.</p>
+  { s: "Stage editor: basics", t: "Sharing stages as packages", k: "share export import mvc2pkg package send stage friend zip export everything song music wav team preset danger room preset size big damaged cut off", b: `<p>Stages, your own songs, skins, team presets and Danger Room presets are shared as <code>.mvc2pkg</code> package files.</p>
 <h4>Exporting</h4>
 <ul>
-<li><b>One stage:</b> on <b>All stages</b>, the stage card's <b>⋯</b> &gt; <b>Export…</b> saves a package to your downloads.</li>
-<li><b>Everything:</b> <b>Export everything…</b> at the top of All stages makes one package with all your custom stages and all your skins.</li>
+<li><b>One stage:</b> on <b>All stages</b>, the stage card's <b>⋯</b> &gt; <b>Export…</b> saves a package to your downloads. If the stage plays a song you added, the song goes along; songs are big (the size is shown), so you can untick it. A stage without its song plays the music of the MvC2 stage it is built on.</li>
+<li><b>A team preset:</b> <b>Export…</b> on the team, on the <b>Presets</b> page.</li>
+<li><b>A Danger Room preset:</b> pick it on the <b>Danger Room</b> page and press <b>Export…</b>. Only the preset goes in, not its stages.</li>
+<li><b>Everything:</b> <b>Export everything…</b> at the top of All stages makes one package. Tick what goes in: stages, songs, skins, team presets, Danger Room presets. <b>Choose one by one</b> opens the list of a group.</li>
 </ul>
 <h4>Importing</h4>
 <ol>
-<li>Press <b>Import package…</b> at the top of All stages (or in the sprite editor's Skins header).</li>
+<li>Press <b>Import package…</b> at the top of All stages (or in the sprite editor's Skins header; <b>Import…</b> on the Presets and Danger Room pages). They all take any package.</li>
 <li>Pick the file. The editor shows what is inside.</li>
 <li>Tick what you want and press <b>Import ticked items</b>.</li>
 </ol>
-<p>Nothing of yours is replaced: if a name is already taken, the new one comes in as "… (imported)".</p>
-<p>A package only holds the stage's own files (its pictures, models and sounds). Music and stages from the game itself are only named, never copied. A <code>.mvc2pkg</code> is an ordinary zip file, so any zip tool can open it.</p>` },
+<p>Nothing of yours is replaced: if a name is already taken, the new one comes in as "… (imported)", and the stages and presets in the package that use it follow the new name. What you already have, exactly the same, is left out.</p>
+<p>A damaged or cut-off file is refused, with the reason. If one thing in a package is broken, the rest still comes in.</p>
+<h4>What is inside</h4>
+<p>A package holds the stage's own files (its pictures, models and sounds) and the songs you added yourself. Music from the game itself is only named, never copied. An older version of the editor still imports the stages and skins of a new package and says it doesn't know the rest. A <code>.mvc2pkg</code> is an ordinary zip file, so any zip tool can open it.</p>` },
 
   { s: "Stage editor: basics", t: "Depth tips: making a stage feel 3D", k: "depth tips 3d feel haze props foreground parallax contact shadows floor ends flat backdrop", b: `<p>A stage looks like a painted backdrop when everything behind the fighters is equally sharp and nothing stands between them and the back wall. What helps:</p>
 <ul>
@@ -420,8 +443,29 @@ GUIDE_PARTS.push(...[
 <li>On the <b>Music</b> tab, tick the songs it can play (by game), and set <b>Next song</b>: <b>When the song ends</b> or <b>When the stage changes</b>.</li>
 <li>Press <b>Confirm</b>.</li>
 </ol>
+<p><b>More filters (advanced)</b> narrows the stages further: only stages with Hero Clash platforms, rides (trains, lifts, flights), stages with sounds or events of their own, big or small ones. <b>Order</b> there switches between shuffled and one after the other.</p>
 <p>Nothing is saved until you press Confirm (the page says "Not saved yet" until then). At least two stages must be in the rotation. The next Danger Room match uses your choice.</p>
+<h4>Presets</h4>
+<p>A preset is a ready-made set-up you can pick in the game, for example only stages with floor breaks. A few come with the mod. See "Danger Room presets".</p>
 <p>In the game, picking the Danger Room opens the same settings on its <b>STAGES</b> and <b>MUSIC</b> screens, where you can change them before <b>START THE DANGER ROOM</b>. The next stage is loaded while the current one plays, so the switch doesn't freeze the game. On the DANGER ROOM tab the stage selector's <kbd>Y</kbd> platforms button is hidden: the <b>Platforms</b> option is used instead.</p>` },
+
+  { s: "Other stage pages", t: "Danger Room presets", k: "danger room preset presets save set-up playlist pick in game custom rename duplicate delete share order hand picked list", b: `<p>A <b>preset</b> is a Danger Room set-up with a name: its stages, options and music. You make and change presets here in the editor; in the game you pick one.</p>
+<h4>Making one</h4>
+<ol>
+<li>Open <b>Stages</b> &gt; <b>Danger Room</b>.</li>
+<li>Set the page up the way you want it and press <b>+ Save as preset…</b>. Give it a name.</li>
+<li>To change it later, pick it at <b>Set-up</b>, change the page and press <b>Save preset</b>. <b>My own settings</b> goes back to your normal Danger Room settings.</li>
+</ol>
+<p><b>Rename</b>, <b>Duplicate</b>, <b>Delete</b> and <b>Export…</b> work on the preset you picked. <b>Import…</b> adds presets someone shared.</p>
+<h4>Only the stages I ticked</h4>
+<p>With <b>New stages join by themselves</b> on, a stage you make or import later is in the preset too, if it passes the filters. Turn it off for a fixed list. With <b>Order</b> (in More filters) on <b>One after the other</b>, the stages come in the order you ticked them: the yellow number on each card.</p>
+<h4>In the game</h4>
+<ol>
+<li>Pick the Danger Room on the stage selector's <b>DANGER ROOM</b> tab.</li>
+<li>Go to the <b>PRESET</b> row above START THE DANGER ROOM and press <kbd>A</kbd>.</li>
+<li>Pick a preset. The list shows how many stages each one has.</li>
+</ol>
+<p><b>CUSTOM</b> is your own settings. A preset counts for that match only and never changes your own settings. Stages of a preset that are deleted or switched off are skipped; if none is left, the game tells you to pick another.</p>` },
 
   { s: "Other stage pages", t: "Stage lights: lighting the MvC2 stages", k: "stage lights page built-in stages fighter lighting point light add light reset to defaults fighter at lit", b: `<p>The <b>Stage lights</b> page sets how each built-in MvC2 stage lights the fighters: a lava glow from below, a lamp, the colour of the shadows. The lights only show in the game with <b>Fighter shaders</b> and <b>Stage light on fighters</b> turned on in Game settings.</p>
 <ol>

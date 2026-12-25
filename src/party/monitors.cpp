@@ -681,11 +681,13 @@ void CopyMatch(int m, const int* gr, uintptr_t) {
     g_gdev->GetImmediateContext(&imm);
     if (imm && imm != hooked) { hooked = imm; shaderfx::SetViewportMarker(&OnMarker, &OnBind, imm); }
     if (imm) imm->Release();
+    shaderfx::KeepLightView(g_building.n);   // (this match's camera + lights, for the pass at its marker)
     if (g_building.n < kMax) g_building.order[g_building.n++] = m;
     memcpy(g_building.rect, gr, sizeof(g_building.rect));
 }
 void EndSplitFrame(int) {
     if (!g_building.n) return;
+    shaderfx::KeepLightView(-1);   // (the main screen's match was drawn last)
     const LONG next = g_planSeq + 1;
     g_plans[next & 1] = g_building;
     InterlockedExchange(&g_planSeq, next);

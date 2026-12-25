@@ -703,9 +703,13 @@ void CycleSeat(int side) {
     Logf("seat change: no controller on the %s side", side == 0 ? "P1 (players 1/3/5)" : "P2 (players 2/4/6)");
 }
 
+// (2026-12-24: only in a Party Edition session with the game in front; they used to work in every game and on the desktop)
+volatile LONG g_session = 0;
+bool GameHasFocus();
 void CheckSeatKeys() {
-    bool f5 = (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
-    bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
+    const bool on = g_session && DevKeys() && GameHasFocus();
+    bool f5 = on && (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
+    bool f6 = on && (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
     if (f5 && !g_f5Down) CycleSeat(0);
     if (f6 && !g_f6Down) CycleSeat(1);
     g_f5Down = f5;
@@ -1066,6 +1070,7 @@ void SetDirector(const char* key) {
     g_assignDirty = true;
     if (key) Logf("controllers: %s runs the select as player 1, every fighter is a CPU", key);
 }
+void SetSession(bool on) { InterlockedExchange(&g_session, on ? 1 : 0); }
 void SetDirectorLive(bool live) { g_directorLive = live; }
 bool DirectorOn() { return g_directorOn.load(); }
 
@@ -1238,5 +1243,16 @@ bool RawState(int i, uint32_t* btn, int* hat, long* x, long* y) {
 }
 
 const std::wstring& IniPath() { return g_ini; }
+bool DevKeys() {   // (several threads: a stale answer for a moment is fine)
+    static volatile LONG on = 0, readAt = 0, first = 1;
+    const LONG now = LONG(GetTickCount());
+    if (!g_ini.empty() && (first || now - readAt > 1000)) {
+        InterlockedExchange(&readAt, now);
+        const LONG v = GetPrivateProfileIntW(L"debug", L"devKeys", 0, g_ini.c_str()) != 0 ? 1 : 0;
+        const LONG was = InterlockedExchange(&on, v);
+        if (InterlockedExchange(&first, 0) || was != v) Logf("testing keys (F3 - F10): %s", v ? "on" : "off");
+    }
+    return on != 0;
+}
 
 }  // namespace input

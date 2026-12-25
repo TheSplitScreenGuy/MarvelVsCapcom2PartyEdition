@@ -104,8 +104,9 @@ const std::vector<uint32_t>& Art(int ch, const std::string& skin) {
 
 // The pick's idle pose (TheSplitScreenGuy 2026-12-19: "the idle pose should also appear in game, in the preset selectors", as
 // the editor's Presets page shows it): the first frame of the stand animation in the pick's colours (built-in set or
-// the skin's palettes; pixel edits / redraws are not applied), cropped to the drawn pixels. RGBA top-down (R low
-// byte, as sprdata renders). Cached per character + skin + colour until the presets reload.
+// the skin's palettes, with the skin's own pixel edits / redrawn frame - TheSplitScreenGuy 2026-12-21), cropped to the
+// drawn pixels. RGBA top-down (R low byte, as sprdata renders). Cached per character + skin + colour until the presets
+// or skins reload.
 struct IdleImg { std::vector<uint32_t> px; int w = 0, h = 0; };
 std::map<std::string, IdleImg> g_idle;
 const IdleImg& Idle(const presets::Pick& q) {
@@ -126,7 +127,7 @@ const IdleImg& Idle(const presets::Pick& q) {
     if (!q.skin.empty()) {
         for (int i = 0, n = skins::Count(q.ch); i < n; i++)
             if (const skins::Palette* p = skins::Get(q.ch, i))
-                if (p->name == q.skin) { ok = sprdata::RenderFrameWith(q.ch, steps[0].frame, p->colors, &img, W, H, OX, OY); break; }
+                if (p->name == q.skin) { ok = sprdata::RenderFrameWith(q.ch, steps[0].frame, p->colors, &img, W, H, OX, OY, skins::Skin(q.ch, i)); break; }
     } else {
         ok = sprdata::RenderFrame(q.ch, steps[0].frame, q.color >= 0 && q.color < 6 ? q.color : 0, &img, W, H, OX, OY);
     }
@@ -326,7 +327,7 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
         tp = (std::max)(0, (std::min)(tp, (std::max)(0, n - rows)));
         // Portraits (one texture for the visible rows).
         uint32_t id = TexId(split, side, size);
-        std::string key = std::to_string(presets::Generation()) + "/" + std::to_string(tp) + "/" + std::to_string(rows);
+        std::string key = std::to_string(presets::Generation()) + "." + std::to_string(skins::Generation()) + "/" + std::to_string(tp) + "/" + std::to_string(rows);
         for (int r = 0; r < rows && tp + r < n; r++)
             for (int c = 0; c < size; c++) key += "|" + std::to_string(list[size_t(tp + r)].picks[c].ch) + "." + std::to_string(list[size_t(tp + r)].picks[c].color) + list[size_t(tp + r)].picks[c].skin;
         TexState& ts = g_tex[vsel::Instance()][id - kTexBase];
@@ -394,6 +395,10 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
 void Draw(float boost) {
     const bool split = boost > 1.f;
     const float k = split ? 1.6f : 1.f;
+    // (before drawing: a picture built now must not come from the old lists and then keep the new key)
+    if (presets::Generation() != g_artGen) { g_art.clear(); g_idle.clear(); g_artGen = presets::Generation(); }
+    static int idleGen = -1;
+    if (skins::Generation() != idleGen) { g_idle.clear(); idleGen = skins::Generation(); }
     for (int side = 0; side < 2; side++) {
         vsel::PanelView pv = vsel::Panel(side);
         if (pv.slide > 0.f) DrawPanel(side, pv, k, split);
@@ -415,7 +420,6 @@ void Draw(float boost) {
         else if (pv.saveAllMsg == 2) Prompt(side, k, nullptr, 0, "LINE-UP ALREADY SAVED", 0xFF808090, -1, 1);
         else if (pv.saveAllMsg == 3) Prompt(side, k, nullptr, 0, "LINE-UP NOT SAVED", 0xFFE05050, -1, 1);
     }
-    if (presets::Generation() != g_artGen) { g_art.clear(); g_idle.clear(); g_artGen = presets::Generation(); }
 }
 
 }  // namespace presetui

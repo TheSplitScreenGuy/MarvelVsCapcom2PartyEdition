@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <xaudio2.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -226,17 +227,45 @@ std::shared_ptr<Pcm> LoadWav(const std::string& id) {
     return p;
 }
 
-// The game's music volume: Total x BgmMasterVol (linear gains of the property setters), x the MvC2 fade.
+// The volume of MvC2's own music (2026-12-23, user: custom songs ignored the collection's volume). A fight's music plays in the
+// sound manager's "Event" category (+0x33290) and its effects in "Env" (+0x33284); FUN_14006C7A0 sets both (0..1) from the
+// collection's game volume (settings +0x38) x MvC2's own music / effects volume (state +0x2CC / +0x2D0), x a fixed trim per
+// game (dB, state +0x4634: divided out here, our files don't have it). BgmMasterVol (+0x33280), used here before, is only the
+// collection's menu music: kMenuDefault is its value at the default setting, kept so custom songs stay as loud as they were.
+float CategoryGain(uintptr_t s, size_t cat) {
+    float g = Rd<float>(s + cat);
+    if (!(g >= 0.f && g <= 4.f)) return 1.f;
+    const uintptr_t st = Rd<uintptr_t>(0x140ACD3A0);
+    const float db = st ? Rd<float>(st + 0x4634) : 0.f;
+    if (db > -40.f && db < 24.f) g /= std::pow(10.f, db / 20.f);
+    return (std::min)(g, 1.f);
+}
+constexpr float kMenuDefault = 0.794f;
 float GameMusicGain() {
     __try {
         uintptr_t s = Rd<uintptr_t>(0x142EBC010);
-        if (!s) return 1.f;
-        float t = Rd<float>(s + 0x33278), bgm = Rd<float>(s + 0x33280);
+        if (!s) return kMenuDefault;
+        float t = Rd<float>(s + 0x33278);
         if (!(t >= 0.f && t <= 4.f)) t = 1.f;
-        if (!(bgm >= 0.f && bgm <= 4.f)) bgm = 1.f;
-        return t * bgm;
+        return t * kMenuDefault * CategoryGain(s, 0x33290);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 1.f;
+        return kMenuDefault;
+    }
+}
+// The fight's sound effects the same way ("Env", +0x33284; 2026-12-23, user: stage sounds + replaced character sounds should
+// follow the game's effects volume; they read SeMasterVol +0x3327C before, the collection menus' own effects volume).
+// kMenuSeDefault: SeMasterVol at the default setting (0.531, read from the running game 2026-12-23 with BgmMasterVol at its 0.794),
+// so these sounds stay as loud as they were.
+constexpr float kMenuSeDefault = 0.531f;
+float GameEffectsGain() {
+    __try {
+        uintptr_t s = Rd<uintptr_t>(0x142EBC010);
+        if (!s) return kMenuSeDefault;
+        float t = Rd<float>(s + 0x33278);
+        if (!(t >= 0.f && t <= 4.f)) t = 1.f;
+        return t * kMenuSeDefault * CategoryGain(s, 0x33284);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return kMenuSeDefault;
     }
 }
 void ApplyVolume() {
@@ -490,6 +519,7 @@ DWORD WINAPI PauseWatch(LPVOID) {
 
 }  // namespace
 
+float EffectsGain() { return GameEffectsGain(); }
 void SetLog(void (*log)(const char*)) { g_log = log; }
 void SetDir(const std::wstring& gameDir) { g_dir = gameDir; }
 

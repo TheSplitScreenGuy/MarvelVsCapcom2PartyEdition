@@ -48,7 +48,7 @@ GUIDE_PARTS.push(...[
 <li><b>(stays put)</b> in <b>Follows</b> unhooks the light again.</li>
 </ul>` },
 
-  { s: "Stage editor: advanced", t: "How lights shade the fighters and your pictures", k: "light on fighters fighter lighting rim glow normal maps atmosphere darker water relief lights relief strength normal map picture", b: `<p>The top of the <b>Lighting &amp; effects</b> tab sets how this stage's lights look on the fighters. Most settings have <b>Game setting</b> (or ↺), which leaves it to the player's own choice in Game settings. The lights only reach the fighters when <b>Fighter shaders</b> is on in Game settings (Light on the fighters).</p>
+  { s: "Stage editor: advanced", t: "How lights shade the fighters and your pictures", k: "fireball test seam box light on fighters fighter lighting rim glow normal maps atmosphere darker water relief lights relief strength normal map picture", b: `<p>The top of the <b>Lighting &amp; effects</b> tab sets how this stage's lights look on the fighters. Most settings have <b>Game setting</b> (or ↺), which leaves it to the player's own choice in Game settings. The lights only reach the fighters when <b>Fighter shaders</b> is on in Game settings (Light on the fighters).</p>
 <ul>
 <li><b>Light on fighters</b>: whether the stage's lights shine on the fighters at all.</li>
 <li><b>Fighter lighting</b>: <b>Rim glow</b>, <b>Normal maps</b> or both.</li>
@@ -65,7 +65,13 @@ GUIDE_PARTS.push(...[
 <li><b>Relief strength</b>: how strongly the shapes show (1 normal, 0 none, 3 very strong).</li>
 <li><b>Relief lights</b>: how many of the nearest, strongest lights shape it (0 = all). Set it to 1 on far-back sprites or ones that don't need every light. The look barely changes and the game does less work.</li>
 </ul>
-<p><b>Lit by special moves</b> on a layer makes fireballs, beams and hyper flashes light it up as they pass.</p>` },
+<p><b>Lit by special moves</b> on a layer makes fireballs, beams and hyper flashes light it up as they pass.</p>
+<h4>Try it with the fireball</h4>
+<p>Press <b>Fireball</b> above the preview, then drag the fireball over your stage. It lights the layers the way a special move does in a match. <b>Normal</b> or <b>Super</b> sets how big the move is. It is only in the preview and is never saved in the stage.</p>
+<ul>
+<li><b>A box or outline that stays dark</b> means two pictures are pasted together and only one has <b>Lit by special moves</b> ticked. Tick it on the other one too, such as an animated piece laid over the ground.</li>
+<li><b>Nothing lights up</b> on layers far behind the fighters: moves don't reach that far, in the game either.</li>
+</ul>` },
 
   { s: "Stage editor: advanced", t: "Effects kit: rain, snow, petals and more", k: "effects kit weather rain storm snow blizzard cherry blossoms petals sand embers lava cave mist drips sunset dust night fake rain splashes", b: `<p>The <b>Effects</b> list at the top of the <b>Lighting &amp; effects</b> tab adds moving effects borrowed from MvC2's own stages:</p>
 <ul>
@@ -80,7 +86,7 @@ GUIDE_PARTS.push(...[
 <li><b>Snow and blizzard</b></li>
 </ul>
 <p>The <b>Effects</b> value below it sets the strength in % (100 = as on the original stage). Where a kit uses lights, it shines in your stage's light colours.</p>
-<p><i>The preview doesn't draw effects kits.</i> Check them in the game with <b>▶ Load in match</b>.</p>
+<p>The preview shows the kit moving, in the Regular and Hero Clash views (not in the 3D view). The final look is in the game: <b>▶ Load in match</b>.</p>
 <p>A trigger can fade the kit in or out during a round (an <b>Effects kit</b> effect, see the triggers articles): stop the rain after a while, or start a snowstorm late in the fight.</p>
 <h4>Fake rain splashes</h4>
 <p>For splashes on the ground, use an animated picture layer standing on the floor:</p>

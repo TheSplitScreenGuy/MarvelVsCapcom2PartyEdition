@@ -198,11 +198,25 @@ void SetLoops(const std::vector<std::pair<std::wstring, float>>& loops) {
     }
 }
 
-void Invalidate() {
-    std::lock_guard<std::mutex> lk(g_mx);
-    for (auto it = g_clips.begin(); it != g_clips.end();) {   // (playing voices keep their own copy alive)
-        it = g_clips.erase(it);
+struct Set { std::map<std::wstring, std::shared_ptr<Clip>> clips; };
+std::shared_ptr<Set> Read(const std::vector<std::wstring>& paths) {   // (no lock: the game thread never waits for the disk)
+    auto s = std::make_shared<Set>();
+    size_t bytes = 0;
+    for (const std::wstring& p : paths) {
+        if (s->clips.count(p)) continue;
+        auto c = LoadWav(p);
+        if (!c) continue;   // (Get tries again and logs it)
+        bytes += c->data.size();
+        s->clips[p] = c;
     }
+    if (!s->clips.empty()) Logf("stagesnd: %zu sounds read ahead (%zu KB)", s->clips.size(), bytes / 1024);
+    return s;
+}
+void Invalidate(const std::shared_ptr<Set>& with) {
+    std::map<std::wstring, std::shared_ptr<Clip>> old;   // (freed after the lock; playing voices keep their own copy alive)
+    std::lock_guard<std::mutex> lk(g_mx);
+    old.swap(g_clips);
+    if (with) g_clips = with->clips;
 }
 
 }  // namespace stagesnd

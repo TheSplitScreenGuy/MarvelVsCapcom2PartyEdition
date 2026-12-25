@@ -2,7 +2,7 @@
   packfiles.py <exe> <list.tsv>     list: group <tab> path in the game folder <tab> file; group 255 = meta, the third field is its text
 Results are kept in build\\packed (by the file's SHA-1), so only new or changed files cost time. Every result is unpacked
 and compared here too (Python's own decoders); unpacktest.cpp does the same with the installer's."""
-import sys, os, io, lzma, struct, zlib, hashlib, time
+import sys, os, io, lzma, struct, zlib, hashlib, time, subprocess
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
@@ -37,6 +37,41 @@ def wav(d):
             if best is None or len(b) < len(best): best = b
     return best
 
+FFMPEG = r"C:\Program Files\ShareX\ffmpeg.exe"
+SONGQ = 8   # libvorbis quality (about 256 kbit/s)
+def ff(args, d):
+    r = subprocess.run([FFMPEG, "-v", "error", "-threads", "1"] + args, input=d, capture_output=True)
+    if r.returncode: raise RuntimeError(r.stderr.decode(errors="replace"))
+    return r.stdout
+def song(d):
+    """-> the codec 5 stream (unpack.h): Vorbis packets without their Ogg pages, None = not plain 16-bit PCM"""
+    if d[:4] != b"RIFF" or d[8:12] != b"WAVE": return None
+    p, fmt, at = 12, None, None
+    while p + 8 <= len(d):
+        n, = struct.unpack_from("<I", d, p + 4)
+        if d[p:p + 4] == b"fmt ": fmt = struct.unpack_from("<HHIIHH", d, p + 8)
+        if d[p:p + 4] == b"data": at = p + 8; size = min(n, len(d) - at); break
+        p += 8 + n + (n & 1)
+    if not fmt or at is None or fmt[5] != 16 or fmt[1] not in (1, 2) or fmt[0] not in (1, 0xFFFE): return None
+    ch, rate = fmt[1], fmt[2]; fr = size // (2 * ch)
+    if fr < rate: return None
+    pcm = d[at:at + fr * ch * 2]; raw = ["-f", "s16le", "-ar", str(rate), "-ac", str(ch)]
+    ogg = ff(raw + ["-i", "-", "-c:a", "libvorbis", "-q:a", str(SONGQ), "-f", "ogg", "-"], pcm)
+    back = np.frombuffer(ff(["-f", "ogg", "-i", "-"] + raw + ["-"], ogg), "<i2"); src = np.frombuffer(pcm, "<i2")
+    assert len(back) == len(src), "length %d -> %d" % (len(src), len(back))   # the whole song loops: it must stay as long as it was
+    e = np.mean((back.astype(np.float32) - src) ** 2); snr = 10 * np.log10(max(1., np.mean(src.astype(np.float32) ** 2)) / max(e, 1e-9))
+    assert snr > 8, "too different: %.1f dB" % snr
+    packs, cur, p = [], b"", 0
+    while p < len(ogg):
+        assert ogg[p:p + 4] == b"OggS"; k = ogg[p + 26]; lace = ogg[p + 27:p + 27 + k]; q = p + 27 + k
+        for l in lace:
+            cur += ogg[q:q + l]; q += l
+            if l < 255: packs.append(cur); cur = b""
+        p = q
+    head, tail = d[:at], d[at + len(pcm):]
+    packs[1] = b"\x03vorbis" + bytes(8) + b"\x01"   # (the comments: not needed)
+    return struct.pack("<IIBBHII", at, fr, ch, 0, 0, len(packs), len(tail)) + head + tail + struct.pack("<%dH" % len(packs), *map(len, packs)) + b"".join(packs)
+
 def png(d):
     """-> (codec, WebP, CRC of the B G R A pixels), None = leave the file alone"""
     p = 8
@@ -54,13 +89,16 @@ def png(d):
     if best[12:16] != b"VP8L" or not (np.array(Image.open(io.BytesIO(best)).convert("RGBA")) == a).all(): return None
     return (3 if kind == 6 else 4), best, zlib.crc32(a[..., [2, 1, 0, 3]].tobytes())
 
-def pack(path):
+def pack(path, music=False):
     """-> the name of its cache file: { u8 codec, u64 size of the file, u32 crc, data }"""
     d = open(path, "rb").read()
-    name = os.path.join(CACHE, hashlib.sha1(VERSION + os.path.splitext(path)[1].lower().encode() + d).hexdigest())
+    kind = b"song%d" % SONGQ if music else b""
+    name = os.path.join(CACHE, hashlib.sha1(VERSION + kind + os.path.splitext(path)[1].lower().encode() + d).hexdigest())
     if os.path.exists(name): return name
     ext = os.path.splitext(path)[1].lower(); codec, best, crc = 0, d, zlib.crc32(d)
-    if ext == ".png":
+    s = song(d) if music and ext == ".wav" else None
+    if s: codec, best, crc = 5, s, zlib.crc32(s)
+    elif ext == ".png":
         r = png(d)
         if r and len(r[1]) < len(d): codec, best, crc = r
     else:
@@ -77,7 +115,8 @@ def main(exe, lst):
     os.makedirs(CACHE, exist_ok=True); t = time.time()
     L = [l.rstrip("\r\n").split("\t") for l in open(lst, encoding="utf-8-sig") if l.strip()]
     files = sorted({q[2] for q in L if q[0] != "255"}, key=lambda p: -os.path.getsize(p))
-    with ProcessPoolExecutor(max(1, (os.cpu_count() or 4) - 4)) as ex: got = dict(zip(files, ex.map(pack, files)))
+    music = {q[2] for q in L if q[1].lower().startswith("party_music\\")}
+    with ProcessPoolExecutor(max(1, (os.cpu_count() or 4) - 4)) as ex: got = dict(zip(files, ex.map(pack, files, [f in music for f in files])))
     st = {}
     with open(exe, "ab") as o:
         start = o.seek(0, 2)

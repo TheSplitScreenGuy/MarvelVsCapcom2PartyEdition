@@ -70,8 +70,6 @@ PSOut Finish(PSIn i, float4 t, int cidx) {
     else { m = mk == 0xA5 || mk == 0xA6; right = mk == 0xA6; }
     // debug 1: marked pixels magenta (facing right) / cyan (facing left)
     if (m && gCommon.y > 0.5 && gCommon.y < 1.5) o.c = right ? float4(1.0, 0.0, 1.0, a) : float4(0.0, 1.0, 1.0, a);
-    // debug 4: marked pixels solid (yellow when faint, a < 0.9): shows marked tiles drawn nearly transparent
-    if (m && gCommon.y > 3.5 && gCommon.y < 4.5) o.c = a < 0.9 ? float4(1.0, 1.0, 0.0, 1.0) : float4(1.0, 0.0, 1.0, 1.0);
     o.mask = float4(m ? 1.0 : 0.0, m && right ? 1.0 : 0.0, 0.0, a);   // blended like target 0 (alpha) -> covered = 0
     return o;
 }

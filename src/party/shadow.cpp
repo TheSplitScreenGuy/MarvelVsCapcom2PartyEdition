@@ -614,6 +614,7 @@ volatile LONG g_secCut = 0;      // secondary shadows left out for the budget (l
 // receivers / floor pieces whose shadow-source box can't touch a fighter's tiles are dropped before the clips.
 // Only drops what the later box tests would drop too (same candidates). party.ini [debug] shadowCull=0 = off.
 bool g_cull = true;
+bool g_occMerge = true;    // [debug] shadowOccMerge=0: every over-the-floor layer copy cuts on its own (as before 2026-12-24)
 bool g_cullCheck = false;   // [debug] shadowCullCheck=1: compare culled / unculled builds now and then (log)
 // Live-slot sums since the last PerfDetail call (draw thread only, as the perf log)
 double g_pfPlan = 0, g_pfBuild = 0, g_pfEmit = 0, g_pfRefl = 0;
@@ -828,6 +829,39 @@ int Build3D(const uint8_t* buf, const Snap& s, const Plan& pl, int& tris) {
             if (fabsf(bx[5] - g_wall[i].z) < 1.5f && bx[3] >= g_wSpan[i][0] && bx[0] <= g_wSpan[i][1]) wl = i;
         occ[nOcc++] = {r, bx[0], bx[3], bx[4], bx[5], wl};
     }
+    // Per receiver, the occluders that cut it (2026-12-24, Market Mall at 30-45 frames/s in Hero Clash: a repeated wall is
+    // many copies side by side, plus smaller layers inside its box, and each one split every shadow piece again). Boxes at
+    // the same depth, with the same rule against this receiver (zk) and the same top, that touch become one box; a box
+    // inside another one at that depth hides nothing more and goes. The hidden area stays the same, in far fewer pieces.
+    struct Occ2 { Occ o; float zk; };
+    static std::vector<Occ2> effOcc;
+    static std::vector<uint32_t> effOff;
+    effOcc.clear(); effOff.resize(size_t(pl.nRecv) + 1);
+    for (int r = 0; r < pl.nRecv; r++) {
+        effOff[size_t(r)] = uint32_t(effOcc.size());
+        const size_t b0 = effOcc.size();
+        for (int o = 0; o < nOcc; o++) {
+            if (occ[o].r == r) continue;
+            // (same depth: an occluder drawn later covers this receiver too; one drawn earlier does not)
+            effOcc.push_back({occ[o], occ[o].r > r ? occ[o].z + 0.5f : occ[o].z - 1.f});
+        }
+        if (!g_occMerge) continue;
+        for (bool again = true; again;) {
+            again = false;
+            for (size_t i = b0; i < effOcc.size() && !again; i++)
+                for (size_t j = b0; j < effOcc.size() && !again; j++) {
+                    Occ2& A = effOcc[i]; const Occ2& B = effOcc[j];
+                    if (i == j || A.o.wall >= 0 || B.o.wall >= 0 || fabsf(A.o.z - B.o.z) > 0.01f) continue;
+                    const bool inside = A.zk >= B.zk && A.o.x0 <= B.o.x0 + 0.05f && A.o.x1 >= B.o.x1 - 0.05f && A.o.y1 >= B.o.y1 - 0.05f;
+                    const bool touch = fabsf(A.zk - B.zk) < 0.01f && fabsf(A.o.y1 - B.o.y1) < 0.05f && A.o.x0 <= B.o.x1 + 0.5f && B.o.x0 <= A.o.x1 + 0.5f;
+                    if (!inside && !touch) continue;
+                    if (!inside) { A.o.x0 = std::min(A.o.x0, B.o.x0); A.o.x1 = std::max(A.o.x1, B.o.x1); A.o.y1 = std::max(A.o.y1, B.o.y1); }
+                    effOcc.erase(effOcc.begin() + long(j));
+                    again = true;
+                }
+        }
+    }
+    effOff[size_t(pl.nRecv)] = uint32_t(effOcc.size());
     float zp[6] = {}, gy[6], hx[6];
     for (int f = 0; f < 6; f++) { gy[f] = f < s.n ? s.f[f].floor : 0.f; hx[f] = f < s.n ? s.f[f].x : 0.f; }
     for (int f = 0; f < s.n && f < 6; f++) {
@@ -1205,9 +1239,8 @@ int Build3D(const uint8_t* buf, const Snap& s, const Plan& pl, int& tris) {
                 int ncur = 1;
                 cur[0].m = m;
                 for (int v = 0; v < m; v++) cur[0].v[v] = p2[v];
-                for (int o = 0; o < nOcc && ncur; o++) {
-                    if (occ[o].r == r) continue;
-                    const Occ oc = occ[o];
+                for (uint32_t o = effOff[size_t(r)]; o < effOff[size_t(r) + 1] && ncur; o++) {
+                    const Occ oc = effOcc[o].o;
                     const float dz = cam.z - oc.z;
                     int nn = 0;
                     auto keep = [&](const V3* in, int k, auto fn) {
@@ -1243,8 +1276,7 @@ int Build3D(const uint8_t* buf, const Snap& s, const Plan& pl, int& tris) {
                             if (mr >= 3 && nn < kPoly) { nxt[nn].m = mr; for (int v = 0; v < mr; v++) nxt[nn].v[v] = rest[v]; nn++; }
                         }
                     } else {
-                        // (same depth: an occluder drawn later covers this receiver too; one drawn earlier does not)
-                        const float zk = oc.r > r ? oc.z + 0.5f : oc.z - 1.f;
+                        const float zk = effOcc[o].zk;
                         // (a "floor" picture's point stands for the flat floor point on the same camera ray: that is what
                         //  a wall standing on the floor hides - TheSplitScreenGuy 2026-12-12, The Deep: the floor picture in front of the
                         //  wall showed the long floor shadow over the wall's foot. The ray tests below are the same for both.)
@@ -1643,6 +1675,7 @@ void SetBlockBudget(long long bytes) { g_blkBudget = bytes <= 0 ? 0 : size_t(byt
 int TakeSecondaryCuts() { return int(InterlockedExchange(&g_secCut, 0)); }
 void SetCull(bool on) { g_cull = on; }
 void SetCullCheck(bool on) { g_cullCheck = on; }
+void SetOccMerge(bool on) { g_occMerge = on; }
 void PerfDetail(char* out, int n) {
     const int f = g_pfFrames > 0 ? g_pfFrames : 1;
     snprintf(out, size_t(n), "plan %.2f, build %.2f, copy %.2f, reflection %.2f ms | per frame: %.1f casts, %.0f candidates, %.0f triangles out, "

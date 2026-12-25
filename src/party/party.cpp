@@ -286,6 +286,7 @@ void StartInput() {
         // [debug] shadowCull = 0 turns the shadows' early culling off (A/B for the Deck speed work, 2026-12-19)
         shadow::SetCull(GetPrivateProfileIntW(L"debug", L"shadowCull", 1, ini2.c_str()) != 0);
         shadow::SetCullCheck(GetPrivateProfileIntW(L"debug", L"shadowCullCheck", 0, ini2.c_str()) != 0);
+        shadow::SetOccMerge(GetPrivateProfileIntW(L"debug", L"shadowOccMerge", 1, ini2.c_str()) != 0);
         // [gfx] stageFill = Hero Clash stage fixes (bigger far backdrops, gap copies, background colours), 1 = on
         atmos::SetStageFill(GetPrivateProfileIntW(L"gfx", L"stageFill", 1, ini2.c_str()) != 0);
         atmos::SetMoveLog(GetPrivateProfileIntW(L"debug", L"moveLog", 0, ini2.c_str()) != 0);
@@ -453,6 +454,7 @@ enum { kMatchLegacy = -1, kMatchClassic = 0, kMatchPlayerAssists = 1, kMatchSimu
 bool g_followUp = false;
 bool g_fuSeenMatch = false;
 int g_fuHealth[2][3] = {};     // carried health per side / pick slot
+int g_fuRed[2][3] = {};        // ... and red (recoverable) health
 uint64_t g_fuMatchFrame = 0;   // frames since the follow-up fight started
 int g_fuChar[2] = {};          // point character per side (preset slot 1)
 int CurrentMatchType() {
@@ -463,7 +465,7 @@ int CurrentMatchType() {
 
 uint32_t g_prevPad[6] = {};   // players' words last frame (assist button edges)
 
-// Player Assists: a teammate's LP / HP / HK calls their character's assist as alpha / beta / gamma.
+// Player Assists: a teammate's LK / HK / HP (A / B / Y on the default pad layout) calls their character's assist as
 // The game reads the assist type (record +0x655) when the assist starts (verified: B.B. Hood 0/1/2 ->
 // animations 00/04/05 of group 0x15), so the type is written on the press, then the A1/A2 bit for the
 // character's team order is sent like any assist call.
@@ -504,33 +506,40 @@ bool PartyWord(int side, uint32_t* out) {
         w = input::Word(owner);
         int mt = CurrentMatchType();
         // Classic: teammates wait to be tagged in; only the on-screen player acts (assists + tags).
-        // Player Assists: the on-screen player can't call assists; teammates call their own with LP / HP /
-        // HK = alpha / beta / gamma (A1 / A2 = their current type).
+        // Player Assists: teammates with a controller call their own (the on-screen player calls the rest, below) with LK / HK /
+        // HP = alpha / beta / gamma (A1 / A2 = their current type).
         // Legacy (no Versus Settings): teammates call their assist with A1, A2 or a tag combo, and the
         // on-screen player can call assists too. In every mode only the on-screen player's tag combos swap.
-        if (mt == kMatchPlayerAssists && arcade) {
-            // Arcade (TheSplitScreenGuy 2026-12-19): only a teammate with a controller calls their own assist; a teammate slot
-            // the on-screen player also runs (fewer players than heroes) stays on the on-screen player's A1 / A2.
+        if (mt == kMatchPlayerAssists) {
+            // Only a teammate with a controller calls their own assist; a slot without one, or the on-screen
+            // player's own hero while they stand in for somebody (fewer players than heroes), stays on the
+            // on-screen player's A1 / A2 (TheSplitScreenGuy: Arcade 2026-12-19, Versus 2026-12-23).
+            const uint32_t down = w & ~g_prevPad[owner];
             for (int slot = 0; slot < 3; slot++) {
+                if (slot == t.pointSlot) continue;
                 const int pl = TeamPlayer(side, slot);
-                if (slot == t.pointSlot || pl == owner || !input::Connected(pl)) continue;
-                w &= ~((t.order[slot] == 1) ? game::kA1 : game::kA2);
+                const uint32_t assist = (t.order[slot] == 1) ? game::kA1 : game::kA2;
+                if (pl != owner && input::Connected(pl)) w &= ~assist;
+                else if (down & assist) selui::SetAssistCaller(side, owner);   // (the arrow: not the last teammate's)
             }
-        } else if (mt == kMatchPlayerAssists) w &= ~(game::kA1 | game::kA2);
-        else selui::SetAssistCaller(side, -1);
+        } else selui::SetAssistCaller(side, -1);
         for (int slot = 0; slot < 3 && mt != kMatchClassic; slot++) {
             if (slot == t.pointSlot || TeamPlayer(side, slot) == owner) continue;
             int pl = TeamPlayer(side, slot);
-            if (arcade && !input::Connected(pl)) continue;   // (arcade: that slot's assist is the on-screen player's)
+            if (!input::Connected(pl)) continue;   // (that slot's assist is the on-screen player's)
             uint32_t pw = input::Word(pl);
             uint32_t assist = (t.order[slot] == 1) ? game::kA1 : game::kA2;
             if (mt == kMatchPlayerAssists) {
                 uint32_t down = pw & ~g_prevPad[pl];
-                int type = (down & game::kLP) ? 0 : (down & game::kHP) ? 1 : (down & game::kHK) ? 2 : -1;
-                if (type >= 0) SetAssistType(side, slot, type);
+                int type = (down & game::kLK) ? 0 : (down & game::kHK) ? 1 : (down & game::kHP) ? 2 : -1;
+                if (type >= 0) {
+                    SetAssistType(side, slot, type);
+                    static const char* kNames[] = {"alpha", "beta", "gamma"};
+                    Log("match: player %d calls slot %d as %s", pl + 1, slot + 1, kNames[type]);
+                }
                 // The arrow over the incoming assist shows this player ("3P".."6P" in their colour).
-                if (down & (game::kLP | game::kHP | game::kHK | game::kA1 | game::kA2)) selui::SetAssistCaller(side, pl);
-                if (pw & (game::kLP | game::kHP | game::kHK | game::kA1 | game::kA2)) w |= assist;
+                if (down & (game::kLK | game::kHK | game::kHP | game::kA1 | game::kA2)) selui::SetAssistCaller(side, pl);
+                if (pw & (game::kLK | game::kHK | game::kHP | game::kA1 | game::kA2)) w |= assist;
                 continue;
             }
             bool tagCombo = (pw & (game::kLP | game::kLK)) == (game::kLP | game::kLK) ||
@@ -713,6 +722,9 @@ void AssistMemory() {
     wasMatch = m;
 }
 void RematchSameCharacters() {
+    // Simultaneous: the select's first instance holds one match's (or the final's) picks, not everybody's, and a
+    // skipped select would never split: everyone picks again.
+    if (selgame::MatchType() == kMatchSimultaneous) { Log("rematch: Simultaneous -> normal select"); return; }
     int size[2];
     vsel::PresetPick picks[2][3] = {};
     for (int s = 0; s < 2; s++) {
@@ -954,35 +966,58 @@ void SplitExtras(int k) {
 // remap makes the survivors the owners of those slots (slot k of side s = virtual player s + 2k), so the
 // select, labels, cursors and the match all show / use the real players. simul has already restored the
 // select screen from the split; the preset picks are entered by the feeder.
+//
+// Deciding round (TheSplitScreenGuy 2026-12-24): two matches with 2-3 heroes each that end 1-1. The two winners play each
+// other with their own teams: heroes still standing only (a K.O.'d one is a filler), in the team order the match
+// ended with, their health, red health and assist types carried. One player runs the whole side (the other slots
+// have no owner), as in a Simultaneous cell; without a controller the side is the CPU's (SimulCpu).
 bool StartFollowUp(const int* winner, const int* health, int cells) {
-    struct Surv { int player, charId, colorSet, hp; };
+    struct Surv { int player, charId, colorSet, hp, red, order, assist; };
     Surv team[2][3];
     int n[2] = {0, 0};
+    const bool teams = selgame::Fighters() > 0;
     for (int k = 0; k < cells && k < vsel::kInstances; k++) {
         int s = winner[k];
         if (s < 0 || s > 1) continue;
+        if (teams) {
+            simul::CellHero h[6];
+            if (n[s] || !simul::CellHeroes(k, h)) continue;
+            vsel::SetInstance(k);
+            for (int r = 0; r <= selgame::Fighters() && r < 3; r++) {
+                const simul::CellHero& c = h[s + 2 * r];
+                int id, col;
+                if (!vsel::LastPick(s + 2 * r, &id, &col)) { Log("final match: cell %d winner's pick %d unknown", k + 1, r + 1); continue; }
+                if (!c.hp) { Log("final match: cell %d winner's char 0x%02X is K.O.'d: stays out", k + 1, id); continue; }
+                team[s][n[s]++] = Surv{2 * k + s, id, col, c.hp, (std::max)(c.red, c.hp), c.order, c.assist % 3};
+            }
+            vsel::SetInstance(0);
+            continue;
+        }
         vsel::SetInstance(k);
         int id, col;
         bool ok = vsel::LastPick(s, &id, &col);   // in cell k, side s's slot 1 owner is virtual player s
         vsel::SetInstance(0);
         if (!ok) { Log("final match: cell %d winner's pick unknown", k + 1); continue; }
-        team[s][n[s]++] = Surv{2 * k + s, id, col, health[k]};
+        team[s][n[s]++] = Surv{2 * k + s, id, col, health[k], health[k], 0, 0};
     }
     if (n[0] == 0 || n[1] == 0) return false;
     int map[6] = {-1, -1, -1, -1, -1, -1};
     vsel::PresetPick picks[2][3] = {};
     for (int s = 0; s < 2; s++) {
-        std::stable_sort(team[s], team[s] + n[s], [](const Surv& a, const Surv& b) { return a.hp > b.hp; });
+        std::stable_sort(team[s], team[s] + n[s], [teams](const Surv& a, const Surv& b) { return teams ? a.order < b.order : a.hp > b.hp; });
         for (int k = 0; k < n[s]; k++) {
-            map[s + 2 * k] = team[s][k].player;
+            if (!teams || k == 0) map[s + 2 * k] = team[s][k].player;
             picks[s][k] = vsel::PresetPick{team[s][k].charId, team[s][k].colorSet};
             g_fuHealth[s][k] = team[s][k].hp;
-            Log("final match: side %d slot %d = player %d, char 0x%02X, health %d", s + 1, k + 1,
-                team[s][k].player + 1, team[s][k].charId, team[s][k].hp);
+            g_fuRed[s][k] = team[s][k].red;
+            if (teams) g_assistSaved[s + 2 * k] = static_cast<uint8_t>(team[s][k].assist);
+            Log("final match: side %d slot %d = player %d, char 0x%02X, colour %d, health %d (red %d), assist %c", s + 1, k + 1,
+                team[s][k].player + 1, team[s][k].charId, team[s][k].colorSet, team[s][k].hp, team[s][k].red, "abg"[team[s][k].assist]);
         }
     }
     input::SetRemap(map);
     vsel::SetPreset(n, picks);
+    if (teams) InterlockedExchange(&g_assistRestore, 1);   // the chosen assist types (AssistMemory; a preset enters the default ones)
     g_followUp = true;
     g_fuSeenMatch = false;
     g_fuMatchFrame = 0;
@@ -1019,7 +1054,8 @@ void FollowUpFrame() {
                         if (target > full) target = full;
                         if (target < 1) target = 1;
                         if (*hp > target) *hp = static_cast<uint16_t>(target);
-                        if (*red > target) *red = static_cast<uint16_t>(target);
+                        int redTarget = (std::max)(target, (std::min)(full, g_fuRed[s][k] + full / 10));
+                        if (*red > redTarget) *red = static_cast<uint16_t>(redTarget);
                     }
             } __except (EXCEPTION_EXECUTE_HANDLER) {
             }
@@ -1027,12 +1063,16 @@ void FollowUpFrame() {
         }
         // Debug (testing the end of the final match): Ctrl+Shift+F4 drops team 2 to 0 health.
         static bool keyWas = false;
-        bool key = (GetAsyncKeyState(VK_F4) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000);
+        auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0 || testkeys::Held(vk); };
+        bool key = input::DevKeys() && down(VK_F4) && down(VK_CONTROL) && down(VK_SHIFT);
         if (key && !keyWas) {
             __try {
                 uintptr_t st = Read<uintptr_t>(game::kStatePtr);
-                for (int k = 0; k < 3 && st; k++)
-                    *reinterpret_cast<uint16_t*>(st + game::kCharRecBase + (1 + k * 2) * game::kSideBlockStride + game::kCharHealth) = 0;
+                for (int k = 0; k < 3 && st; k++) {
+                    const uintptr_t rec = st + game::kCharRecBase + (1 + k * 2) * game::kSideBlockStride;
+                    *reinterpret_cast<uint16_t*>(rec + game::kCharHealth) = 0;
+                    *reinterpret_cast<uint16_t*>(rec + game::kCharRedHealth) = 0;   // (else a partner off screen regains health)
+                }
             } __except (EXCEPTION_EXECUTE_HANDLER) {
             }
             Log("final match: debug: team 2 at 0 health");
@@ -1148,6 +1188,9 @@ void Spawn(uint32_t st4) {
             *reinterpret_cast<uint16_t*>(r + 0x174) = *reinterpret_cast<uint16_t*>(pt + 0x174);
             b[0] = 1;
             *reinterpret_cast<uint32_t*>(r + 4) = st4 ? st4 : Read<uint32_t>(pt + 4);
+            // Intro step (+0x06) at most 1, as with nearly every point: Dr. Doom is at step 2 already here, and a
+            // teammate whose intro has only steps 0 and 1 (Strider) jumped through its table's end (crash 14067A2DB, 2026-12-24).
+            if (!st4 && b[6] > 1) { b[6] = 1; b[7] = 0; }
             *reinterpret_cast<uint16_t*>(r + game::kCharHealth) = Read<uint16_t>(pt + game::kCharHealth);
             *reinterpret_cast<uint16_t*>(r + game::kCharRedHealth) = Read<uint16_t>(pt + game::kCharRedHealth);
             reinterpret_cast<InitFn>(0x140623680)(r);
@@ -1170,7 +1213,7 @@ void Spawn(uint32_t st4) {
             *reinterpret_cast<float*>(r + 0x58) = Read<float>(pt + 0x58);
             n++;
         }
-        Log("clash: spawn (st4 %X) -> %d fighters", st4, n);
+        Log("clash: spawn (st4 %X) -> %d fighters (points at intro step %d / %d)", st4, n, Read<uint8_t>(Rec(st, 0) + 6), Read<uint8_t>(Rec(st, 1) + 6));
         g_traceUntil = g_frame + 120;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("clash: spawn crashed (caught)");
@@ -2828,21 +2871,23 @@ void SetHalfWidth(float v) {
 float g_camY = 9999.f;   // camera height, 9999 = the game's (normal 95)
 // A custom stage's breaking floor (customstage RunFloorBreak, TheSplitScreenGuy 2026-12-13 COTA Mojo World): the camera this far
 // above g_camY while the heroes fall to the next floor (it rides the fall down; the ground shift and the zoom ignore it)
-float g_fallCam = 0.f;
+// (Simultaneous, 2026-12-23: one per match, so one match's fall doesn't move the others' cameras or heroes. FallKey: the match
+// whose state is in the game's block; 3 = a normal match)
+int FallKey() { const int m = simul::Active() ? simul::LiveMatch() : 3; return m >= 0 && m < 3 ? m : 3; }
+struct FallState { float cam = 0.f; bool reg = false; float y = 95.f, lookY = 95.f, top = 0.f, bot = 0.f; } g_falls[4];
+FallState& Fall() { return g_falls[FallKey()]; }
 // The same fall in a regular match (TheSplitScreenGuy 2026-12-16): the game's own camera, with its height (position, look-at, the
-// vertical edges) held at what it was when the floor broke + g_fallCam (RegFallCam, from CamLock). x stays the game's.
-bool g_regFall = false;
-float g_regY = 95.f, g_regLookY = 95.f, g_regTop = 0.f, g_regBot = 0.f;
+// vertical edges) held at what it was when the floor broke + Fall().cam (RegFallCam, from CamLock). x stays the game's.
 void RegFallCam() {
-    if (!g_regFall) return;
+    if (!Fall().reg) return;
     __try {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
         if (!st) return;
         auto F = [st](uintptr_t off) -> float& { return *reinterpret_cast<float*>(st + off); };
-        F(0x6918) = F(0x6A1C) = F(0x69B8) = g_regY + g_fallCam;
-        F(0x6960) = F(0x6A28) = F(0x69C4) = g_regLookY + g_fallCam;
-        F(0x6998) = g_regTop + g_fallCam;
-        F(0x699C) = g_regBot + g_fallCam;
+        F(0x6918) = F(0x6A1C) = F(0x69B8) = Fall().y + Fall().cam;
+        F(0x6960) = F(0x6A28) = F(0x69C4) = Fall().lookY + Fall().cam;
+        F(0x6998) = Fall().top + Fall().cam;
+        F(0x699C) = Fall().bot + Fall().cam;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -2858,6 +2903,15 @@ constexpr float kZoomMax = 3.f, kZoomMin = 1.7f, kGroundNdc = -0.46f;
 // Per stage (TheSplitScreenGuy 2026-12-09): a custom stage's "maxWidth" caps the zoom-out (small converted arcade stages showed
 // their edges at 3x); the arena (g_arenaHalf, from the widest view) follows. Set by CameraOn, kZoomMax otherwise.
 float g_zoomMax = kZoomMax;
+// (2026-12-23, user: "let a stage's Hero Clash camera go wider than 1920") a "maxWidth" over 1920 zooms out past 3x, up to here
+// (3200). Stages without one, or with exactly 1920, stay at 3x.
+constexpr float kZoomWide = 5.f;
+// Half of the arena at the widest view: what it shows minus 80, inside the base stage's walls (+-1280) - but a stage that asks for
+// more than 3x uses its whole view (the base walls would stop the heroes well inside the screen's edges).
+float ArenaHalf(float zoom, float wall) {
+    const float view = 320.f * zoom - 80.f;
+    return zoom > kZoomMax + 0.001f || view < wall ? view : wall;
+}
 float GroundShift(float zoom, float camY) { return kGroundNdc - (-0.00417f * camY - 0.411f) / zoom; }
 // The Hero Clash view (zoom, camera lock, HUD swap, panel) from the intro to the victory screen (TheSplitScreenGuy:
 // switch only there). Team phase S+0x324E0 (trace 2026-11-22): 2..4 intro / fight, 5 = the last KO / time
@@ -2878,7 +2932,7 @@ bool ClashView() {
 }
 void StageLimits(bool start);
 void CamLock() {
-    if (g_regFall && !g_dynCam) { RegFallCam(); return; }
+    if (Fall().reg && !g_dynCam) { RegFallCam(); return; }
     if (g_camLock == 9999 || !ClashView()) return;
     __try {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
@@ -2902,7 +2956,7 @@ void CamLock() {
                 if (!down) koTick[i] = 0;
                 else if (!koTick[i]) koTick[i] = camTick;
                 if (down && camTick - koTick[i] > 150) continue;
-                float hx = Read<float>(r + 0x50), hy = Read<float>(r + 0x54) - g_fallCam;   // (a fall: as seen by the riding camera)
+                float hx = Read<float>(r + 0x50), hy = Read<float>(r + 0x54) - Fall().cam;   // (a fall: as seen by the riding camera)
                 // (item 37, 2026-12-17: the camjitter probe showed a K.O.'d / hit hero's x shaking +-12 every tick - the
                 // game's hit shake, 1143 / 1118 / 1143 ... - and the framing followed it: zoom and pan targets flipped
                 // each tick. The framing uses the mean of a hero's last two x, which cancels that shake.)
@@ -2986,7 +3040,7 @@ void CamLock() {
         F(0x695C) = F(0x6A24) = F(0x69C0) = x;
         float zEdge = g_dynCam ? g_zoomMax : g_zoom;   // projectiles live in the whole arena, not the zoomed view
         if (g_camY != 9999.f) {
-            const float cy = g_camY + g_fallCam;
+            const float cy = g_camY + Fall().cam;
             F(0x6918) = F(0x6A1C) = F(0x69B8) = cy;
             F(0x6960) = F(0x6A28) = F(0x69C4) = cy;
             float hh = 240.f * (zEdge > 1.f ? zEdge : 1.f);   // vertical screen edges (projectiles)
@@ -3243,14 +3297,14 @@ void StageLimits(bool start) {
     if (start || !customstage::LiveLimits(&mw, &sw, &sc)) { mw = customstage::MatchMaxWidth(); sw = customstage::MatchStageWidth(); sc = customstage::MatchStageCenter(); }
     if (!start && mw == g_limMw && sw == g_limSw && sc == g_panC) return;
     g_limMw = mw; g_limSw = sw;
-    g_zoomMax = mw >= 640.f && mw < 640.f * kZoomMax ? mw / 640.f : kZoomMax;
+    g_zoomMax = mw < 640.f ? kZoomMax : mw < 640.f * kZoomWide ? mw / 640.f : kZoomWide;
     g_panHalf = sw > 640.f * g_zoomMax + 1.f ? sw * 0.5f : 0.f;
     g_panC = sc;
     if (start) return;
     __try {   // the arena as CameraOn sets it, for the new widest view
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
-        float wall = st ? Read<float>(st + 0x69A4) : 0.f, view = 320.f * g_zoomMax - 80.f;
-        if (g_clampHalf && wall > 320.f && wall < 10000.f) *g_clampHalf = g_arenaHalf = view < wall ? view : wall;
+        float wall = st ? Read<float>(st + 0x69A4) : 0.f;
+        if (g_clampHalf && wall > 320.f && wall < 10000.f) *g_clampHalf = g_arenaHalf = ArenaHalf(g_zoomMax, wall);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     Log("clash: stage limits changed mid-fight: widest zoom %.2f, arena +-%.0f%s", g_zoomMax, g_arenaHalf,
@@ -3294,14 +3348,13 @@ void CameraOn() {
         float wall = st ? Read<float>(st + 0x69A4) : 0.f;
         // What the zoomed screen shows around the centre, minus 80 so a hero at the limit is fully visible
         // (at 320 x zoom heroes were half outside the frame - TheSplitScreenGuy: "Cable got hit offscreen").
-        float view = 320.f * g_zoom - 80.f;
-        if (g_clampHalf && wall > 320.f && wall < 10000.f) *g_clampHalf = g_arenaHalf = view < wall ? view : wall;
+        if (g_clampHalf && wall > 320.f && wall < 10000.f) *g_clampHalf = g_arenaHalf = ArenaHalf(g_zoom, wall);
         if (g_panDiv) *g_panDiv = 5.f * g_zoom;   // sound pan follows the zoomed view
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     bool ok = simul::SetDrawFilter(&ZoomFrame);
     Log("clash: camera on (zoom %.2f%s, centre, height %.0f, arena +-%.0f%s, draw filter %s)", g_zoom,
-        g_zoomMax < kZoomMax ? " - the stage's maxWidth" : "", g_camY, g_arenaHalf,
+        g_zoomMax != kZoomMax ? " - the stage's maxWidth" : "", g_camY, g_arenaHalf,
         g_panHalf > 0.f ? " around the camera, which pans over the stage's stageWidth" : "", ok ? "on" : "NOT installed");
     if (g_panHalf > 0.f) {
         float wall = 0.f;
@@ -3729,7 +3782,8 @@ void ClashReset() {
     // A regular match's breaking-floor fall (RegFallCam) is not Hero Clash state: ClashReset runs every frame outside
     // Hero Clash, and clearing it here dropped the held camera one frame after each break (2026-12-17: the regular
     // camera slid back to the game's 900 cap while the heroes fell at 1300+). customstage ends it (PartySetFallCam 0).
-    if (!g_regFall || !InMatch()) { g_fallCam = 0.f; g_regFall = false; }
+    if (!InMatch() && !simul::Active()) for (FallState& f : g_falls) f = FallState();
+    else if (!Fall().reg) Fall().cam = 0.f;
     g_panel = false;
 }
 // Test command "ko <record>": that fighter at 0 health.
@@ -3771,7 +3825,7 @@ void Poll() {
     if (g_halfView && *g_halfView != 320.f && !ClashView()) { *g_halfView = 320.f; if (g_halfViewD) *g_halfViewD = 320.0; }   // move code: normal screen
     // TEMP: log the points through the round start (every 10 frames until the spawn) to find the intro state.
     if (InMatch() && !spawned && (g_frame % 10) == 0) IntroTrace();
-    else if (!spawned && IntroStart()) {
+    if (!spawned && IntroStart()) {
         // The points were just put into their intro state (u32 +0x04 = 0x100): the teammates join it.
         spawned = true;
         g_pointFix = PatchFighterCalls();
@@ -4095,16 +4149,52 @@ void ArcadeFrame() {
     }
 }
 
+// The running MvC2 session is an offline Party Edition launch (the carousel entry): the only time any of the mod's
+// features or keys may act (audit 2026-12-24). Stays true while F9 has the mod switched off inside such a session.
+bool PartySession() { return selgame::Choice() == 1 && !g_sessionVanilla && !Online(); }
+
 void OnStep() {
     StepTimer stepTimer;
     g_frame++;
+    // (First, 2026-12-24: everything below already sees this launch's mode; before, a normal MvC2 session ran its
+    // first frame with the last session's.)
+    // Game-select menu: "Party Edition" launches with the mod, English / Japanese launch vanilla.
+    // Applied on every launch from the offline Select Game (also when the choice is the same as last time,
+    // e.g. after an online session forced vanilla).
+    int choice = selgame::Choice();
+    static long lastSerial = -1;
+    long serial = selgame::LaunchSerial();
+    if (choice != g_lastChoice || serial != lastSerial) {
+        g_lastChoice = choice;
+        lastSerial = serial;
+        if (choice >= 0) {
+            g_mode = choice ? g_partyMode : Mode::Off;
+            Log("launched from the menu as %s -> mode %s", choice ? "Party Edition" : "vanilla", ModeName(g_mode));
+        }
+    }
+
+    // Online play stays vanilla: an MvC2 session not launched from the offline Select Game (watcher), or one
+    // where an online session showed up, runs with the mod off until the next offline launch.
+    if (Online() && !g_sessionVanilla) {
+        InterlockedExchange(&g_sessionVanilla, 1);
+        selgame::SetSessionVanilla(true);
+        Log("online session seen -> vanilla until the next offline launch");
+    }
+    if (g_sessionVanilla && g_mode != Mode::Off) {
+        g_mode = Mode::Off;
+        Log("mode -> off (not an offline Party Edition session)");
+    }
+
+    const bool partyNow = PartySession();
+    shaderfx::SetSession(partyNow);
+    input::SetSession(partyNow);
     TallyPoll();
     ArcadeFrame();        // Party Edition Arcade: random stages, Team Brawl on / off (before clash::Poll)
     // The stage selector's custom stage list (names, tabs, thumbnails; TheSplitScreenGuy 2026-12-19: it was read only when the selector
     // opened, so the stages showed up a moment later): read in the background ~1 s after MvC2 starts, again at every
     // party select's start (vsel); an unchanged read costs little and changes nothing (customstage ListThread).
-    if (g_frame == 60) customstage::RefreshList();
-    simul::GrowArena();   // the renderer's per-frame vertex arena, grown once after startup (simul.cpp)
+    if (g_frame == 60 && partyNow) customstage::RefreshList();
+    if (partyNow) simul::GrowArena();   // the renderer's per-frame vertex arena, grown once after startup (simul.cpp)
     clash::Poll();
     clash::PollStageOnly();
     if (g_frame % 30 == 0 && !clash::Enabled()) {   // test: clash_cmd.txt "sdump" outside Hero Clash too (shadow frame dump)
@@ -4128,46 +4218,20 @@ void OnStep() {
     DrawSongBanner();     // "NOW PLAYING" when a fight's song starts
     // All-CPU Hero Clash: the director pad is player 1 only outside the fight (select, stage, music).
     input::SetDirectorLive(!InMatch());
-    bool f10 =(GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-    if (f10 && !g_f10Down) DumpTextures();
+    const bool devKeys = partyNow && input::DevKeys();   // F9 / F10: testing keys, off for players
+    bool f10 = devKeys && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+    if (f10 && !g_f10Down && partyNow) DumpTextures();
     g_f10Down = f10;
     uint8_t* m = Machine();
     auto* cur = reinterpret_cast<uint32_t*>(m + game::kMachCur);
 
-    // Game-select menu: "Party Edition" launches with the mod, English / Japanese launch vanilla.
-    // Applied on every launch from the offline Select Game (also when the choice is the same as last time,
-    // e.g. after an online session forced vanilla).
-    int choice = selgame::Choice();
-    static long lastSerial = -1;
-    long serial = selgame::LaunchSerial();
-    if (choice != g_lastChoice || serial != lastSerial) {
-        g_lastChoice = choice;
-        lastSerial = serial;
-        if (choice >= 0) {
-            g_mode = choice ? g_partyMode : Mode::Off;
-            Log("launched from the menu as %s -> mode %s", choice ? "Party Edition" : "vanilla", ModeName(g_mode));
-        }
-    }
-
     // F9 cycles off -> direct -> party (edge-triggered; works regardless of window focus).
-    bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
-    if (f9 && !g_f9Down) {
+    bool f9 = devKeys && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    if (f9 && !g_f9Down && partyNow) {   // (never in a normal MvC2 session: it switched the mod on there)
         g_mode = g_mode == Mode::Off ? Mode::Direct : g_mode == Mode::Direct ? Mode::Party : Mode::Off;
         Log("mode -> %s", ModeName(g_mode));
     }
     g_f9Down = f9;
-
-    // Online play stays vanilla: an MvC2 session not launched from the offline Select Game (watcher), or one
-    // where an online session showed up, runs with the mod off until the next offline launch.
-    if (Online() && !g_sessionVanilla) {
-        InterlockedExchange(&g_sessionVanilla, 1);
-        selgame::SetSessionVanilla(true);
-        Log("online session seen -> vanilla until the next offline launch");
-    }
-    if (g_sessionVanilla && g_mode != Mode::Off) {
-        g_mode = Mode::Off;
-        Log("mode -> off (not an offline Party Edition session)");
-    }
 
     // (Runs before the split below: a launch noticed in the frame the split fires reset its team size,
     // so every cell opened its own stage selector - TheSplitScreenGuy 2026-12-08, Hero Clash then Simultaneous.)
@@ -4182,7 +4246,11 @@ void OnStep() {
             seenLaunch = launches;
             g_gameRestarted = false;
             if (simul::Active()) simul::Abort("a new game was launched");
-            if (g_followUp) { g_followUp = false; Log("final match: dropped (new game)"); }
+            if (g_followUp) {
+                g_followUp = false;
+                if (!g_rematchCover) InterlockedExchange(&g_assistRestore, 0);
+                Log("final match: dropped (new game)");
+            }
             input::SetRemap(nullptr);
             for (int k = 0; k < vsel::kInstances; k++) { vsel::SetInstance(k); vsel::Update(false, LogLine); }
             SelectContext(-1);
@@ -4210,8 +4278,9 @@ void OnStep() {
         clash::InstallInputHook();   // cells' CPU sides (SimulCpu)
         memset(clash::g_simulCpuLogged, 0, sizeof(clash::g_simulCpuLogged));
         simul::SetSelectHooks(&SplitStep, &SelectContext, &SplitExtras);
-        // Round flow: Single Hero plays a final match between the cells' winners; Duo / Full Team end.
-        simul::SetFollowUpHook(selgame::Fighters() == 0 ? &StartFollowUp : nullptr);
+        // Round flow: Single Hero plays a final match between the cells' winners; two matches with 2-3 heroes each that
+        // end 1-1 play a deciding round (2026-12-24); three matches with 2-3 heroes: the majority wins.
+        simul::SetFollowUpHook(selgame::Fighters() == 0 || pairs == 2 ? &StartFollowUp : nullptr);
         simul::SetWinScreenHook(&CellWinScreen);
         vsel::SetSizeOverride(selgame::Fighters() + 1);
         simul::SetCellTeamSize(selgame::Fighters() + 1);
@@ -4932,7 +5001,9 @@ void OnRender() {
     else skins::ClearAssignments();
     if (party) simul::AfterRender();   // Simultaneous: player labels of the shown match
     skins::Apply(InMatch());   // skins chosen on the select screen: palettes, pixel edits, redrawn frames
-    bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    const bool keysOn = PartySession();   // the mod's keys (F7, F8, F11, Insert) only in a Party Edition session
+    const bool devKeys = keysOn && input::DevKeys();   // F7 / F8: testing keys, off for players
+    bool f8 = devKeys && (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     if (f8 && !g_f8Down) {
         // F8 = the game's commands; Shift+F8 = the frame as drawn with sprite shadows; Ctrl+F8 = shadow look.
         bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -4957,7 +5028,7 @@ void OnRender() {
             g_hyperDumps--;
         }
     }
-    bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+    bool f7 = devKeys && (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
     if (f7 && !g_f7Down) {
         bool ctrl7 = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, shift7 = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         if (ctrl7 && shift7) shaderfx::DumpMemoryShaders();   // Ctrl+Shift+F7: the game's shaders from memory
@@ -4965,7 +5036,7 @@ void OnRender() {
         else { g_queueFrames = 1; sprcap::RequestDebugCapture(); }
     }
     g_f7Down = f7;
-    bool f11 = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+    bool f11 = keysOn && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
     if (f11 && !g_f11Down && GameFocused()) editsrv::OpenInBrowser();
     g_f11Down = f11;
     // Players 3-6 pause too (future-work item 19): Start pressed alone in a match taps the collection's pause key
@@ -5011,7 +5082,7 @@ void OnRender() {
         }
     }
     const bool testIns = testkeys::Held(VK_INSERT);   // (test scripts: gamectl keys Insert - always Insert)
-    bool ins = (vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0) || testIns;
+    bool ins = keysOn && ((vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0) || testIns);
     if (ins && !insDown && (GameFocused() || testIns)) {
         vanilla = !vanilla;
         if (vanilla) { shadersWere = shaderfx::Enabled(); shaderfx::SetEnabled(false); }
@@ -5063,6 +5134,22 @@ DWORD WINAPI Watcher(LPVOID) {
                 // menu's Change Character reboots MvC2 in place: our step goes straight back to MvC2's.
                 static bool sawReload = true;
                 if (gameId != game::kGameIdMvc2 || !cur) sawReload = true;
+                // MvC2 isn't the running game (another game, or being loaded): nothing of a Party Edition session
+                // that was quit may stay on - our per-frame hooks, which switch these off, don't run there.
+                if (gameId != game::kGameIdMvc2 || !cur) {
+                    shaderfx::SetSession(false);
+                    input::SetSession(false);
+                    shaderfx::SetActive(false);
+                    selfx::SetActive(false);
+                    music::SetEnabled(false);
+                }
+                // Another game runs (from Select Game, Casual, Ranked, ...): the Party Edition session is over, so its
+                // results screen and pause menu stay the game's own. The next Party Edition launch clears this.
+                if (gameId != game::kGameIdMvc2 && cur && !g_sessionVanilla) {
+                    InterlockedExchange(&g_sessionVanilla, 1);
+                    selgame::SetSessionVanilla(true);
+                    Log("another game runs (id %d) -> Party Edition off until its next launch", gameId);
+                }
                 if (gameId == game::kGameIdMvc2 &&
                     reinterpret_cast<uintptr_t>(cur) == game::kMvc2Step) {
                     g_origStep = cur;
@@ -5517,9 +5604,9 @@ bool PartyFloorLift(float lift) {
         if (!st) return false;
         if (regular) {
             auto F = [st](uintptr_t off) { return *reinterpret_cast<float*>(st + off); };
-            clash::g_regY = F(0x6918); clash::g_regLookY = F(0x6960); clash::g_regTop = F(0x6998); clash::g_regBot = F(0x699C);
-            clash::g_fallCam = lift;
-            clash::g_regFall = true;
+            clash::Fall().y = F(0x6918); clash::Fall().lookY = F(0x6960); clash::Fall().top = F(0x6998); clash::Fall().bot = F(0x699C);
+            clash::Fall().cam = lift;
+            clash::Fall().reg = true;
             clash::RegFallCam();
         }
         using ActFn = void (*)(uintptr_t, uint8_t);
@@ -5567,7 +5654,7 @@ bool PartyFloorLift(float lift) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("regcam: PartyFloorLift faulted");
-        clash::g_regFall = false;
+        clash::Fall().reg = false;
         return false;
     }
 }
@@ -5576,8 +5663,11 @@ bool PartyFloorLift(float lift) {
 // held at its own value x k. A value the game put there itself (a new move) becomes the new own value. k <= 0 (the
 // landing) puts back the own value wherever ours is still there. Data only: no game code is changed.
 void PartyFallGravity(float k) {
-    static float own[6], ours[6];
-    static bool have[6];
+    static float owns[4][6], ourss[4][6];   // (per Simultaneous match)
+    static bool haves[4][6];
+    const int key = clash::FallKey();
+    float (&own)[6] = owns[key], (&ours)[6] = ourss[key];
+    bool (&have)[6] = haves[key];
     __try {
         const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
         if (!st) return;
@@ -5609,13 +5699,11 @@ void PartyFallGravity(float k) {
 namespace falldrive {
 constexpr float kDriveC = 0.5f, kOwnGrav = 0.8036f;
 struct D { bool on = false, boss = false; float y = 0.f, v = 0.f, ownG = 0.f; };
-D g_d[6];
-float g_steps = 1.f;   // game steps per drawn frame (average)
-bool g_stepsKnown = false;
-void Release(uintptr_t r, D& d) {
+struct Run { D d[6]; float steps = 1.f; bool stepsKnown = false; } g_runs[4];   // per Simultaneous match; steps: game steps per drawn frame (average)
+void Release(uintptr_t r, D& d, float steps) {
     if (!d.on) return;
     d.on = false;
-    const float s = g_steps > 0.5f ? g_steps : 1.f;
+    const float s = steps > 0.5f ? steps : 1.f;
     *reinterpret_cast<float*>(r + 0x7C) = -d.v / s;                        // (its speed per game step)
     *reinterpret_cast<uint32_t*>(r + 0x88) = 0xBF4DB6DBu;                  // the game's fall gravity (PartyFallGravity scales it)
 }
@@ -5624,25 +5712,26 @@ void Release(uintptr_t r, D& d) {
 // 0: the fall is over - hand everyone back.
 void PartyFallDrive(int phase, float k) {
     using namespace falldrive;
+    Run& run = g_runs[clash::FallKey()];
     __try {
         const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
         if (!st) return;
         for (int i = 0; i < 6; i++) {
             const uintptr_t r = clash::Rec(st, i);
-            D& d = g_d[i];
+            D& d = run.d[i];
             float& y = *reinterpret_cast<float*>(r + 0x54);
             float& vy = *reinterpret_cast<float*>(r + 0x7C);
             float& g = *reinterpret_cast<float*>(r + 0x88);
             const bool alive = *reinterpret_cast<uint8_t*>(r) && *reinterpret_cast<uint16_t*>(r + game::kCharHealth) != 0;
             if (phase == 0) {
                 if (d.on && d.boss) { if (alive) { y = 0.f; vy = 0.f; g = d.ownG; } d.on = false; d.boss = false; continue; }   // (an Abyss form: put on the floor)
-                if (d.on && alive) Release(r, d);
+                if (d.on && alive) Release(r, d, run.steps);
                 d.on = false;
                 continue;
             }
             if (phase == 1) {
                 d.on = false; d.boss = false;
-                if (i == 0) { g_steps = 1.f; g_stepsKnown = false; }
+                if (i == 0) { run.steps = 1.f; run.stepsKnown = false; }
                 if (alive && y >= 1.f && vsel::IsBoss(*reinterpret_cast<uint8_t*>(r + 1))) {   // an Abyss form (PartyFloorLift): always moved by us
                     d.on = true; d.boss = true; d.y = y; d.v = 0.f; d.ownG = g;
                     g = 0.f; vy = 0.f;
@@ -5657,24 +5746,24 @@ void PartyFallDrive(int phase, float k) {
             if (!d.on) continue;
             if (d.boss) {   // an Abyss form: the same curve every frame, down to the floor (no game fall to hand it to)
                 if (!alive) { d.on = false; d.boss = false; continue; }
-                d.v += kOwnGrav * k * g_steps * g_steps;
+                d.v += kOwnGrav * k * run.steps * run.steps;
                 const float ny = d.y - d.v;
                 if (ny <= 0.f) { y = 0.f; vy = 0.f; g = d.ownG; d.on = false; d.boss = false; continue; }
                 d.y = ny; y = ny; vy = 0.f; g = 0.f;
                 continue;
             }
-            if (!alive || g != 0.f || vy != -kDriveC) { if (alive) Release(r, d); d.on = false; continue; }
+            if (!alive || g != 0.f || vy != -kDriveC) { if (alive) Release(r, d, run.steps); d.on = false; continue; }
             const float moved = d.y - y;   // what the game's own steps did since our last write
             const float steps = moved / kDriveC;
             if (steps > -0.25f && steps < 4.5f) {
                 const float sr = floorf(steps + 0.5f);
-                if (!g_stepsKnown) { if (sr >= 1.f) { g_steps = sr; g_stepsKnown = true; } }
-                else g_steps += (sr - g_steps) * 0.1f;
+                if (!run.stepsKnown) { if (sr >= 1.f) { run.steps = sr; run.stepsKnown = true; } }
+                else run.steps += (sr - run.steps) * 0.1f;
             }
-            const float s = g_steps;
+            const float s = run.steps;
             d.v += kOwnGrav * k * s * s;
             const float ny = d.y - d.v;
-            if (ny <= d.v * 2.f + 2.f) { y = ny > 1.f ? ny : 1.f; d.y = y; Release(r, d); continue; }   // near the floor: MvC2 lands it
+            if (ny <= d.v * 2.f + 2.f) { y = ny > 1.f ? ny : 1.f; d.y = y; Release(r, d, run.steps); continue; }   // near the floor: MvC2 lands it
             d.y = ny; y = ny; vy = -kDriveC; g = 0.f;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -5683,10 +5772,10 @@ void PartyFallDrive(int phase, float k) {
 // The camera rides the fall: set now (not only at the next CamLock), so the stage's offsets and the camera move in the
 // same frame (floortest.ps1: one frame with the stage moved and the camera not yet).
 void PartySetFallCam(float c) {
-    clash::g_fallCam = c;
-    if (clash::g_regFall && !clash::g_dynCam) {   // regular match: held height + c; the landing (0) gives the camera back
+    clash::Fall().cam = c;
+    if (clash::Fall().reg && !clash::g_dynCam) {   // regular match: held height + c; the landing (0) gives the camera back
         clash::RegFallCam();
-        if (c <= 0.f) clash::g_regFall = false;
+        if (c <= 0.f) clash::Fall().reg = false;
         return;
     }
     if (!clash::g_dynCam || clash::g_camY == 9999.f) return;

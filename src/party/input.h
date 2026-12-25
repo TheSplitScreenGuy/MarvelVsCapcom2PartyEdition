@@ -61,6 +61,7 @@ void SetOwnLayout(const char* key, const uint32_t* row);   // nullptr = back to 
 // (nullptr = none). SetDirectorLive(false) during the fight makes player 1 read as absent (a CPU hero).
 void SetDirector(const char* key);
 void SetDirectorLive(bool live);
+void SetSession(bool on);   // a Party Edition session runs: the seat keys (F5 / F6) work only then
 bool DirectorOn();
 constexpr uint32_t kPadA = 0x4000, kPadB = 0x2000, kPadY = 0x1000, kPadX = 0x8000, kPadLB = 0x0100, kPadRB = 0x0200;
 
@@ -88,6 +89,7 @@ void ApplyAssignment(const char (*keys)[48], const int* players, int n, bool kbP
 bool AssignmentSaved();                     // an assignment exists (from this session or party.ini)
 bool SavedSeat(const char* key, int* player);   // seat stored for key (-1 = joined, not playing)
 bool KeyboardP1();
+bool DevKeys();   // party.ini [debug] devKeys=1: the testing keys (F3 - F10) work; off for players (read again every second)
 const std::wstring& IniPath();   // party.ini (empty before LoadConfig)
 
 // Probe support: raw state of every attached controller (for the padprobe tool).

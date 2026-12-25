@@ -38,6 +38,7 @@ h2{font:700 clamp(26px,3.4vw,36px)/1.1 "Chakra Petch",sans-serif;margin:4px 0 18
 .body h4{font:700 18px/1.3 "Chakra Petch",sans-serif;margin:24px 0 6px;color:var(--blue)}
 .body p{margin:0 0 12px}.body ul,.body ol{margin:0 0 14px;padding-left:24px}.body li{margin:4px 0}
 code,kbd{font:14px ui-monospace,Consolas,monospace;background:var(--side);border:1px solid var(--line);border-radius:5px;padding:0 5px;overflow-wrap:anywhere}
+.gEx{border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:8px;background:var(--side);padding:10px 14px;margin:14px 0;max-width:70ch}.gEx p{margin:4px 0}
 figure{margin:16px 0 20px;max-width:70ch}
 figure img{display:block;max-width:100%;max-height:460px;border-radius:10px;border:1px solid var(--line);cursor:zoom-in;box-shadow:0 4px 18px #0005}
 figcaption{font-size:14px;color:var(--dim);margin-top:6px}
@@ -64,7 +65,9 @@ const A=GUIDE_PARTS,$=i=>document.getElementById(i);
 let cur=0,q="";
 const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const rx=w=>w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-const txt=a=>{if(a._t===undefined){const d=document.createElement("div");d.innerHTML=a.b;a._t=d.textContent.replace(/\s+/g," ")}return a._t};
+const txt=a=>{if(a._t===undefined){const d=document.createElement("div");d.innerHTML=a.b+exBoxes(a);a._t=d.textContent.replace(/\s+/g," ")}return a._t};
+const exBox=(x,how)=>`<div class="gEx"><b>${esc(x.name)}</b><p>${esc(x.look)}</p>${how?`<p>How it's made: ${esc(x.how)}</p>${x.note?`<p>${esc(x.note)}</p>`:""}`:""}</div>`;
+const exBoxes=a=>{const L=GUIDE_EXAMPLES.filter(x=>x.articles.includes(a.t));return L.length?`<h4>${L.length==1?"Example stage":"Example stages"}</h4><p>In the editor, this article has a button that opens it.</p>`+L.map(x=>exBox(x,1)).join(""):""};
 const slug=a=>(a.s+"-"+a.t).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
 const secs=()=>[...new Set(A.map(a=>a.s))].sort((x,y)=>(ORDER.indexOf(x)+1||99)-(ORDER.indexOf(y)+1||99));
 function search(){const ws=q.toLowerCase().split(/\s+/).filter(w=>w.length>1);if(!ws.length)return null;const hits=[];
@@ -79,8 +82,8 @@ if(r){L.innerHTML=`<div class="count">${r.hits.length?r.hits.length+(r.hits.leng
 r.hits.map(h=>`<button class="hit${h.i==cur?" on":""}" data-i="${h.i}"><small>${esc(A[h.i].s)}</small><b>${esc(A[h.i].t)}</b><span>${snip(A[h.i],r.ws)}</span></button>`).join("");return}
 L.innerHTML=secs().map(s=>`<div class="h">${esc(s)}</div>`+A.map((a,i)=>a.s==s?`<button data-i="${i}"${i==cur?' class="on"':""}>${esc(a.t)}</button>`:"").join("")).join("")}
 function show(i,scroll){cur=i;const a=A[i],sa=A.map((x,j)=>[x,j]).filter(([x])=>x.s==a.s),p=sa.findIndex(([,j])=>j==i),pv=sa[p-1],nx=sa[p+1];
-$("art").innerHTML=`<div class="crumb">${esc(a.s)}</div><h2>${esc(a.t)}</h2><div class="body">${a.b}</div><div class="pn">${pv?`<button data-i="${pv[1]}">‹ ${esc(pv[0].t)}</button>`:"<span></span>"}${nx?`<button data-i="${nx[1]}">${esc(nx[0].t)} ›</button>`:""}</div>`;
-const body=$("art").querySelector(".body");(typeof GUIDE_PICS!=="undefined"?GUIDE_PICS:[]).filter(p=>p.t===a.t).forEach((p,n)=>{const f=document.createElement("figure"),im=document.createElement("img"),c=document.createElement("figcaption");im.src="guide/"+p.img;im.alt=p.cap||"";im.loading="lazy";c.textContent=p.cap||"";f.append(im,c);im.onclick=()=>f.classList.toggle("big");const p1=body.querySelector(":scope > p");if(n===0&&p1)p1.after(f);else body.appendChild(f)});
+$("art").innerHTML=`<div class="crumb">${esc(a.s)}</div><h2>${esc(a.t)}</h2><div class="body">${a.b}${exBoxes(a)}</div><div class="pn">${pv?`<button data-i="${pv[1]}">‹ ${esc(pv[0].t)}</button>`:"<span></span>"}${nx?`<button data-i="${nx[1]}">${esc(nx[0].t)} ›</button>`:""}</div>`;
+const body=$("art").querySelector(".body"),all=body.querySelector("[data-examples]");if(all)all.innerHTML=GUIDE_EXAMPLES.map(x=>exBox(x)).join("");(typeof GUIDE_PICS!=="undefined"?GUIDE_PICS:[]).filter(p=>p.t===a.t).forEach((p,n)=>{const f=document.createElement("figure"),im=document.createElement("img"),c=document.createElement("figcaption");im.src="guide/"+p.img;im.alt=p.cap||"";im.loading="lazy";c.textContent=p.cap||"";f.append(im,c);im.onclick=()=>f.classList.toggle("big");const p1=body.querySelector(":scope > p");if(n===0&&p1)p1.after(f);else body.appendChild(f)});
 const r=search();if(r){const re=new RegExp("("+r.ws.map(rx).join("|")+")","gi");const walk=n=>{for(const c of [...n.childNodes]){if(c.nodeType==3){re.lastIndex=0;if(re.test(c.nodeValue)){const s=document.createElement("span");s.innerHTML=esc(c.nodeValue).replace(re,"<mark>$1</mark>");c.replaceWith(...s.childNodes)}}else if(c.nodeType==1)walk(c)}};walk($("art").querySelector(".body"))}
 list();if(location.hash.slice(1)!==slug(a))history.replaceState(null,"","#"+slug(a));
 $("list").classList.remove("open");if(scroll)$("art").scrollIntoView({block:"start"})}

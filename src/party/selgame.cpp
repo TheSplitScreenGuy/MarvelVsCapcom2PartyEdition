@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <vector>
 #include "cursor.h"
+#include "game.h"
 #include "input.h"
 #include "menuovl.h"
 #include "sprdata.h"
@@ -126,6 +127,13 @@ void UpdateInner(uint8_t* o) {
     if (prevVirt) { I32(o, 0x33C) = kPartyVer; I32(o, 0x34C) = 1; }
     else g_savedVer = prevVer & 1;
     reinterpret_cast<ObjFn>(kOrigUpdate)(o);
+    if (prevGame != kMvc2 && state != 7 && o[8] == 7) {    // another game starts: nothing of the last Party launch stays
+        InterlockedExchange(&g_choice, 0);
+        InterlockedExchange(&g_vsMode, -1);
+        InterlockedExchange(&g_arcade, 0);
+        InterlockedExchange(&g_arcBrawlLive, 0);
+        if (g_log) g_log("game select: another game launched -> Party Edition off");
+    }
     if (prevGame == kMvc2 && state != 7 && o[8] == 7) {    // state 7 = launching (direct or via Mode popup)
         InterlockedExchange(&g_choice, prevVirt ? 1 : 0);
         InterlockedIncrement(&g_launchSerial);
@@ -307,7 +315,7 @@ const Setting kSettings[] = {
     {"Assist Calls",
      {"On-screen Player", "Each Player"},
      {"The on-screen player calls every assist.",
-      "Off-screen teammates call their own assist with LP / HP / HK."},
+      "Off-screen teammates call assists with A / B / Y (LK / HK / HP)."},
      2, 1},
     {"Heroes per Player",
      {"1 Hero", "2 Heroes", "3 Heroes"},
@@ -391,7 +399,7 @@ const Setting kArcSettings[] = {
     {"Assist Calls",
      {"On-screen Player", "Each Player"},
      {"The on-screen player calls every assist.",
-      "Off-screen teammates call their own assist with LP / HP / HK."},
+      "Off-screen teammates call assists with A / B / Y (LK / HK / HP)."},
      2, 1},
     {"Stages",
      {"Random Stages", "Arcade Order"},
@@ -1209,6 +1217,15 @@ constexpr uintptr_t kStageApp = 0x140ACD3A0;   // the app block whose +0x848 is 
 
 bool PartyStageSelector() { return g_choice == 1 && g_vsMode >= 0 && !g_sessionVanilla; }
 
+// The paused game is MvC2 (the pause menu belongs to the whole collection).
+bool PauseIsMvc2() {
+    __try {
+        const uint8_t* m = *reinterpret_cast<uint8_t**>(game::kMachinePtr);
+        return m && *reinterpret_cast<const int*>(m + game::kMachGameId) == game::kGameIdMvc2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 DWORD g_pauseSeen = 0;   // last frame the pause menu updated (PauseMenuOpen)
 int g_pauseState = 0;    // its state byte: 0 closed (it updates anyway), 1 opening, 2 input, 4 closing
 void PauseUpdate(uint8_t* o) {
@@ -1224,7 +1241,7 @@ void PauseUpdate(uint8_t* o) {
         }
     }
     __try {
-        if (PartyStageSelector()) {
+        if (PartyStageSelector() && PauseIsMvc2()) {
             int n = *reinterpret_cast<int*>(o + 0x33C);
             if (n > 0 && n <= 10)
                 for (int i = 0; i < n; i++) {
@@ -1238,7 +1255,9 @@ void PauseUpdate(uint8_t* o) {
     }
     // Buttons page (item 19): Select on any seated controller while the menu takes input (state 2) opens that
     // pad's own layout; the menu doesn't update meanwhile (so its cursor ignores P1 / P2 there).
-    if (assign::ButtonsOpen() || (o[8] == 2 && assign::PauseButtonsWatch())) {
+    // (2026-12-24: only in a Party Edition session - this menu is every game's, online too)
+    const bool party = g_choice == 1 && !g_sessionVanilla && PauseIsMvc2();
+    if (party && (assign::ButtonsOpen() || (o[8] == 2 && assign::PauseButtonsWatch()))) {
         assign::ButtonsUpdate();
         if (assign::ButtonsOpen() || assign::PauseButtonsWatch()) return;
     }

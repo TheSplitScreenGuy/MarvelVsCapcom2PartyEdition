@@ -22,11 +22,13 @@
 #include "input.h"
 #include "shaderfx.h"
 #include "stagesnd.h"
+#include "drshared.h"
 #include "menuovl.h"
 #include "simul.h"
 #include "selgame.h"
 #include "music.h"
 #include "shadow.h"
+#include "videolayer.h"
 
 float PartyStageCamX();   // party.cpp: the Hero Clash camera's x ("camera" triggers)
 bool PartyFloorLift(float lift);   // party.cpp: every hero up by lift (Hero Clash camera only; false = not now)
@@ -234,7 +236,7 @@ struct LayerDef {
     float normalStr = 1.f;   // its strength (0..3; 1 = as before)
     int normalLights = 0;    // the most lights its relief takes, the strongest (0 = all; 1 = cheapest; EmitNormals)
     bool noShake = false;    // a trigger's screen shake leaves it still (the ground under the fighters)
-    bool atLanding = false;  // played by a "knockdown" trigger: x is from the fighter who went down (g_fireX)
+    bool atLanding = false;  // played by a "knockdown" trigger: x is from the fighter who went down (Cell().fireX)
     bool platform = false;   // "platform": fighters stand on its top edge (jump up onto it, crouch or walk off to drop; 2026-12-13). "platformTop": picture rows from its top down to the surface
     float platformTop = 0.f;
     bool platformOff = false;   // "platformOff": a platform that starts switched off (a trigger's "solid": true turns it on; 2026-12-16)
@@ -265,6 +267,10 @@ struct LayerDef {
     // edge (a floor / river coming toward the fighters; it still sorts at its own depth = its far edge)
     float tilt = 0;
     uint32_t tint = 0xFFFFFF;
+    // "video" (2026-12-24, videolayer.h): a Motion-JPEG .avi in the stage folder shown in place of the picture; "image" stays as
+    // the still for a film that can't play and sets the layer's size (no image: the film's first frame). "videoLoop",
+    // "videoSpeed", "videoStart", "videoLoopFrom" / "videoLoopTo" (seconds).
+    std::string video; videolayer::Options videoOpt;
     // 3D model layer (TheSplitScreenGuy 2026-12-06): "model" = an OBJ file in the stage folder (v [r g b], vt, vn, f), "image" =
     // its texture (optional: white). Placed at the layer's depth + "z" (world units), x / y at the fighters' scale like
     // a picture, "scale" = world units per model unit at the fighters' plane (sized like a picture: farther = bigger
@@ -312,7 +318,9 @@ struct LayerDef {
 };
 // Stage triggers (TheSplitScreenGuy 2026-12-07: "the tree catches fire"): "triggers": [{"name", "when", "value", "of", "need",
 // "every", "off", "effects": [...]}]. when:
-//   "start"  = value seconds after the round starts (the fight, not the intro)
+//   "start"  = value seconds after the round starts (the fight, not the intro); with "phase" = a loop's length in seconds
+//              (2026-12-24, Bullet Train): at the round start, as if fired at the last moment the stage's own clock was
+//              value seconds into that loop - for effects in step with a looping ride that keeps moving through the intro
 //   "fight"  = the fight is value % over: the most damage one team has taken, of its 3 characters' health at the
 //              start (100 = a team KO'd; TheSplitScreenGuy 2026-12-07: matches end long before the timer runs low)
 //   "timer"  = the time left falls to value % of the round's starting time (only while the fight runs)
@@ -391,6 +399,7 @@ struct TrigDef {
     std::string nearLayer;        // ... "layer": x is that layer's x now (its keys; a walking figure) + "x"
     int nearSrc = -1;             // (Apply)
     float value = 0;
+    double phase = 0;             // start: the loop (s) it keeps step with (0 = none)
     bool every = false, off = false;
     int ofIdx = -1, needIdx = -1; // (Apply)
     std::vector<FxDef> fx;
@@ -500,7 +509,7 @@ bool ParseStage(const std::string& text, StageDef* d) {
     }
     // (TheSplitScreenGuy 2026-12-09: small stages - a converted arcade screen like Psylocke's - show their edges when Hero Clash
     //  zooms out: the camera zooms out at most this far and the arena walls follow)
-    d->maxWidth = float(std::max(0.0, std::min(1920.0, j.num("maxWidth", 0))));
+    d->maxWidth = float(std::max(0.0, std::min(3200.0, j.num("maxWidth", 0))));   // (over 1920 since 2026-12-23: the camera zooms out past 3x, party.cpp kZoomWide)
     d->disabled = j.flag("disabled", false);
     if (const JVal* c = j.get("cycle"); c && c->t == JVal::Obj) {
         d->cycle = true;
@@ -601,6 +610,7 @@ bool ParseStage(const std::string& text, StageDef* d) {
             T.when = w == "start" ? 1 : w == "timer" ? 2 : w == "ko" ? 3 : w == "hyper" ? 4 : w == "after" ? 5 : w == "random" ? 6 : w == "fight" ? 7 : w == "knockdown" ? 8 : w == "camera" ? 9 : w == "end" ? 10 : 0;
             if (T.when == 10) { T.who = int(std::max(-1.0, std::min(double(0x3A), t.num("who", -1)))); const std::string r = t.str("result", ""); T.result = r == "win" ? 1 : r == "lose" ? 2 : 0; }
             T.value = float(std::max(0.0, std::min(100000.0, t.num("value", 0))));
+            if (T.when == 1) T.phase = std::max(0.0, std::min(3600.0, t.num("phase", 0)));
             if (T.when == 9) { T.value = float(std::max(-100000.0, std::min(100000.0, t.num("value", 0)))); T.dir = t.str("dir", "right") == "left" ? -1 : 1; }
             T.every = t.flag("every", false); T.off = t.flag("off", false);
             if (const JVal* nr = t.get("near"); nr && nr->t == JVal::Obj && (T.when == 4 || T.when == 8)) {
@@ -717,6 +727,15 @@ bool ParseStage(const std::string& text, StageDef* d) {
                     L.boxW = fw; L.boxH = fh;
                 }
             }
+            L.video = l.str("video", "");
+            if (!L.video.empty()) {                // (a film is one picture: no frame sheet, no relief)
+                L.videoOpt.loop = l.flag("videoLoop", true);
+                L.videoOpt.speed = float(std::max(0.05, std::min(4.0, l.num("videoSpeed", 1))));
+                L.videoOpt.start = float(std::max(0.0, std::min(36000.0, l.num("videoStart", 0))));
+                L.videoOpt.loopFrom = float(std::max(0.0, std::min(36000.0, l.num("videoLoopFrom", 0))));
+                L.videoOpt.loopTo = float(std::max(0.0, std::min(36000.0, l.num("videoLoopTo", 0))));
+                L.frames = L.cols = 1; L.ms.clear(); L.order.clear(); L.cells = 0; L.boxes.clear(); L.normals = false;
+            }
             L.scrollX = float(std::max(-5000.0, std::min(5000.0, l.num("scrollX", 0))));
             L.scrollY = float(std::max(-5000.0, std::min(5000.0, l.num("scrollY", 0))));
             L.repShiftX = float(std::max(-100000.0, std::min(100000.0, l.num("repeatShiftX", 0))));
@@ -815,7 +834,9 @@ bool ParseStage(const std::string& text, StageDef* d) {
 
 // ---- image decoding (WIC, on the loader thread) -------------------------------------------------------------
 uint32_t Pow2(uint32_t v) { uint32_t p = 8; while (p < v && p < kMaxPic) p <<= 1; return p; }
-struct Picture { gfx::Image img; uint32_t w = 0, h = 0; bool ok = false; };   // img padded to powers of two
+// img padded to powers of two. kx / ky: how much a picture over kMaxPic was scaled down (1 = not): it is still placed at its
+// file's size, as the editor draws it (2026-12-23: Ringworld's 6144-wide paving came out a third too small and too low)
+struct Picture { gfx::Image img; uint32_t w = 0, h = 0; bool ok = false; float kx = 1.f, ky = 1.f; };
 bool Decode(IWICImagingFactory* f, const std::wstring& path, Picture* out) {
     IWICBitmapDecoder* dec = nullptr; IWICBitmapFrameDecode* fr = nullptr; IWICFormatConverter* cv = nullptr;
     IWICBitmapScaler* sc = nullptr;
@@ -836,7 +857,7 @@ bool Decode(IWICImagingFactory* f, const std::wstring& path, Picture* out) {
             if (SUCCEEDED(f->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(fr, nw, nh, WICBitmapInterpolationModeFant)) &&
                 SUCCEEDED(f->CreateFormatConverter(&cv2)) &&
                 SUCCEEDED(cv2->Initialize(sc, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) {
-                cv->Release(); cv = cv2; src = cv; w = nw; h = nh;
+                cv->Release(); cv = cv2; src = cv; out->kx = float(nw) / w; out->ky = float(nh) / h; w = nw; h = nh;
             } else if (cv2) cv2->Release();
         }
         if (w && h && w <= kMaxPic && h <= kMaxPic) {
@@ -929,7 +950,55 @@ std::shared_ptr<const WallMask> BuildWallMask(const Picture& pic, const LayerDef
 // gives it (u / v are moved into the atlas page at load; the tiling path folds ru / rv itself)
 // fr = which shape ("poses": 0 = "model" itself)
 struct MeshVtx { float x, y, z, nx, ny, nz, u, v; uint32_t rgb; int vi; float ru, rv; int fr; };
-struct Mesh { std::vector<MeshVtx> v; float rad = 0; int poses = 1; };
+// nvi = its OBJ vertices (EmitModel's per-vertex cache; 0 = not counted); boxes = the bounds of every kBoxTris triangles
+struct MeshBox { float lo[3], hi[3]; };
+constexpr size_t kBoxTris = 32;
+struct Mesh { std::vector<MeshVtx> v; float rad = 0; int poses = 1; int nvi = 0; bool blendVi = false; std::vector<MeshBox> boxes; };
+// Corners at exactly the same place get the same vi (2026-12-25: Titan 3D cost 8 ms a frame on the Deck - its OBJs give
+// every triangle its own points, 101 000 for 22 000 places, so EmitModel's per-vertex cache never hit). Before IndexMesh;
+// not for a "wave" model: its bob runs on the OBJ's own numbers. blended = its shapes are blended ("poseBlend"): corners
+// share a vi only when they are at the same place in every shape, and the cache then works for blended shapes too
+// (blendVi; Rampage Row's monster).
+void WeldMesh(Mesh* m, bool blended) {
+    const size_t nv = m->v.size(), np = blended && m->poses > 1 ? size_t(m->poses) : 1;
+    if (!nv || nv % np) return;
+    const size_t per = nv / np;
+    for (size_t i = 0; np > 1 && i < nv; i++) if (m->v[i].fr != int(i / per)) return;   // (shapes of different sizes)
+    size_t cap = 16;
+    while (cap < per * 2) cap *= 2;
+    std::vector<int> slot(cap, -1);   // -> the first corner at that place
+    auto same = [&](size_t a, size_t b) {
+        for (size_t k = 0; k < np; k++) if (memcmp(&m->v[a + k * per].x, &m->v[b + k * per].x, 12) != 0) return false;   // x, y, z: the exact bits
+        return true;
+    };
+    int next = 0;
+    for (size_t i = 0; i < per; i++) {
+        uint32_t b[3];
+        memcpy(b, &m->v[i].x, 12);
+        uint32_t h = b[0] * 0x9E3779B1u ^ b[1] * 0x85EBCA77u ^ b[2] * 0xC2B2AE3Du;
+        h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 13;
+        size_t s = h & (cap - 1);
+        while (slot[s] >= 0 && !same(size_t(slot[s]), i)) s = (s + 1) & (cap - 1);
+        int vi;
+        if (slot[s] < 0) { slot[s] = int(i); vi = next++; } else vi = m->v[size_t(slot[s])].vi;
+        for (size_t k = 0; k < np; k++) m->v[i + k * per].vi = vi;
+    }
+    m->blendVi = np > 1;
+}
+void IndexMesh(Mesh* m) {
+    m->nvi = 0;
+    for (const MeshVtx& v : m->v) m->nvi = std::max(m->nvi, v.vi + 1);
+    m->boxes.clear();
+    const size_t per = kBoxTris * 3;
+    for (size_t at = 0; at < m->v.size(); at += per) {
+        MeshBox b{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+        for (size_t i = at; i < std::min(m->v.size(), at + per); i++) {
+            const float p[3] = {m->v[i].x, m->v[i].y, m->v[i].z};
+            for (int q = 0; q < 3; q++) { b.lo[q] = std::min(b.lo[q], p[q]); b.hi[q] = std::max(b.hi[q], p[q]); }
+        }
+        m->boxes.push_back(b);
+    }
+}
 constexpr size_t kMaxModelTris = 60000;   // per model file
 bool ValidModel(const std::string& s) {
     if (s.size() < 5 || s.size() > 64 || s[0] == '.' || s.find("..") != std::string::npos) return false;
@@ -1136,9 +1205,11 @@ struct Loaded {
     // Steelrise's 10 decks each used by 9 layers made 80 extra 4096 x 2048 pages, a 19 s freeze at load)
     std::vector<int> picOf;
     const Picture& Pic(size_t i) const { return i < picOf.size() && picOf[i] >= 0 ? layerPics[size_t(picOf[i])] : layerPics[i]; }
+    std::vector<videolayer::ClipPtr> clips;        // per def.layers: a video layer's film (null otherwise, or when it can't play)
     std::vector<std::vector<Picture>> slopePics;   // per def.layers: 4 slope pictures (+x, -x, +y, -y) of a "normals" layer
     std::vector<std::shared_ptr<Mesh>> meshes;     // per def.layers: a model layer's triangles (null otherwise)
     Picture floorPic;
+    std::shared_ptr<stagesnd::Set> snd;            // its sound files, read ahead
 };
 // Auto normal map (TheSplitScreenGuy 2026-12-05): height = brightness x alpha, smoothed, its slopes give a normal per pixel; the
 // sideways parts become 4 pictures (white, alpha = how much the pixel faces right / left / up / down), drawn over
@@ -1184,6 +1255,32 @@ Loaded* volatile g_done = nullptr;    // finished load, taken by the game thread
 volatile LONG g_loading = 0;
 LONG g_loadedGen = 0;                 // game thread: generation whose load was applied (or started)
 
+// The films of its video layers. Layers with the same film and settings share one. No still picture: the film's first frame is it.
+void LoadClips(Loaded* L, const std::wstring& dir) {
+    L->clips.resize(L->def.layers.size());
+    for (size_t i = 0; i < L->def.layers.size(); i++) {
+        const LayerDef& ld = L->def.layers[i];
+        if (ld.video.empty() || !ld.visible) continue;
+        if (!videolayer::ValidFile(ld.video)) { Logf("customstage: %s: video name not valid (a plain name.avi)", L->id.c_str()); continue; }
+        const videolayer::Options& a = ld.videoOpt;
+        for (size_t q = 0; q < i && !L->clips[i]; q++) {
+            const LayerDef& o = L->def.layers[q]; const videolayer::Options& b = o.videoOpt;
+            if (L->clips[q] && o.video == ld.video && a.loop == b.loop && a.speed == b.speed && a.start == b.start && a.loopFrom == b.loopFrom && a.loopTo == b.loopTo) L->clips[i] = L->clips[q];
+        }
+        gfx::Image first;
+        const bool still = L->Pic(i).ok;
+        if (!L->clips[i]) L->clips[i] = videolayer::Open(dir + L"\\" + Widen(ld.video), a, still ? nullptr : &first);
+        if (still || !L->clips[i]) continue;
+        if (first.px.empty()) {                    // (shared: its first layer has the picture)
+            for (size_t q = 0; q < i; q++) if (L->clips[q] == L->clips[i] && L->Pic(q).ok) { L->picOf[i] = L->picOf[q] >= 0 ? L->picOf[q] : int(q); break; }
+            continue;
+        }
+        Picture& p = L->layerPics[i];
+        L->picOf[i] = -1;
+        p.w = first.width; p.h = first.height; p.img = std::move(first); p.ok = true;
+    }
+}
+
 // Reads and decodes a stage's files into L (any thread but the game's: no D3D).
 void LoadFiles(Loaded* L) {
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1193,6 +1290,13 @@ void LoadFiles(Loaded* L) {
     std::string text;
     if (ReadFileAll(dir + L"\\stage.json", &text) && ParseStage(text, &L->def)) {
         L->ok = true;
+        {
+            std::vector<std::wstring> snds;
+            if (ValidFile(L->def.ambFile)) snds.push_back(dir + L"\\" + Widen(L->def.ambFile));
+            for (const TrigDef& t : L->def.triggers) for (const FxDef& fx : t.fx)
+                if (fx.kind == 8 && ValidFile(fx.file)) snds.push_back(dir + L"\\" + Widen(fx.file));
+            L->snd = stagesnd::Read(snds);
+        }
         L->layerPics.resize(L->def.layers.size());
         L->picOf.assign(L->def.layers.size(), -1);
         std::map<std::string, int> firstUse;   // image file -> the first layer reading it (not one baking light into it)
@@ -1210,6 +1314,7 @@ void LoadFiles(Loaded* L) {
                 Logf("customstage: %s: image %s could not be read", L->id.c_str(), ld.image.c_str());
         }
         if (shared) Logf("customstage: %s: %d layers share a picture with another layer (read and uploaded once)", L->id.c_str(), shared);
+        LoadClips(L, dir);
         if (f && ValidFile(L->def.floorImage)) Decode(f, dir + L"\\" + Widen(L->def.floorImage), &L->floorPic);
         L->slopePics.resize(L->def.layers.size());
         for (size_t i = 0; i < L->def.layers.size(); i++)
@@ -1421,7 +1526,7 @@ struct DrawLayer {
     std::vector<int> endMs;                 // cumulative frame ends (empty = still); endMs.back() = the loop's length
     std::vector<uint16_t> order;            // frame -> cell (LayerDef::order; empty: the frame's own cell)
     std::vector<LayerDef::CellBox> boxes;   // LayerDef::boxes (texels of the sheet); pgw / pgh: its atlas page's size
-    float pgw = 1, pgh = 1;
+    float pgw = 1, pgh = 1, picKy = 1;    // picKy: Picture::ky (the "auto" wall mask's rows are the loaded picture's)
     float streak = 0;                       // a trigger's "streak" (0..1): drawn as torn, sideways-shifted rows (EmitLayerIn)
     float scrollX = 0, scrollY = 0; bool repeatY = false;
     float repShiftX = 0, repShiftY = 0;   // (LayerDef)
@@ -1445,6 +1550,7 @@ struct DrawLayer {
     // a model layer: its triangles with uvs already in the atlas page, the model's placement
     std::shared_ptr<const Mesh> mesh;
     std::string label;                      // its layer's name (log)
+    videolayer::ClipPtr video;              // a video layer's film (EmitLayer)
     float mz = 0, yaw = 0, pitch = 0, roll = 0, spinX = 0, spinY = 0, spinZ = 0, light = 0.5f;
     bool twoSided = false, depthTest = true, baked = false;
     float wave = 0, waveT = 6, waveStep = 30, uvSU = 0, uvSV = 0;   // (LayerDef)
@@ -1495,19 +1601,31 @@ uint32_t g_whiteTex = 0;                  // 8 x 8 white (floors without an imag
 LARGE_INTEGER g_t0 = {}, g_freq = {};     // the animation clock's start (Apply) / QPC frequency
 // Trigger fire times (NowMs; < 0 = not fired this round): written by the game thread (conditions, TakeSnapshot) and
 // the editor API, read by the draw thread. (8-byte aligned doubles: whole writes.)
-volatile double g_fire[kMaxTrig];
+// Simultaneous (2026-12-23, user: "each match runs its own stage triggers"): all of it once per match - Cell() is the one
+// this thread works on: 0..2 = a Simultaneous match, 3 = a normal one (SetKey: TakeSnapshot on the game thread, Rewrite on
+// the draw thread).
+constexpr int kKeys = 4;
+struct CellState {
+    volatile double fire[kMaxTrig];
+    volatile float fireX[kMaxTrig];
+    double lieAt[6] = {}; bool lieWas[6] = {};
+    volatile LONG trigReset = 0, fbForce = 0;
+    volatile LONG fbFloor = 0, fbFalling = 0;
+    volatile float fbYp = 0.f, fbLiftNow = 1.f;
+    volatile double fightMs = -1;
+    CellState() { for (volatile double& f : fire) f = -1.0; for (volatile float& x : fireX) x = 1e9f; }
+} g_cells[kKeys];
+thread_local int t_key = kKeys - 1;
+CellState& Cell() { return g_cells[t_key]; }
+volatile LONG g_stageSerial = 0;   // Publish: another stage (or a reloaded one) - every match's round state starts over
 // "atLanding" layers (TheSplitScreenGuy 2026-12-13, COTA Ice on the Beach: the arcade's knockdown spray, 0x59AE0, comes up under the
 // fighter who went down): the x of the fighter a "knockdown" trigger fired for (world units, as layer x), 1e9 = none.
-volatile float g_fireX[kMaxTrig];
-double g_lieAt[6] = {};   // when each fighter last went down (game thread)
-volatile LONG g_trigReset = 0;            // set by the API: the game thread clears the round's state
-volatile LONG g_trigResync = 0;           // Simultaneous: the triggers moved to another cell - take its health / hyper as they are
+// (Cell().fireX; lieAt: when each fighter last went down, game thread; trigReset: set by the API, the game thread clears the
+// round's state)
 // Breaking floor now (StageDef fb*): written by the game thread (RunFloorBreak), read by the draw thread (BuildFx).
 // floor = breaks done this round; while falling, yp = the fall's height left (world units: the highest lifted fighter,
 // never going up), from lift at the break down to 0 - the Hero Clash camera rides yp above its height (PartySetFallCam).
-volatile LONG g_fbFloor = 0, g_fbFalling = 0;
-volatile LONG g_fbForce = 0;   // the editor's Fire on a "Floor break" trigger: break now (RunFloorBreak)
-volatile float g_fbYp = 0.f, g_fbLiftNow = 1.f;
+// (Cell().fbFloor / fbFalling / fbYp / fbLiftNow; fbForce: the editor's Fire on a "Floor break" trigger: break now)
 
 std::shared_ptr<const DrawStage> CurrentDraw() {
     AcquireSRWLockShared(&g_drawLock);
@@ -1631,6 +1749,8 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
             for (int k = 0; k < 4; k++)
                 pics.push_back(i < L->slopePics.size() && L->slopePics[i].size() == 4 && L->slopePics[i][size_t(k)].ok ? &L->slopePics[i][size_t(k)] : nullptr);
         const size_t whiteAt = pics.size();   // and a white one always (trigger flashes)
+        size_t meshCorners = 0, meshPlaces = 0;
+        const bool noWeld = !input::IniPath().empty() && GetPrivateProfileIntW(L"debug", L"noWeld", 0, input::IniPath().c_str()) != 0;
         pics.push_back(&white);
         std::vector<AtlasPage> pages;
         std::vector<AtlasRef> ref = PackAtlas(pics, &pages);
@@ -1659,7 +1779,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
             if (ref[i].page < 0 || pageTex[ref[i].page] < 0) { missing++; continue; }
             const gfx::Image& pgi = pages[ref[i].page].img;
             DrawLayer dl;
-            dl.src = int(i);
+            dl.src = int(i); if (i < L->clips.size()) dl.video = L->clips[i];
             dl.once = ld.once; dl.additive = ld.additive; dl.noShake = ld.noShake; dl.atLanding = ld.atLanding; dl.dropRate = ld.dropRate; dl.platform = ld.platform; dl.platformTop = ld.platformTop; dl.platformOff = ld.platformOff;
             if (model) {
                 auto m = std::make_shared<Mesh>(*L->meshes[i]);
@@ -1695,6 +1815,9 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
                     v.u = bu + std::max(hu, std::min(su - hu, v.u * su)); v.v = bv + std::max(hv, std::min(sv - hv, v.v * sv));
                     if (w) { v.u = bu; v.v = bv; }
                 }
+                if (ld.wave == 0.f && !noWeld) WeldMesh(m.get(), ld.poseBlend);   // [debug] noWeld=1 = off
+                IndexMesh(m.get());
+                meshCorners += m->v.size() / size_t(std::max(1, m->poses)); meshPlaces += size_t(m->nvi);
                 dl.mesh = m; dl.label = ld.name;
                 dl.tex = uint32_t(pageTex[ref[i].page]);
                 dl.depth = ld.depth; dl.x = ld.x; dl.y = ld.y; dl.scale = ld.scale; dl.overFloor = ld.overFloor; dl.isFloor = ld.isFloor; dl.underFloor = ld.underFloor;
@@ -1741,9 +1864,9 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
             dl.frames = ld.frames; dl.cols = ld.cols; dl.order = ld.order;
             dl.tex = uint32_t(pageTex[ref[i].page]); dl.u1 = float(pic.w) / ld.cols / pgi.width; dl.v1 = float(pic.h) / rows / pgi.height;
             dl.bu = float(ref[i].x) / pgi.width; dl.bv = float(ref[i].y) / pgi.height;
-            dl.wTex = float(pic.w) / ld.cols; dl.hTex = float(pic.h) / rows;
+            dl.wTex = float(pic.w) / pic.kx / ld.cols; dl.hTex = float(pic.h) / pic.ky / rows; dl.picKy = pic.ky;   // (its file's size)
             if (!ld.boxes.empty()) {   // tight cells: the frame's size is frameW x frameH; EmitLayerIn picks the box
-                dl.boxes = ld.boxes; dl.pgw = float(pgi.width); dl.pgh = float(pgi.height);
+                dl.boxes = ld.boxes; dl.pgw = float(pgi.width) / pic.kx; dl.pgh = float(pgi.height) / pic.ky;
                 dl.wTex = float(ld.boxW); dl.hTex = float(ld.boxH);
             }
             if (ld.frames > 1) {
@@ -1805,7 +1928,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
                 d->fu0 = float(fr.x) / pgi.width; d->fv0 = float(fr.y) / pgi.height;
                 d->fu1 = float(fp.w) / pgi.width; d->fv1 = float(fp.h) / pgi.height;
                 if (!d->floorImage) { d->fu0 += 2.f / pgi.width; d->fv0 += 2.f / pgi.height; d->fu1 = d->fv1 = 0; }   // the white's middle
-                d->fwTex = float(fp.w); d->fhTex = float(fp.h);
+                d->fwTex = float(fp.w) / fp.kx; d->fhTex = float(fp.h) / fp.ky;
                 if (!d->floorImage) c->whiteTex = d->floorTex;
             }
         }
@@ -1850,6 +1973,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
         }
         int used = 0;
         for (int t : pageTex) used += t >= 0;
+        if (meshCorners) Logf("customstage: %s: models: %zu corners at %zu points%s", L->id.c_str(), meshCorners, meshPlaces, noWeld ? " (noWeld)" : "");
         Logf("customstage: stage \"%s\" (%s) %s: %d layers (%zu behind, %zu in front) on %d textures%s, base stage %02X", L->def.name.c_str(),
              L->id.c_str(), deferred ? "preloaded" : "loaded", placed, d->back.size(), d->front.size(), used, missing ? ", some layers have no texture slot" : "", d->base);
         if (deferred) c->pages = std::move(pages);
@@ -1864,10 +1988,17 @@ void ReleaseOld(const Loaded* L) {
     DropExt();   // (released a few frames later, PumpExt)
     g_whiteTex = 0;
 }
-void Publish(std::shared_ptr<DrawStage> d) {
-    if (d) stagesnd::Invalidate();   // (a sound may have been replaced)
+void PlayVideos(const DrawStage* d) {   // the new stage's films start, the old one's stop (none: d null)
+    std::vector<videolayer::ClipPtr> v;
+    if (d) for (const auto* side : {&d->back, &d->front}) for (const DrawLayer& L : *side) if (L.video) v.push_back(L.video);
+    videolayer::SetActive(v, &ReserveExt, kScratchId);
+}
+void Publish(std::shared_ptr<DrawStage> d, const std::shared_ptr<stagesnd::Set>& snd) {
+    PlayVideos(d.get());
+    if (d) stagesnd::Invalidate(snd);   // (a sound may have been replaced)
     QueryPerformanceCounter(&g_t0);   // animations start over with the stage
-    for (volatile double& f : g_fire) f = -1.0;   // (and its triggers)
+    for (CellState& c : g_cells) for (volatile double& f : c.fire) f = -1.0;   // (and its triggers, in every match)
+    InterlockedIncrement(&g_stageSerial);
     AcquireSRWLockExclusive(&g_drawLock);
     g_draw = d;
     ReleaseSRWLockExclusive(&g_drawLock);
@@ -1877,7 +2008,7 @@ void Apply(Loaded* L) {
     Composed c;
     Compose(L, &c, false);
     g_whiteTex = c.whiteTex;
-    Publish(c.d);
+    Publish(c.d, L->snd);
 }
 
 // ---- Danger Room preload (2026-12-18, TheSplitScreenGuy: the switches between big stages froze up to ~1 s) -------------------
@@ -2000,14 +2131,14 @@ void UsePre(PreLoad* P, int base) {
     g_extSlot = std::move(P->slots);   // (KeepTextures re-writes them a few times, as a normal load's)
     g_whiteTex = P->c.whiteTex;
     if (P->c.d && base >= 0) P->c.d->base = base;
-    Publish(P->c.d);
+    Publish(P->c.d, P->L->snd);
     Logf("customstage: Danger Room switch to preloaded %s: %.1f ms (%.1f s after the preload started)", P->L->id.c_str(), QpcMs() - t0, (t0 - P->tStart) / 1000.0);
     P->slots.clear();
     delete P->L;
     delete P;
 }
 
-struct Snap { bool active = false, hyp = false; };
+struct Snap { bool active = false, hyp = false; int key = kKeys - 1; };   // key: the match it shows (Cell)
 // Per-frame outcome counts (draw thread), logged every 10 s while a custom stage is on: shows frames that fell back
 // to the base stage (TheSplitScreenGuy 2026-12-05: Training flashed in during matches).
 volatile LONG g_cntOk = 0, g_cntBox = 0, g_cntNoStage = 0, g_cntNoCam = 0, g_cntHypNoBox = 0, g_cntLate = 0, g_cntExc = 0, g_cntNorm = 0,
@@ -2098,12 +2229,15 @@ inline float HazeF(float z) {
     t = std::min(1.f, t);
     return g_haze.amt * (1.f - (1.f - t) * (1.f - t));
 }
+// std::lround for 0 .. 2^23 without the library call (2026-12-25: the haze's six a vertex were half of Titan 3D's stage time);
+// the same result for every such value (x - float(i) is exact)
+inline uint32_t RoundPos(float x) { const int i = int(x); return uint32_t(i + (x - float(i) >= 0.5f ? 1 : 0)); }
 inline uint32_t ScaleRgb(uint32_t c, float k) {
-    auto ch = [&](int s) { return uint32_t(std::lround(float((c >> s) & 255) * k)) << s; };
+    auto ch = [&](int s) { return RoundPos(float((c >> s) & 255) * k) << s; };
     return (c & 0xFF000000u) | ch(16) | ch(8) | ch(0);
 }
 inline uint32_t HazeRgb(float f) {
-    auto ch = [&](float x) { return uint32_t(std::lround(std::min(1.f, std::max(0.f, x * f)) * 255.f)); };
+    auto ch = [&](float x) { return RoundPos(std::min(1.f, std::max(0.f, x * f)) * 255.f); };
     return ch(g_haze.r) << 16 | ch(g_haze.g) << 8 | ch(g_haze.b);
 }
 // the plain way: colour faded, the haze added
@@ -2180,7 +2314,7 @@ struct Fired { int t; double at; };
 int FiredNow(const DrawStage& d, Fired* out) {
     int n = 0;
     for (size_t i = 0; i < d.trig.size() && i < size_t(kMaxTrig); i++) {
-        const double f = g_fire[i];
+        const double f = Cell().fire[i];
         if (f >= 0.0) out[n++] = {int(i), f};
     }
     std::sort(out, out + n, [](const Fired& a, const Fired& b) { return a.at < b.at; });
@@ -2207,8 +2341,8 @@ void BuildFx(const DrawStage& d) {
     F.flashA[0] = F.flashA[1] = 0;
     F.sh = d.shSet; F.shAngle = d.shAngle; F.shHeight = d.shHeight; F.shDark = d.shDark; F.shFlicker = 0;
     F.ftColor = d.ftColor; F.ftAmount = d.ftAmount; F.ftGlow = d.ftGlow;
-    const LONG fbFloor = d.fbOn ? g_fbFloor : 0;
-    const bool fbFall = d.fbOn && g_fbFalling;
+    const LONG fbFloor = d.fbOn ? Cell().fbFloor : 0;
+    const bool fbFall = d.fbOn && Cell().fbFalling;
     const bool drop = fbFloor > 0 || fbFall;
     if (d.trig.empty() && !drop) return;
     Fired fired[kMaxTrig];
@@ -2244,7 +2378,7 @@ void BuildFx(const DrawStage& d) {
                     if (!L) continue;
                     if (f.play && age >= f.delay) L->t0 = fired[q].at + f.delay;
                     if (f.playFrames && age >= f.delay) L->ft0 = fired[q].at + f.delay;
-                    if (L->atLanding && g_fireX[fired[q].t] < 1e8f) L->x += g_fireX[fired[q].t];   // (ov: a fresh copy of the layer each frame)
+                    if (L->atLanding && Cell().fireX[fired[q].t] < 1e8f) L->x += Cell().fireX[fired[q].t];   // (ov: a fresh copy of the layer each frame)
                     const AnimDef* sw = nullptr;
                     if (!f.anim.empty() && age >= f.delay && L->anims)   // swap in another animation and start it (item 32)
                         for (const AnimDef& A : *L->anims)
@@ -2331,7 +2465,7 @@ void BuildFx(const DrawStage& d) {
         // camera rides yp above its height, which moves a layer by -yp / k on screen (its y in stage units = world y / k):
         // + yp / k holds it still, and the floor's own share of the drop (1 - yp / lift) comes in as they fall, so the
         // next floor arrives under their feet as yp reaches 0 (and at the break nothing jumps: yp = lift).
-        const float yp = fbFall ? std::max(0.f, float(g_fbYp)) : 0.f, lift = std::max(1.f, float(g_fbLiftNow));
+        const float yp = fbFall ? std::max(0.f, float(Cell().fbYp)) : 0.f, lift = std::max(1.f, float(Cell().fbLiftNow));
         const float part = fbFall ? 1.f - yp / lift : 0.f;
         auto each = [&](const std::vector<DrawLayer>& v) {
             for (const DrawLayer& B : v) {
@@ -2556,11 +2690,11 @@ M34 PoseMat(const MPose& p, double t, bool rest) {
 // When a layer's animation starts (NowMs): a trigger's "play" (t0); else a "once" layer starts with the fight
 // (TheSplitScreenGuy 2026-12-09: the giant Sentinel's rise was over before the intro ended - the stage loads before it) and holds
 // its first pose until then; else the stage's load (0).
-volatile double g_fightMs = -1;   // NowMs at this match's fight start (-1: not started), RunTriggers
+// (Cell().fightMs: NowMs at this match's fight start, -1 = not started; RunTriggers)
 double AnimStart(const DrawLayer& L) {
     if (L.t0 > 0) return L.t0;
     if (!L.once) return 0;
-    const double f = g_fightMs;
+    const double f = Cell().fightMs;
     return f >= 0 ? f : NowMs();
 }
 // A layer's bob (x "bob"): a sine on the stage clock; with "bobFrom" (s after its animation's start; TheSplitScreenGuy 2026-12-13,
@@ -2662,7 +2796,7 @@ void FrameLights(const DrawStage& d) {
         const std::vector<stagelight::Light> ls = stagelight::Get(stage);
         KeyLights(ls, &g_mKeys, g_mAmb);
         g_mPts.clear();
-        for (const NLight& n : g_nl) if (n.type == 1) g_mPts.push_back(n);
+        for (const NLight& n : g_nl) if (n.type == 1 && (n.r != 0.f || n.g != 0.f || n.b != 0.f)) g_mPts.push_back(n);   // (a trigger's light waiting adds nothing)
     }
     atmos::MoveLightWorld ml[6];
     const int nm = atmos::MoveLightsWorld(ml, 6);
@@ -2828,11 +2962,19 @@ Vtx LerpVtx(const Vtx& a, const Vtx& b, float f) {
     v.x = lf(a.x, b.x); v.y = lf(a.y, b.y); v.z = lf(a.z, b.z);
     v.nx = lf(a.nx, b.nx); v.ny = lf(a.ny, b.ny); v.nz = lf(a.nz, b.nz);
     v.u = lf(a.u, b.u); v.v = lf(a.v, b.v);
+    if (a.col == b.col) return v;   // (the same result, without the rounding calls)
     v.col = 0;
     for (int s = 0; s < 32; s += 8)
-        v.col |= uint32_t(std::lround(lf(float((a.col >> s) & 255), float((b.col >> s) & 255)))) << s;
+        v.col |= RoundPos(lf(float((a.col >> s) & 255), float((b.col >> s) & 255))) << s;
     return v;
 }
+// Speed (2026-12-24: the desert's 18 000 triangles cost 8 - 10 ms a frame): each OBJ vertex is transformed / lit once a
+// frame (VtxCache, by MeshVtx::vi), whole boxes of triangles off screen are skipped, the buffers are kept between frames
+// (a fresh megabyte a frame costs page faults) and a triangle inside one copy of a tiled picture is not cut. The vertices
+// written are the same, bit for bit (tested against the old code on every kind of layer).
+struct VtxCache { uint32_t gen = 0; uint8_t code = 0, lit = 0; float rawY = 0; Vtx v{}; float nx = 0, ny = 0, nz = 0; uint32_t rgb = 0; };
+struct TilePoly { int n; Vtx p[12]; };
+constexpr size_t kTilePolys = 256;
 void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
     if (!L.mesh || L.mesh->v.empty()) return;
     const double now = ModelTime(L);
@@ -2852,8 +2994,12 @@ void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
         while (f < L.frames - 1 && t >= L.endMs[size_t(f)]) f++;
         du = float(f % L.cols) * L.u1; dv = float(f / L.cols) * L.v1;
     }
-    std::vector<Vtx> out;
-    out.reserve(nv);
+    thread_local std::vector<Vtx> outBuf;       // kept: grown, never cleared
+    thread_local std::vector<VtxCache> cacheBuf;
+    thread_local uint32_t cacheGen = 0;
+    std::vector<Vtx>& out = outBuf;
+    size_t nOut = 0;
+    if (out.size() < 3000) out.resize(3000);
     // "wave" (each vertex's y bob, out of step by waveStep per OBJ vertex) and the uv scroll (LayerDef)
     const double wph = 6.283185307179586 * std::fmod(now / double(L.waveT), 1.0), wstep = double(L.waveStep) * 0.017453292519943295;
     const float scU = float(std::fmod(double(L.uvSU) * now, 1.0)), scV = float(std::fmod(double(L.uvSV) * now, 1.0));
@@ -2887,8 +3033,10 @@ void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
     }
     int side = L.twoSided ? 0 : 1;   // the triangle's side drawn: 1 front, -1 back, 0 both (camera unknown)
     auto emit = [&](const Vtx& a, const Vtx& b, const Vtx& c) {
-        if (side >= 0) { out.push_back(a); out.push_back(c); out.push_back(b); }   // the game's winding
-        if (side <= 0) { out.push_back(a); out.push_back(b); out.push_back(c); }
+        if (nOut + 6 > out.size()) out.resize(out.size() * 2);
+        Vtx* w = out.data() + nOut;
+        if (side >= 0) { w[0] = a; w[1] = c; w[2] = b; w += 3; nOut += 3; }   // the game's winding
+        if (side <= 0) { w[0] = a; w[1] = b; w[2] = c; nOut += 3; }
     };
     auto putF = [&](const Vtx& a0, const Vtx& b0, const Vtx& c0) {
         if (!L.floorCut || (a0.y >= 0.f && b0.y >= 0.f && c0.y >= 0.f)) { emit(a0, b0, c0); return; }
@@ -2921,12 +3069,12 @@ void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
     };
     // tiling (2026-12-08): the atlas page can't repeat a picture, so a triangle whose uvs cross whole numbers is
     // cut along those lines (u, then v) and each piece's uvs folded back into one copy of the picture
-    struct Poly { Vtx p[12]; int n = 0; };
-    thread_local std::vector<Poly> tq;
-    auto split = [](const Poly& in, int ax, float line, Poly& lo, Poly& hi) {
+    thread_local std::vector<TilePoly> tq;
+    if (L.tile && tq.size() < kTilePolys + 1) tq.resize(kTilePolys + 1);   // (+ 1: the piece being cut off)
+    auto split = [](const TilePoly& in, int ax, float line, TilePoly& lo, TilePoly& hi) {
         lo.n = hi.n = 0;
         for (int c = 0; c < in.n; c++) {
-            const Vtx &a = in.p[c], &b = in.p[(c + 1) % in.n];
+            const Vtx &a = in.p[c], &b = in.p[c + 1 < in.n ? c + 1 : 0];
             const float av = ax ? a.v : a.u, bv = ax ? b.v : b.u;
             if (av < line) { if (lo.n < 12) lo.p[lo.n++] = a; } else if (hi.n < 12) hi.p[hi.n++] = a;
             if ((av < line) != (bv < line)) {
@@ -2937,122 +3085,208 @@ void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
             }
         }
     };
-    auto putTiled = [&](const Vtx* t) {
-        tq.clear();
-        Poly p0; p0.n = 3; p0.p[0] = t[0]; p0.p[1] = t[1]; p0.p[2] = t[2];
-        tq.push_back(p0);
+    auto fold = [&](Vtx* p, int np) {   // a piece's uvs into one copy of the picture
+        float cu = 0, cv = 0;
+        for (int c = 0; c < np; c++) { cu += p[c].u; cv += p[c].v; }
+        const float fu = std::floor(cu / float(np)), fv = std::floor(cv / float(np));
+        for (int c = 0; c < np; c++) {
+            Vtx& v = p[c];
+            v.u = L.mbu + std::max(L.mhu, std::min(L.msu - L.mhu, (v.u - fu) * L.msu)) + du;
+            v.v = L.mbv + std::max(L.mhv, std::min(L.msv - L.mhv, (v.v - fv) * L.msv)) + dv;
+        }
+    };
+    auto putTiled = [&](Vtx* t) {
+        auto crosses = [](float a, float b, float c) {   // a whole number inside its range (as the cut's test below)
+            const float mn = std::min(std::min(a, b), c), mx = std::max(std::max(a, b), c);
+            return std::floor(mn) + 1.f < mx - 1e-5f;
+        };
+        if (!crosses(t[0].u, t[1].u, t[2].u) && !crosses(t[0].v, t[1].v, t[2].v)) {   // most: nothing to cut
+            fold(t, 3);
+            put(t[0], t[1], t[2]);
+            return;
+        }
+        size_t nq = 1;
+        tq[0].n = 3; tq[0].p[0] = t[0]; tq[0].p[1] = t[1]; tq[0].p[2] = t[2];
         for (int ax = 0; ax < 2; ax++)
-            for (size_t k = 0; k < tq.size();) {
+            for (size_t k = 0; k < nq; k++) {
                 float mn = 1e30f, mx = -1e30f;
                 for (int c = 0; c < tq[k].n; c++) { const float a = ax ? tq[k].p[c].v : tq[k].p[c].u; mn = std::min(mn, a); mx = std::max(mx, a); }
                 const float line = std::floor(mn) + 1.f;
-                if (line < mx - 1e-5f && tq.size() < 256) {
-                    Poly lo, hi;
-                    split(tq[k], ax, line, lo, hi);
-                    tq[k] = lo;
-                    if (hi.n >= 3) tq.push_back(hi);
+                if (line < mx - 1e-5f && nq < kTilePolys) {
+                    TilePoly lo;
+                    split(tq[k], ax, line, lo, tq[nq]);
+                    tq[k].n = lo.n;
+                    for (int c = 0; c < lo.n; c++) tq[k].p[c] = lo.p[c];
+                    if (tq[nq].n >= 3) nq++;
                 }
-                k++;
             }
-        for (Poly& q : tq) {
+        for (size_t k = 0; k < nq; k++) {
+            TilePoly& q = tq[k];
             if (q.n < 3) continue;
-            float cu = 0, cv = 0;
-            for (int c = 0; c < q.n; c++) { cu += q.p[c].u; cv += q.p[c].v; }
-            const float fu = std::floor(cu / float(q.n)), fv = std::floor(cv / float(q.n));
-            for (int c = 0; c < q.n; c++) {
-                Vtx& v = q.p[c];
-                v.u = L.mbu + std::max(L.mhu, std::min(L.msu - L.mhu, (v.u - fu) * L.msu)) + du;
-                v.v = L.mbv + std::max(L.mhv, std::min(L.msv - L.mhv, (v.v - fv) * L.msv)) + dv;
-            }
+            fold(q.p, q.n);
             for (int c = 1; c + 1 < q.n; c++) put(q.p[0], q.p[c], q.p[c + 1]);
         }
     };
+    // one OBJ vertex = one entry (blended shapes: per corner, their partners are paired by corner - unless WeldMesh matched
+    // the corners in every shape)
+    const bool blend = nPer && poseF > 0.f, byVi = (!blend || L.mesh->blendVi) && L.mesh->nvi > 0;
+    if (byVi && cacheBuf.size() < size_t(L.mesh->nvi)) cacheBuf.resize(size_t(L.mesh->nvi));
+    if (++cacheGen == 0) { for (VtxCache& c : cacheBuf) c.gen = 0; cacheGen = 1; }
+    const uint32_t gen = cacheGen;
+    VtxCache* const cache = cacheBuf.data();
+    VtxCache own[3];
+    enum : uint8_t { kBehind = 1, kLeft = 2, kRight = 4, kDown = 8, kUp = 16 };
+    // the point lights that can reach it (its bounding ball; "wave" / zoomGrow move points out of that: all of them)
+    thread_local std::vector<const NLight*> pts;
+    pts.clear();
+    if (lt > 0.f && !g_mPts.empty()) {
+        const bool ball = L.wave == 0.f && L.zoomGrow <= 0.f;
+        const float R = std::sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2] + A[4] * A[4] + A[5] * A[5] + A[6] * A[6] + A[8] * A[8] + A[9] * A[9] + A[10] * A[10]) *
+                        std::max(std::fabs(L.msx), std::max(std::fabs(L.msy), std::fabs(L.msz))) * L.mesh->rad * 1.001f + 1.f;
+        for (const NLight& p : g_mPts) {
+            const float dx = p.x - A[3] - shx, dy = p.y - A[7] - shy, dz = p.z - A[11], far1 = (p.rad + R) * 1.001f;
+            if (!ball || dx * dx + dy * dy + dz * dz <= far1 * far1) pts.push_back(&p);
+        }
+    }
+    auto place = [&](VtxCache& e, const MeshVtx& m) {   // its world place, which sides of the screen it is past
+        // the stretch (scaleX / Y / Z) in the model's own space; its normals by the inverse stretch
+        float mx = m.x * L.msx, mz = m.z * L.msz, my = (L.wave != 0.f ? m.y + L.wave * float(std::sin(wph + wstep * double(m.vi))) : m.y) * L.msy;
+        e.rawY = my;
+        if (L.zoomGrowZ) { mx = L.zoomGrowX + (mx - L.zoomGrowX) * gkx; my = L.zoomGrowY + (my - L.zoomGrowY) * gky; mz = L.zoomGrowAtZ + (mz - L.zoomGrowAtZ) * gkz; }
+        else if (gkx != 1.f) { mx = L.zoomGrowX + (mx - L.zoomGrowX) * gkx; my = L.zoomGrowY + (my - L.zoomGrowY) * gky; }
+        Vtx& v = e.v;
+        v.x = A[0] * mx + A[1] * my + A[2] * mz + A[3] + shx;
+        v.y = A[4] * mx + A[5] * my + A[6] * mz + A[7] + shy;
+        v.z = A[8] * mx + A[9] * my + A[10] * mz + A[11];
+        e.code = 0; e.lit = 0;
+        if (g_mcam.on) {
+            const float* c = g_mcam.m;
+            const float cw = v.x * c[3] + v.y * c[7] + v.z * c[11] + c[15], lim = cw * 1.1f;   // (a little past the edges)
+            const float cx = v.x * c[0] + v.y * c[4] + v.z * c[8] + c[12], cy = v.x * c[1] + v.y * c[5] + v.z * c[9] + c[13];
+            e.code = uint8_t((cw <= 0.f ? kBehind : 0) | (cx < -lim ? kLeft : 0) | (cx > lim ? kRight : 0) | (cy < -lim ? kDown : 0) | (cy > lim ? kUp : 0));
+        }
+    };
+    auto shade = [&](VtxCache& e, const MeshVtx& m) {   // its normal, colour, haze (kept while the corner's normal / colour are the same)
+        if (e.lit && e.rgb == m.rgb && memcmp(&e.nx, &m.nx, 4) == 0 && memcmp(&e.ny, &m.ny, 4) == 0 && memcmp(&e.nz, &m.nz, 4) == 0) return;
+        e.lit = 1; e.rgb = m.rgb; e.nx = m.nx; e.ny = m.ny; e.nz = m.nz;
+        const float myRaw = e.rawY;
+        Vtx& v = e.v;
+        const float mnx = m.nx / L.msx, mny = m.ny / L.msy, mnz = m.nz / L.msz;
+        float nx = A[0] * mnx + A[1] * mny + A[2] * mnz, ny = A[4] * mnx + A[5] * mny + A[6] * mnz, nz = A[8] * mnx + A[9] * mny + A[10] * mnz;
+        { const float nl = std::sqrt(nx * nx + ny * ny + nz * nz); if (nl > 1e-12f) { nx /= nl; ny /= nl; nz /= nl; } }
+        v.nx = nx; v.ny = ny; v.nz = nz;
+        float l[3] = {1.f, 1.f, 1.f};
+        if (lt > 0.f) {
+            float c3[3] = {0, 0, 0};
+            if (!L.baked) {
+                c3[0] = g_mAmb[0]; c3[1] = g_mAmb[1]; c3[2] = g_mAmb[2];
+                for (const KeyDir& kd : g_mKeys) {
+                    const float d = std::max(0.f, nx * kd.x + ny * kd.y + nz * kd.z);
+                    c3[0] += d * kd.r; c3[1] += d * kd.g; c3[2] += d * kd.b;
+                }
+            } else { c3[0] = c3[1] = c3[2] = 1.f; }
+            for (const NLight* pp : pts) {
+                const NLight& p = *pp;
+                const float dx = p.x - v.x, dy = p.y - v.y, dz = p.z - v.z, dd = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dd >= p.rad || dd < 1e-3f) continue;
+                const float a = (1.f - dd / p.rad) * (1.f - dd / p.rad) * std::max(0.f, (nx * dx + ny * dy + nz * dz) / dd);
+                c3[0] += a * p.r; c3[1] += a * p.g; c3[2] += a * p.b;
+            }
+            for (int q = 0; q < 3; q++) l[q] = std::min(1.6f, (1.f - lt) + lt * c3[q]);
+        }
+        const uint32_t base = m.rgb;
+        auto ch = [&](int sft, float f) { return uint32_t(std::min(255.f, float((base >> sft) & 255) * float((L.rgb >> sft) & 255) / 255.f * f * pulseF)) << sft; };
+        v.col = L.alpha << 24 | ch(16, l[0]) | ch(8, l[1]) | ch(0, l[2]);
+        if (gDark > 0.f) {   // zoomDark: towards the colour by the vertex's own (ungrown) height
+            const float s = L.zoomDarkTo > L.zoomDarkFrom ? std::max(0.f, std::min(1.f, (myRaw - L.zoomDarkFrom) / (L.zoomDarkTo - L.zoomDarkFrom))) : 1.f;
+            const float a = gDark * s * s * (3.f - 2.f * s);
+            auto mixc = [&](int sft) { const float c0 = float((v.col >> sft) & 255), c1 = float((uint32_t(L.zoomDark) >> sft) & 255); return uint32_t(c0 + (c1 - c0) * a) << sft; };
+            v.col = (v.col & 0xFF000000u) | mixc(16) | mixc(8) | mixc(0);
+        }
+        v.pad = L.mark;
+        HazeVtx(v);
+    };
+    // the screen's edges in the model's own space (a, b, c, d: a x + b y + c z + d > 0 = past that edge; [4] = in front of
+    // the camera), for the boxes. Only when the vertices are the plain M x point.
+    const size_t perBox = kBoxTris * 3;
+    const bool boxes = g_mcam.on && !blend && L.wave == 0.f && !L.zoomGrowZ && gkx == 1.f && L.mesh->boxes.size() * perBox >= nv;
+    float pl[5][4], err[5];
+    if (boxes) {
+        const float* c = g_mcam.m;
+        for (int e = 0; e < 5; e++) {
+            float w[4];
+            for (int q = 0; q < 4; q++) {
+                const float cw = c[q * 4 + 3], cx = c[q * 4], cy = c[q * 4 + 1];
+                w[q] = e == 4 ? cw : (e == 0 ? -cx : e == 1 ? cx : e == 2 ? -cy : cy) - 1.1f * cw;
+            }
+            pl[e][0] = (w[0] * A[0] + w[1] * A[4] + w[2] * A[8]) * L.msx;
+            pl[e][1] = (w[0] * A[1] + w[1] * A[5] + w[2] * A[9]) * L.msy;
+            pl[e][2] = (w[0] * A[2] + w[1] * A[6] + w[2] * A[10]) * L.msz;
+            const float tx = A[3] + shx, ty = A[7] + shy, tz = A[11];
+            pl[e][3] = w[0] * tx + w[1] * ty + w[2] * tz + w[3];
+            // far more than the rounding of the sums here and of the per-vertex test: a box is only skipped when it is clear
+            err[e] = 1e-4f * (std::fabs(w[0] * tx) + std::fabs(w[1] * ty) + std::fabs(w[2] * tz) + std::fabs(w[3]) +
+                              (std::fabs(w[0]) + std::fabs(w[1]) + std::fabs(w[2])) * L.mesh->rad *
+                              (std::fabs(A[0]) + std::fabs(A[1]) + std::fabs(A[2]) + std::fabs(A[4]) + std::fabs(A[5]) + std::fabs(A[6]) + std::fabs(A[8]) + std::fabs(A[9]) + std::fabs(A[10])) *
+                              std::max(std::fabs(L.msx), std::max(std::fabs(L.msy), std::fabs(L.msz))));
+        }
+    }
+    auto boxOff = [&](const MeshBox& b) {
+        auto range = [&](int e, bool hi) {   // the smallest (largest) value over the box
+            float s = pl[e][3];
+            for (int q = 0; q < 3; q++) s += pl[e][q] * ((pl[e][q] > 0.f) == hi ? b.hi[q] : b.lo[q]);
+            return s;
+        };
+        if (range(4, true) < -err[4]) return true;    // all behind the camera
+        if (range(4, false) <= err[4]) return false;  // some of it is
+        for (int e = 0; e < 4; e++) if (range(e, false) > err[e]) return true;
+        return false;
+    };
     for (size_t i = 0; i + 2 < nv; i += 3) {
-        if (L.mesh->v[i].fr != pose) continue;
-        Vtx t[3];
+        if (boxes && i % perBox == 0 && boxOff(L.mesh->boxes[i / perBox])) { i += perBox - 3; continue; }
+        const MeshVtx* mv = &L.mesh->v[i];
+        if (mv[0].fr != pose) continue;
         MeshVtx tm[3];
-        float rawY[3];
-        for (int c = 0; c < 3; c++) {
-            MeshVtx& m = tm[c];
-            m = L.mesh->v[i + size_t(c)];
-            if (nPer && poseF > 0.f) {
+        if (blend) {
+            for (int c = 0; c < 3; c++) {
+                MeshVtx& m = tm[c];
+                m = mv[c];
                 const MeshVtx& m2 = L.mesh->v[size_t((long long)(i + size_t(c)) + nextOff)];
                 m.x += (m2.x - m.x) * poseF; m.y += (m2.y - m.y) * poseF; m.z += (m2.z - m.z) * poseF;
                 m.nx += (m2.nx - m.nx) * poseF; m.ny += (m2.ny - m.ny) * poseF; m.nz += (m2.nz - m.nz) * poseF;
             }
-            Vtx& v = t[c];
-            // the stretch (scaleX / Y / Z) in the model's own space; its normals by the inverse stretch
-            float mx = m.x * L.msx, mz = m.z * L.msz, my = (L.wave != 0.f ? m.y + L.wave * float(std::sin(wph + wstep * double(m.vi))) : m.y) * L.msy;
-            rawY[c] = my;
-            if (L.zoomGrowZ) { mx = L.zoomGrowX + (mx - L.zoomGrowX) * gkx; my = L.zoomGrowY + (my - L.zoomGrowY) * gky; mz = L.zoomGrowAtZ + (mz - L.zoomGrowAtZ) * gkz; }
-            else if (gkx != 1.f) { mx = L.zoomGrowX + (mx - L.zoomGrowX) * gkx; my = L.zoomGrowY + (my - L.zoomGrowY) * gky; }
-            v.x = A[0] * mx + A[1] * my + A[2] * mz + A[3] + shx;
-            v.y = A[4] * mx + A[5] * my + A[6] * mz + A[7] + shy;
-            v.z = A[8] * mx + A[9] * my + A[10] * mz + A[11];
+            mv = tm;
         }
-        if (g_mcam.on) {   // facing away / off screen: not lit, not drawn, not counted
-            const Vtx &a = t[0], &b = t[1], &c = t[2];
+        VtxCache* e[3];
+        for (int c = 0; c < 3; c++) {
+            e[c] = byVi ? &cache[mv[c].vi] : &own[c];
+            if (!byVi || e[c]->gen != gen) { place(*e[c], mv[c]); e[c]->gen = gen; }
+        }
+        if (g_mcam.on) {   // off screen / facing away: not lit, not drawn, not counted
+            const int all = e[0]->code & e[1]->code & e[2]->code, any = e[0]->code | e[1]->code | e[2]->code;
+            if ((all & kBehind) || (!(any & kBehind) && all)) continue;
+            const Vtx &a = e[0]->v, &b = e[1]->v, &c = e[2]->v;
             const float ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, wx = c.x - a.x, wy = c.y - a.y, wz = c.z - a.z;
             const float dd = (uy * wz - uz * wy) * (g_mcam.eye[0] - a.x) + (uz * wx - ux * wz) * (g_mcam.eye[1] - a.y) + (ux * wy - uy * wx) * (g_mcam.eye[2] - a.z);
             if (dd == 0.f || (dd < 0.f && !L.twoSided)) continue;
             if (L.twoSided) side = dd > 0.f ? 1 : -1;
-            int l = 0, r = 0, up = 0, dn = 0, bh = 0;
-            for (const Vtx& v : t) {
-                const float* m = g_mcam.m;
-                const float cw = v.x * m[3] + v.y * m[7] + v.z * m[11] + m[15], lim = cw * 1.1f;   // (a little past the edges)
-                const float cx = v.x * m[0] + v.y * m[4] + v.z * m[8] + m[12], cy = v.x * m[1] + v.y * m[5] + v.z * m[9] + m[13];
-                bh += cw <= 0.f; l += cx < -lim; r += cx > lim; dn += cy < -lim; up += cy > lim;
-            }
-            if (bh == 3 || (!bh && (l == 3 || r == 3 || up == 3 || dn == 3))) continue;
         }
+        Vtx t[3];
         for (int c = 0; c < 3; c++) {
-            const MeshVtx& m = tm[c];
-            const float myRaw = rawY[c];
-            Vtx& v = t[c];
-            const float mnx = m.nx / L.msx, mny = m.ny / L.msy, mnz = m.nz / L.msz;
-            float nx = A[0] * mnx + A[1] * mny + A[2] * mnz, ny = A[4] * mnx + A[5] * mny + A[6] * mnz, nz = A[8] * mnx + A[9] * mny + A[10] * mnz;
-            { const float nl = std::sqrt(nx * nx + ny * ny + nz * nz); if (nl > 1e-12f) { nx /= nl; ny /= nl; nz /= nl; } }
-            v.nx = nx; v.ny = ny; v.nz = nz;
-            if (L.tile) { v.u = m.ru + scU; v.v = m.rv + scV; } else { v.u = m.u + du; v.v = m.v + dv; }
-            float l[3] = {1.f, 1.f, 1.f};
-            if (lt > 0.f) {
-                float c3[3] = {0, 0, 0};
-                if (!L.baked) {
-                    c3[0] = g_mAmb[0]; c3[1] = g_mAmb[1]; c3[2] = g_mAmb[2];
-                    for (const KeyDir& kd : g_mKeys) {
-                        const float d = std::max(0.f, nx * kd.x + ny * kd.y + nz * kd.z);
-                        c3[0] += d * kd.r; c3[1] += d * kd.g; c3[2] += d * kd.b;
-                    }
-                } else { c3[0] = c3[1] = c3[2] = 1.f; }
-                for (const NLight& p : g_mPts) {
-                    const float dx = p.x - v.x, dy = p.y - v.y, dz = p.z - v.z, dd = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    if (dd >= p.rad || dd < 1e-3f) continue;
-                    const float a = (1.f - dd / p.rad) * (1.f - dd / p.rad) * std::max(0.f, (nx * dx + ny * dy + nz * dz) / dd);
-                    c3[0] += a * p.r; c3[1] += a * p.g; c3[2] += a * p.b;
-                }
-                for (int q = 0; q < 3; q++) l[q] = std::min(1.6f, (1.f - lt) + lt * c3[q]);
-            }
-            const uint32_t base = m.rgb;
-            auto ch = [&](int sft, float f) { return uint32_t(std::min(255.f, float((base >> sft) & 255) * float((L.rgb >> sft) & 255) / 255.f * f * pulseF)) << sft; };
-            v.col = L.alpha << 24 | ch(16, l[0]) | ch(8, l[1]) | ch(0, l[2]);
-            if (gDark > 0.f) {   // zoomDark: towards the colour by the vertex's own (ungrown) height
-                const float s = L.zoomDarkTo > L.zoomDarkFrom ? std::max(0.f, std::min(1.f, (myRaw - L.zoomDarkFrom) / (L.zoomDarkTo - L.zoomDarkFrom))) : 1.f;
-                const float a = gDark * s * s * (3.f - 2.f * s);
-                auto mixc = [&](int sft) { const float c0 = float((v.col >> sft) & 255), c1 = float((uint32_t(L.zoomDark) >> sft) & 255); return uint32_t(c0 + (c1 - c0) * a) << sft; };
-                v.col = (v.col & 0xFF000000u) | mixc(16) | mixc(8) | mixc(0);
-            }
-            v.pad = L.mark;
-            HazeVtx(v);
+            const MeshVtx& m = mv[c];
+            shade(*e[c], m);
+            t[c] = e[c]->v;
+            if (L.tile) { t[c].u = m.ru + scU; t[c].v = m.rv + scV; } else { t[c].u = m.u + du; t[c].v = m.v + dv; }
         }
         if (L.tile) putTiled(t); else put(t[0], t[1], t[2]);
     }
-    if (int(out.size()) > g_mVtxLeft) {
+    if (int(nOut) > g_mVtxLeft) {
         static DWORD lastLog2 = 0;
-        if (GetTickCount() - lastLog2 > 10000) { lastLog2 = GetTickCount(); Logf("customstage: models over the %d vertices a frame: \"%s\" (%zu vertices) not drawn", g_mVtxMax, L.label.c_str(), out.size()); }
+        if (GetTickCount() - lastLog2 > 10000) { lastLog2 = GetTickCount(); Logf("customstage: models over the %d vertices a frame: \"%s\" (%zu vertices) not drawn", g_mVtxMax, L.label.c_str(), nOut); }
         return;
     }
-    g_mVtxLeft -= int(out.size());
-    if (out.empty()) return;
+    g_mVtxLeft -= int(nOut);
+    if (!nOut) return;
     // Depth (2026-12-06, found by logging the D3D11 depth-stencil state at the ring's draws, shaderfx): state 8
     // picks it - 0 = depth off, 1 = test + write (LESS_EQUAL), 2 = test, no write (what Setup gives every layer),
     // 3 / 4 = test + write with stencil; state 9 (PVR list type) does not change it. Solid models (full opacity)
@@ -3066,20 +3300,66 @@ void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
     if (L.depthTest) StateE(o, n, 9, 2);
     if (depthMode != 2) StateE(o, n, 8, depthMode);
     constexpr size_t kChunk = 3000;   // vertices per draw
-    for (size_t at = 0; at < out.size(); at += kChunk) {
-        const size_t cnt = std::min(kChunk, out.size() - at);
+    for (size_t at = 0; at < nOut; at += kChunk) {
+        const size_t cnt = std::min(kChunk, nOut - at);
         Cmd(o, n, kDrawKind, out.data() + at, uint32_t(cnt * sizeof(Vtx)), uint32_t(cnt), L.tex);
     }
     if (L.depthTest) StateE(o, n, 9, 1);
     if (depthMode != 2) StateE(o, n, 8, 2);
     if (L.additive) StateE(o, n, 1, 0x32);
 }
+// Where the stage's time goes: party.ini [debug] stageProf=1 -> every 10 s the parts of Rewrite and the ten costliest
+// layers in the log (2026-12-25; draw thread only)
+struct StageProf {
+    enum { kPre, kFx, kLights, kLayers, kInner, kShadow, kDraw, kParts };
+    bool on = false; ULONGLONG readAt = 0, since = 0; double part[kParts] = {}; int calls = 0;
+    struct Lay { double ms = 0; long long bytes = 0; int n = 0; char name[40] = {}; } lay[512];
+} g_prof;
+void ProfTick() {
+    StageProf& P = g_prof;
+    const ULONGLONG now = GetTickCount64();
+    if (now - P.readAt > 1000) {
+        P.readAt = now;
+        const bool on = !input::IniPath().empty() && GetPrivateProfileIntW(L"debug", L"stageProf", 0, input::IniPath().c_str()) != 0;
+        if (on != P.on) { P = StageProf{}; P.on = on; P.readAt = P.since = now; }
+    }
+    if (!P.on) return;
+    P.calls++;
+    if (now - P.since < 10000) return;
+    const double c = P.calls;
+    Logf("stageprof: %d calls, ms a call: scan %.3f, effects %.3f, lights %.3f, layers %.3f, all of the rewrite %.3f, shadow walls %.3f, stage data %.3f", P.calls,
+         P.part[0] / c, P.part[1] / c, P.part[2] / c, P.part[3] / c, P.part[4] / c, P.part[5] / c, P.part[6] / c);
+    for (int k = 0; k < 10; k++) {
+        int b = -1;
+        for (int i = 0; i < 512; i++) if (P.lay[i].n && (b < 0 || P.lay[i].ms > P.lay[b].ms)) b = i;
+        if (b < 0) break;
+        Logf("stageprof:   %.3f ms, %lld KB a call: %s", P.lay[b].ms / c, P.lay[b].bytes / P.calls / 1024, P.lay[b].name);
+        P.lay[b] = StageProf::Lay{};
+    }
+    const bool on = P.on; const ULONGLONG r = P.readAt;
+    P = StageProf{}; P.on = on; P.readAt = r; P.since = now;
+}
 void EmitLayerIn(std::vector<uint8_t>& o, int& n, const DrawLayer& L, float p00);
 void EmitLayer(std::vector<uint8_t>& o, int& n, const DrawLayer& L, float p00) {
     if (L.platform && PlatformsHidden()) return;   // (Hero Clash, Platforms OFF on the stage selector)
+    uint32_t vt = 0, vw = 0, vh = 0;
+    if (L.video && videolayer::Now(*L.video, &vt, &vw, &vh)) {   // the film's own texture, whole, in place of the still picture
+        DrawLayer V = L;
+        V.video = nullptr; V.tex = vt; V.bu = V.bv = 0.f; V.u1 = V.v1 = 1.f; V.frames = 1; V.hu = 0.5f / vw; V.hv = 0.5f / vh;
+        if (V.mesh) { V.tile = true; V.mbu = V.mbv = 0.f; V.msu = V.msv = 1.f; V.mhu = V.hu; V.mhv = V.hv; }   // (a model: its raw uvs, folded into the film)
+        EmitLayer(o, n, V, p00);
+        return;
+    }
     const float amt = g_haze.amt;
     if (L.noHaze) g_haze.amt = 0.f;   // (this layer only)
+    const double p0 = g_prof.on ? QpcMs() : 0;
+    const size_t s0 = o.size();
     if (L.mesh) EmitModel(o, n, L); else EmitLayerIn(o, n, L, p00);
+    if (g_prof.on) {
+        const double ms = QpcMs() - p0;
+        g_prof.part[StageProf::kLayers] += ms;
+        if (L.src >= 0 && L.src < 512) { StageProf::Lay& q = g_prof.lay[L.src]; q.ms += ms; q.bytes += (long long)(o.size() - s0); q.n++; snprintf(q.name, sizeof(q.name), "%d %s%s", L.src, L.mesh ? "model " : "", L.label.c_str()); }
+    }
     g_haze.amt = amt;
 }
 void EmitLayerIn(std::vector<uint8_t>& o, int& n, const DrawLayer& L, float p00) {
@@ -3315,7 +3595,7 @@ bool SpriteTile(uint32_t kind, uint32_t tex) { return kind == 0x4000 && tex >= 0
 }  // namespace
 
 void SetDir(const std::wstring& gameDir) { g_gameDir = gameDir; }
-void SetLog(void (*log)(const char*)) { g_log = log; }
+void SetLog(void (*log)(const char*)) { g_log = log; videolayer::SetLog(log); }
 void SetMatchStage(const std::string& id) {
     AcquireSRWLockExclusive(&g_cfgLock);
     bool changed = g_match != id;
@@ -3393,6 +3673,7 @@ DWORD WINAPI ListThread(void*) {
             Entry e;
             e.id = id; e.name = def.name.empty() ? id : def.name; e.base = def.base; e.music = def.music; e.plays = def.plays; e.tabs = def.tabs; e.maxWidth = def.maxWidth; e.stageWidth = def.stageWidth; e.stageCenter = def.stageCenter;
             e.floors = def.fbOn; e.cycle = def.cycle; e.cycleList = def.cycleList;
+            e.traits = drset::StageTraits(id, text);   // (Danger Room filters)
             e.floorN = def.fbOn && !def.cycle ? def.fbFloors + 1 : 1;
             if (e.floorN > 1) { e.floorThumb.resize(size_t(e.floorN)); e.floorThumbOn.resize(size_t(e.floorN)); e.floorThumbOff.resize(size_t(e.floorN)); }
             // thumbnail: scaled to 256 x 144, then converted to R,G,B,A bytes LAST (TheSplitScreenGuy 2026-12-05: the custom
@@ -3543,6 +3824,7 @@ bool ReadSignals(Signals* s) {   // (no C++ objects here: __try)
 // Game thread: the round's state for the triggers, and the lights as their effects have them.
 struct TrigRun {
     const DrawStage* d = nullptr;
+    LONG serial = 0;                 // g_stageSerial it belongs to
     bool armed = true;               // a round is coming: its start = the timer's fraction first moving
     double roundMs = -1;             // NowMs at the fight's start (-1: not started)
     int minTimer = 999, startTimer = 99, lastFrac = -1, lastHyper = 0, kos = 0, hypers = 0;
@@ -3551,21 +3833,22 @@ struct TrigRun {
     float fight = 0.f;             // how far the fight is (0..1, "fight": only goes up)
     double nextRand[kMaxTrig] = {};
     int nearHyp[kMaxTrig] = {};   // "hyper" + "near": the hyper count it last fired on (once per hyper)
-    std::vector<stagelight::Light> lit;   // the lights last handed to stagelight (trigger effects on them)
     std::map<int, double> played;          // one-shot sounds: (trigger x 32 + effect) -> the fire time it played for
-    bool litOn = false;
     float lastCam = 0.f; bool camValid = false;   // "camera": the camera x last frame
-} g_run;
+} g_runs[kKeys];
+TrigRun& Run() { return g_runs[t_key]; }
+std::vector<stagelight::Light> g_lit;   // the lights last handed to stagelight (trigger effects on them)
+bool g_litOn = false;
 const DrawStage* g_applied = nullptr;   // the stage whose lighting override is in force (TakeSnapshot)
 // When each fighter last went down (+0x05 = 3 on the floor: "atLanding" picks the latest). Game thread, every frame.
 void TrackLying(double now) {
-    static bool was[6] = {};
+    bool (&was)[6] = Cell().lieWas;
     __try {
         const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
         for (int k = 0; st && k < 6; k++) {
             const uintptr_t r = st + 0x3DB8 + size_t(k) * 0x738;
             const bool lie = *reinterpret_cast<uint8_t*>(r) && *reinterpret_cast<uint8_t*>(r + 5) == 3 && *reinterpret_cast<float*>(r + 0x54) < 1.f;
-            if (lie && !was[k]) g_lieAt[k] = now;
+            if (lie && !was[k]) Cell().lieAt[k] = now;
             was[k] = lie;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -3579,7 +3862,7 @@ float LandingX() {
             const uintptr_t r = st + 0x3DB8 + size_t(k) * 0x738;
             if (!*reinterpret_cast<uint8_t*>(r)) continue;
             const float fx = *reinterpret_cast<float*>(r + 0x50), fy = *reinterpret_cast<float*>(r + 0x54);
-            if (fy < 1.f && fx > -1e5f && fx < 1e5f && (best < 0 || g_lieAt[k] > g_lieAt[best])) { best = k; x = fx; }
+            if (fy < 1.f && fx > -1e5f && fx < 1e5f && (best < 0 || Cell().lieAt[k] > Cell().lieAt[best])) { best = k; x = fx; }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 1e9f; }
     return x;
@@ -3613,9 +3896,9 @@ bool FighterNear(float x, float r) {
     return false;
 }
 void FireTrig(const DrawStage& d, int i, double at, const char* why) {
-    g_fire[i] = at;
-    g_fireX[i] = 1e9f;
-    if (!strcmp(why, "knockdown")) g_fireX[i] = LandingX();   // ("atLanding" layers come up under that fighter)
+    Cell().fire[i] = at;
+    Cell().fireX[i] = 1e9f;
+    if (!strcmp(why, "knockdown")) Cell().fireX[i] = LandingX();   // ("atLanding" layers come up under that fighter)
     const TrigDef& t = d.trig[size_t(i)];
     Logf("customstage: trigger %d \"%s\" fired (%s)", i + 1, t.name.c_str(), why);
     if (t.pick.empty()) return;
@@ -3623,20 +3906,22 @@ void FireTrig(const DrawStage& d, int i, double at, const char* why) {
     // the scene it shows); right after a round's re-arm nothing has fired, so any member
     int last = -1, cand[kMaxTrig], n = 0;
     for (size_t q = 0; q < d.trig.size(); q++)
-        if (d.trig[q].group == t.pick && int(q) != i && g_fire[q] >= 0 && (last < 0 || g_fire[q] > g_fire[size_t(last)])) last = int(q);
+        if (d.trig[q].group == t.pick && int(q) != i && Cell().fire[q] >= 0 && (last < 0 || Cell().fire[q] > Cell().fire[size_t(last)])) last = int(q);
     for (size_t q = 0; q < d.trig.size() && n < kMaxTrig; q++)
         if (d.trig[q].group == t.pick && int(q) != i && int(q) != last) cand[n++] = int(q);
     if (n == 0) { Logf("customstage: trigger \"%s\": no other member of group \"%s\" to pick", t.name.c_str(), t.pick.c_str()); return; }
     const int j = cand[rand() % n];
     if (d.trig[size_t(j)].pick.empty()) FireTrig(d, j, at, "picked");
-    else { g_fire[j] = at; Logf("customstage: trigger %d \"%s\" fired (picked)", j + 1, d.trig[size_t(j)].name.c_str()); }
+    else { Cell().fire[j] = at; Logf("customstage: trigger %d \"%s\" fired (picked)", j + 1, d.trig[size_t(j)].name.c_str()); }
 }
-// The breaking floor's round state (game thread; g_fbFloor / g_fbFalling / g_fbYp for the draw thread).
+// The breaking floor's round state (game thread; Cell().fbFloor / Cell().fbFalling / Cell().fbYp for the draw thread).
 struct FloorRun {
     int hits = 0; double lastHit = -1e9; bool pending = false; double pendingAt = 0, fallAt = 0, landAt = 0; bool lastLand = false;   // landAt: no fall (below): when "Floor landed" comes
+    uint32_t stood = 0;   // heroes (bits) that were on the floor during this fall (ReadFall)
     int floor = 0; bool falling = false, settle = false; float yp = 0.f, lift = 1.f;   // now (RunFloorBreakNow); settle: the camera's ease to the floor
     LONG pubFloor = 0, pubFalling = 0; float pubYp = 0.f, pubLift = 1.f;       // what the draw thread gets next frame
-} g_fbr;
+} g_fbrs[kKeys];
+FloorRun& Fbr() { return g_fbrs[t_key]; }
 // Danger Room START FLOOR row (TheSplitScreenGuy 2026-12-21): -1 not a Danger Room choice, 0 floor 1, 1 a random floor of a
 // floor-break stage. The skipped floors are passed at once (the stage's drop applied, as after a landing), their break /
 // landing triggers are not fired (no debris or sounds at the start); the breaks below work as usual.
@@ -3654,7 +3939,7 @@ void PreFireSkipped(const DrawStage& d, int floors) {
     for (int k = 1; k <= floors; k++) {
         auto mark = [&]() {
             const int i = TrigByName(d, nm);
-            if (i >= 0 && g_fire[i] < 0) { g_fire[i] = at; at += 1.0; n++; }
+            if (i >= 0 && Cell().fire[i] < 0) { Cell().fire[i] = at; at += 1.0; n++; }
         };
         for (int h = 1; h <= 30; h++) { snprintf(nm, sizeof(nm), "Floor crack %d-%d", k, h); mark(); }
         snprintf(nm, sizeof(nm), "Floor break %d", k); mark();
@@ -3662,15 +3947,17 @@ void PreFireSkipped(const DrawStage& d, int floors) {
     }
     Logf("customstage: start on floor %d: %d trigger(s) of the floors above counted as fired", floors + 1, n);
 }
-void FloorReset() {    if (g_fbFalling || g_fbr.falling) PartySetFallCam(0.f);
-    g_fbr = FloorRun();
-    g_fbFloor = 0; g_fbFalling = 0; g_fbYp = 0.f;
-    const DrawStage* d = g_run.d;
+void FloorReset() {
+    Cell().fbForce = 0;
+    if (Cell().fbFalling || Fbr().falling) PartySetFallCam(0.f);
+    Fbr() = FloorRun();
+    Cell().fbFloor = 0; Cell().fbFalling = 0; Cell().fbYp = 0.f;
+    const DrawStage* d = Run().d;
     if (g_drFloorMode == 1 && d && d->fbOn && d->fbFloors > 0 && customstage::DangerRoomActive()) {
         static std::mt19937 rng(static_cast<unsigned>(GetTickCount64() * 22695477ull));
         const int f = int(rng() % unsigned(d->fbFloors + 1));
-        g_fbr.floor = f; g_fbr.pubFloor = f; g_fbFloor = f;
-        g_fbr.lastHit = NowMs() + 1000.0;
+        Fbr().floor = f; Fbr().pubFloor = f; Cell().fbFloor = f;
+        Fbr().lastHit = NowMs() + 1000.0;
         Logf("customstage: Danger Room start floor %d of %d (random)", f + 1, d->fbFloors + 1);
         if (f > 0) PreFireSkipped(*d, f);
         return;
@@ -3684,15 +3971,17 @@ void FloorReset() {    if (g_fbFalling || g_fbr.falling) PartySetFallCam(0.f);
         ReleaseSRWLockShared(&g_cfgLock);
         if (same) {
             const int f = (std::min)(int(pick), d->fbFloors);
-            g_fbr.floor = f; g_fbr.pubFloor = f; g_fbFloor = f;
-            g_fbr.lastHit = NowMs() + 1000.0;
+            Fbr().floor = f; Fbr().pubFloor = f; Cell().fbFloor = f;
+            Fbr().lastHit = NowMs() + 1000.0;
             Logf("customstage: start floor %d of %d (stage selector)", f + 1, d->fbFloors + 1);
             PreFireSkipped(*d, f);
         }
     }
 }
 // The heroes for the floor: the lowest living one's y (the camera follows it down; the ones above catch up - TheSplitScreenGuy 2026-12-13), and whether one lies on the floor (+0x05 = 3: hit, y 0).
-bool ReadFall(float* maxY, bool* lying, int* ground = nullptr) {
+// (TheSplitScreenGuy 2026-12-23, Mutant Hunting: "it snapped to the next floor") stood: heroes seen on the floor since the break -
+// one the game held on the ground (hit, thrown) and that then jumps is not falling: the camera must not drop to it.
+bool ReadFall(float* maxY, bool* lying, int* ground = nullptr, uint32_t* stood = nullptr) {
     __try {
         const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
         if (!st) return false;
@@ -3704,7 +3993,8 @@ bool ReadFall(float* maxY, bool* lying, int* ground = nullptr) {
             const uintptr_t r = st + 0x3DB8 + size_t(i) * 0x738;
             if (!*reinterpret_cast<uint8_t*>(r) || *reinterpret_cast<uint16_t*>(r + 0x578) == 0) continue;
             const float y = *reinterpret_cast<float*>(r + 0x54);
-            if (y > 0.5f) *maxY = std::min(*maxY, y);   // (in the air: one the game holds on the ground - hit, thrown - is no fall)
+            if (stood && y <= 0.5f) *stood |= 1u << i;
+            if (y > 0.5f) { if (!stood || !(*stood >> i & 1)) *maxY = std::min(*maxY, y); }   // (in the air: one the game holds on the ground - hit, thrown - is no fall)
             else if (ground) ++*ground;
             const uint8_t s5 = *reinterpret_cast<uint8_t*>(r + 5);
             if (s5 == 3 && y < 1.f) *lying = true;
@@ -3778,7 +4068,7 @@ void FireNamed(const DrawStage& d, const std::string& nm, double now) {
 }
 // Game thread, every frame of the fight (RunTriggers): count the hard landings, break, follow the fall.
 void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
-    FloorRun& R = g_fbr;
+    FloorRun& R = Fbr();
     if (FallTrace() && !R.falling) TraceJump();   // (probe 2026-12-17: which animation a hero's own jump shows on the way down)
     const bool edge = land && !R.lastLand;
     R.lastLand = land;
@@ -3793,7 +4083,7 @@ void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
             if (R.yp < 0.f) R.yp = 0.f;
         } else {
             PartyFallDrive(2, d.fbGrav);   // (the smooth fall: heroes moved per drawn frame - 2026-12-17)
-            if (ReadFall(&y, &lying, &ground)) { air = y < 1e8f; if (air) R.yp = std::min(R.yp, y); }
+            if (ReadFall(&y, &lying, &ground, &R.stood)) { air = y < 1e8f; if (air) R.yp = std::min(R.yp, y); }
         }
         if (FallTrace()) TraceFall(R.yp, now - R.fallAt);
         // landed: nobody in the air any more, the lowest down, or the lowest near the floor and one more on it
@@ -3817,14 +4107,14 @@ void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
         snprintf(nm, sizeof(nm), "Floor landed %d", R.floor + 1);
         FireNamed(d, nm, now);
     }
-    if (InterlockedExchange(&g_fbForce, 0) && !R.pending && R.floor < d.fbFloors) { R.pending = true; R.pendingAt = now; R.hits = 0; }
+    if (InterlockedExchange(&Cell().fbForce, 0) && !R.pending && R.floor < d.fbFloors) { R.pending = true; R.pendingAt = now; R.hits = 0; }
     if (R.pending) {
         float y = 0; bool lying = false;
         const bool ok = ReadFall(&y, &lying);
         if (ok && (!lying || now - R.pendingAt > d.fbWait * 1000.0)) {
             R.pending = false;
             if (PartyFloorLift(d.fbLift)) {
-                R.lift = d.fbLift; R.yp = d.fbLift; R.falling = 1; R.fallAt = now;
+                R.lift = d.fbLift; R.yp = d.fbLift; R.falling = 1; R.fallAt = now; R.stood = 0;
                 PartySetFallCam(d.fbLift); PartyFallDrive(1, d.fbGrav); PartyFallGravity(d.fbGrav);
                 Logf("customstage: the floor breaks (floor %d -> %d): heroes lifted %.0f", R.floor + 1, R.floor + 2, d.fbLift);
             } else {   // (no fall possible - camera hook refused / online: the next floor at once; regular matches fall too since 2026-12-16)
@@ -3851,17 +4141,17 @@ void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
 // (the stage's offsets reach the draw thread one game frame late: drawn with the camera of the same frame - floortest.ps1
 // showed one frame of the moved stage before the camera's jump)
 void RunFloorBreak(const DrawStage& d, bool land, double now) {
-    FloorRun& R = g_fbr;
-    g_fbFloor = R.pubFloor; g_fbFalling = R.pubFalling; g_fbYp = R.pubYp; g_fbLiftNow = R.pubLift;
+    FloorRun& R = Fbr();
+    Cell().fbFloor = R.pubFloor; Cell().fbFalling = R.pubFalling; Cell().fbYp = R.pubYp; Cell().fbLiftNow = R.pubLift;
     RunFloorBreakNow(d, land, now);
     R.pubFloor = R.floor; R.pubFalling = R.falling ? 1 : 0; R.pubYp = R.yp; R.pubLift = R.lift;
 }
 void ResetRound(bool armed) {
-    for (volatile double& f : g_fire) f = -1.0;   // (first: FloorReset may mark the skipped floors' triggers fired)
+    for (volatile double& f : Cell().fire) f = -1.0;   // (first: FloorReset may mark the skipped floors' triggers fired)
     FloorReset();
-    g_run.armed = armed; g_run.roundMs = -1; g_run.kos = g_run.hypers = 0; g_run.fight = 0.f; g_run.ended = false;
-    for (double& r : g_run.nextRand) r = 0;
-    for (int& h : g_run.nearHyp) h = 0;
+    Run().armed = armed; Run().roundMs = -1; Run().kos = Run().hypers = 0; Run().fight = 0.f; Run().ended = false;
+    for (double& r : Run().nextRand) r = 0;
+    for (int& h : Run().nearHyp) h = 0;
 }
 // Platforms ("platform" layers, 2026-12-13): each one's x span and surface height in the fighters' world (the layer's
 // top edge, less "platformTop" picture rows), for party.cpp's per-fighter floor (+0x574). Game thread, every frame.
@@ -3871,8 +4161,8 @@ void ResetRound(bool armed) {
 void PublishPlatforms(const DrawStage* d) {
     float p[3 * kMaxPlatforms]; int n = 0;
     const bool moving = d && d->fbOn && d->fbPlatforms;
-    const LONG floor = moving ? g_fbFloor : 0;
-    const bool falling = moving && g_fbFalling;
+    const LONG floor = moving ? Cell().fbFloor : 0;
+    const bool falling = moving && Cell().fbFalling;
     // switches: the solid effects of the fired triggers, in fire order
     Fired fired[kMaxTrig];
     const int nf = d && !d->trig.empty() ? FiredNow(*d, fired) : 0;
@@ -3910,11 +4200,11 @@ void PublishPlatforms(const DrawStage* d) {
     PartySetPlatforms(p, n);
 }
 void RunTriggers(const DrawStage* d, bool active) {
-    TrigRun& R = g_run;
-    if (d != R.d) { R = TrigRun(); R.d = d; FloorReset(); }   // (Apply cleared the fire times)
+    TrigRun& R = Run();
+    if (d != R.d || R.serial != g_stageSerial) { R = TrigRun(); R.d = d; R.serial = g_stageSerial; FloorReset(); }   // (Publish cleared the fire times)
     PublishPlatforms(d);
-    if (!d) { g_fightMs = -1; return; }   // (stages without triggers too: "once" layers start with the fight)
-    if (InterlockedExchange(&g_trigReset, 0)) { ResetRound(true); R.minTimer = 999; }
+    if (!d) { Cell().fightMs = -1; return; }   // (stages without triggers too: "once" layers start with the fight)
+    if (InterlockedExchange(&Cell().trigReset, 0)) { ResetRound(true); R.minTimer = 999; }
     const double now = NowMs();
     if (active) {
         Signals s;
@@ -3936,7 +4226,6 @@ void RunTriggers(const DrawStage* d, bool active) {
             if (R.roundMs >= 0) {
                 int newKo = 0, newHyper = 0;
                 TrackLying(now);
-                if (InterlockedExchange(&g_trigResync, 0)) { for (int i = 0; i < 6; i++) R.hp[i] = s.hp[i]; R.lastHyper = s.hyp; }
                 for (int i = 0; i < 6; i++) { if (R.hp[i] > 0 && s.hp[i] == 0) newKo++; R.hp[i] = s.hp[i]; }
                 for (int k = 0; k < 6; k++) R.hp0[k] = std::max(R.hp0[k], s.hp[k]);   // (hp0: the most it had - the bars fill up as the round starts)
                 if (selgame::HeroClash()) {
@@ -3985,7 +4274,7 @@ void RunTriggers(const DrawStage* d, bool active) {
                         Logf("customstage: round decided (winners %02x, losers %02x; characters %02x %02x %02x %02x %02x %02x)", win, lose, s.ch[0], s.ch[1], s.ch[2], s.ch[3], s.ch[4], s.ch[5]);
                         for (size_t i = 0; i < d->trig.size(); i++) {
                             const TrigDef& t = d->trig[i];
-                            if (t.when != 10 || t.off || g_fire[i] >= 0 || (t.needIdx >= 0 && g_fire[t.needIdx] < 0)) continue;
+                            if (t.when != 10 || t.off || Cell().fire[i] >= 0 || (t.needIdx >= 0 && Cell().fire[t.needIdx] < 0)) continue;
                             const int mask = t.result == 1 ? win : t.result == 2 ? lose : (win | lose);
                             bool ok = t.who < 0 && mask;
                             for (int k = 0; k < 6 && !ok; k++) if ((mask >> k & 1) && s.ch[k] == t.who) ok = true;
@@ -3999,16 +4288,16 @@ void RunTriggers(const DrawStage* d, bool active) {
                     R.kos++;
                     for (size_t i = 0; i < d->trig.size(); i++) {
                         const TrigDef& t = d->trig[i];
-                        if (t.when != 3 || t.off || (t.needIdx >= 0 && g_fire[t.needIdx] < 0)) continue;
-                        if (t.every ? R.kos >= int(std::max(1.f, t.value)) : (R.kos == int(std::max(1.f, t.value)) && g_fire[i] < 0)) FireTrig(*d, int(i), now, "KO");
+                        if (t.when != 3 || t.off || (t.needIdx >= 0 && Cell().fire[t.needIdx] < 0)) continue;
+                        if (t.every ? R.kos >= int(std::max(1.f, t.value)) : (R.kos == int(std::max(1.f, t.value)) && Cell().fire[i] < 0)) FireTrig(*d, int(i), now, "KO");
                     }
                 }
                 if (newHyper) {
                     R.hypers++;
                     for (size_t i = 0; i < d->trig.size(); i++) {
                         const TrigDef& t = d->trig[i];
-                        if (t.when != 4 || t.nearR > 0.f || t.off || (t.needIdx >= 0 && g_fire[t.needIdx] < 0)) continue;
-                        if (t.every ? R.hypers >= int(std::max(1.f, t.value)) : (R.hypers == int(std::max(1.f, t.value)) && g_fire[i] < 0)) FireTrig(*d, int(i), now, "hyper");
+                        if (t.when != 4 || t.nearR > 0.f || t.off || (t.needIdx >= 0 && Cell().fire[t.needIdx] < 0)) continue;
+                        if (t.every ? R.hypers >= int(std::max(1.f, t.value)) : (R.hypers == int(std::max(1.f, t.value)) && Cell().fire[i] < 0)) FireTrig(*d, int(i), now, "hyper");
                     }
                 }
                 // "hyper" + "near" (COTA Samurai Shrine: the box / lanterns / tray carrier break when a hyper goes off by
@@ -4016,26 +4305,30 @@ void RunTriggers(const DrawStage* d, bool active) {
                 if (s.hyp)
                     for (size_t i = 0; i < d->trig.size(); i++) {
                         const TrigDef& t = d->trig[i];
-                        if (t.when != 4 || t.nearR <= 0.f || t.off || (t.needIdx >= 0 && g_fire[t.needIdx] < 0)) continue;
-                        if (R.nearHyp[i] == R.hypers || (g_fire[i] >= 0 && !t.every)) continue;
+                        if (t.when != 4 || t.nearR <= 0.f || t.off || (t.needIdx >= 0 && Cell().fire[t.needIdx] < 0)) continue;
+                        if (R.nearHyp[i] == R.hypers || (Cell().fire[i] >= 0 && !t.every)) continue;
                         if (FighterNear(NearX(*d, t), t.nearR)) { R.nearHyp[i] = R.hypers; FireTrig(*d, int(i), now, "hyper near"); }
                     }
                 for (size_t i = 0; i < d->trig.size(); i++) {
                     const TrigDef& t = d->trig[i];
-                    if (t.off || (t.needIdx >= 0 && g_fire[t.needIdx] < 0)) continue;
-                    if (t.when == 1 && g_fire[i] < 0 && now >= R.roundMs + t.value * 1000.0) FireTrig(*d, int(i), R.roundMs + t.value * 1000.0, "round time");
-                    else if (t.when == 2 && g_fire[i] < 0 && moving && s.timer * 100 <= int(t.value * R.startTimer)) FireTrig(*d, int(i), now, "timer");   // (moving: not the timer dropping to 0 after the match)
-                    else if (t.when == 7 && g_fire[i] < 0 && R.fight * 100.f >= t.value) FireTrig(*d, int(i), now, "fight");
-                    else if (t.when == 8 && s.land && (t.nearR <= 0.f || std::fabs(LandingX() - NearX(*d, t)) <= t.nearR) && (g_fire[i] < 0 || (t.every && now - g_fire[i] >= double(t.value) * 1000.0))) FireTrig(*d, int(i), now, "knockdown");
+                    if (t.off || (t.needIdx >= 0 && Cell().fire[t.needIdx] < 0)) continue;
+                    if (t.when == 1 && t.phase > 0.0) {
+                        const double P = t.phase * 1000.0, v = t.value * 1000.0;   // (before its first moment in the loop: not yet)
+                        if (Cell().fire[i] < 0 && now >= v) FireTrig(*d, int(i), v + std::floor((now - v) / P) * P, "loop phase");
+                    }
+                    else if (t.when == 1 && Cell().fire[i] < 0 && now >= R.roundMs + t.value * 1000.0) FireTrig(*d, int(i), R.roundMs + t.value * 1000.0, "round time");
+                    else if (t.when == 2 && Cell().fire[i] < 0 && moving && s.timer * 100 <= int(t.value * R.startTimer)) FireTrig(*d, int(i), now, "timer");   // (moving: not the timer dropping to 0 after the match)
+                    else if (t.when == 7 && Cell().fire[i] < 0 && R.fight * 100.f >= t.value) FireTrig(*d, int(i), now, "fight");
+                    else if (t.when == 8 && s.land && (t.nearR <= 0.f || std::fabs(LandingX() - NearX(*d, t)) <= t.nearR) && (Cell().fire[i] < 0 || (t.every && now - Cell().fire[i] >= double(t.value) * 1000.0))) FireTrig(*d, int(i), now, "knockdown");
                     else if (t.when == 9 && R.camValid) {
                         const bool crossed = t.dir > 0 ? (R.lastCam < t.value && PartyStageCamX() >= t.value) : (R.lastCam > t.value && PartyStageCamX() <= t.value);
-                        const bool again = t.ofIdx >= 0 ? g_fire[t.ofIdx] >= g_fire[i] : t.every;
-                        if (crossed && (g_fire[i] < 0 || again)) FireTrig(*d, int(i), now, "camera");
+                        const bool again = t.ofIdx >= 0 ? Cell().fire[t.ofIdx] >= Cell().fire[i] : t.every;
+                        if (crossed && (Cell().fire[i] < 0 || again)) FireTrig(*d, int(i), now, "camera");
                     }
                     else if (t.when == 6 && t.value > 0.f && moving) {
                         if (R.nextRand[i] <= 0) R.nextRand[i] = now + t.value * 1000.0 * (0.5 + double(rand() % 1000) / 1000.0);
                         else if (now >= R.nextRand[i]) {
-                            if (t.every || g_fire[i] < 0) FireTrig(*d, int(i), now, "random");
+                            if (t.every || Cell().fire[i] < 0) FireTrig(*d, int(i), now, "random");
                             R.nextRand[i] = now + t.value * 1000.0 * (0.5 + double(rand() % 1000) / 1000.0);
                         }
                     }
@@ -4045,22 +4338,51 @@ void RunTriggers(const DrawStage* d, bool active) {
         }
     }
     if (R.roundMs >= 0) { R.lastCam = PartyStageCamX(); R.camValid = true; } else R.camValid = false;
-    g_fightMs = R.roundMs;   // ("once" layers: AnimStart)
+    Cell().fightMs = R.roundMs;   // ("once" layers: AnimStart)
     // "after" chains (manual fires from the editor too, any time)
     for (size_t i = 0; i < d->trig.size(); i++) {
         const TrigDef& t = d->trig[i];
-        if (t.when != 5 || t.ofIdx < 0 || (t.needIdx >= 0 && g_fire[t.needIdx] < 0)) continue;
-        const double of = g_fire[t.ofIdx];
+        if (t.when != 5 || t.ofIdx < 0 || (t.needIdx >= 0 && Cell().fire[t.needIdx] < 0)) continue;
+        const double of = Cell().fire[t.ofIdx];
         if (of < 0) continue;
         const double at = of + t.value * 1000.0;
-        if (now >= at && (g_fire[i] < 0 || (t.every && g_fire[i] < at))) FireTrig(*d, int(i), at, "after");
+        if (now >= at && (Cell().fire[i] < 0 || (t.every && Cell().fire[i] < at))) FireTrig(*d, int(i), at, "after");
     }
 }
 // Game thread, every stepped frame: the stage's sounds (stagesnd) - its ambient loop, trigger loops at their envelope's
 // volume, one-shots once per fire (none for a fire long past: a reloaded stage / a late frame doesn't replay it).
+// Simultaneous: the matches' sounds together. A loop plays once, at the loudest match's volume; a one-shot is a little
+// quieter, and the same one from two matches at (nearly) the same moment plays once.
+using LoopList = std::vector<std::pair<std::wstring, float>>;
+void HandLoops(const LoopList& mine) {
+    static LoopList of[kKeys];
+    static ULONGLONG at[kKeys] = {};
+    const ULONGLONG now = GetTickCount64();
+    of[t_key] = mine; at[t_key] = now;
+    LoopList all;
+    for (int k = 0; k < kKeys; k++) {
+        if (k != t_key && (t_key == kKeys - 1 || k == kKeys - 1 || now - at[k] > 250)) continue;   // (a normal match alone; a match that isn't on any more)
+        for (const auto& l : of[k]) {
+            auto it = std::find_if(all.begin(), all.end(), [&](const auto& x) { return x.first == l.first; });
+            if (it == all.end()) all.push_back(l); else it->second = std::max(it->second, l.second);
+        }
+    }
+    stagesnd::SetLoops(all);
+}
+void PlayShot(const std::wstring& path, float vol, float pan) {
+    if (t_key < kKeys - 1) {
+        static std::map<std::wstring, std::pair<ULONGLONG, int>> last;   // file -> when, which match
+        const ULONGLONG now = GetTickCount64();
+        auto& l = last[path];
+        if (l.first && l.second != t_key && now - l.first < 120) return;
+        l = {now, t_key};
+        vol *= 0.75f;
+    }
+    stagesnd::Play(path, vol, pan);
+}
 void RunSounds(const DrawStage* d, bool active) {
     std::vector<std::pair<std::wstring, float>> loops;
-    if (!active || !d) { stagesnd::SetLoops(loops); return; }
+    if (!active || !d) { HandLoops(loops); return; }
     auto path = [&](const std::string& f) { return d->dir + L"\\" + Widen(f); };
     std::map<std::string, float> vol;   // loop file -> volume
     if (!d->ambFile.empty() && d->ambVol > 0.f) vol[d->ambFile] = d->ambVol;
@@ -4080,16 +4402,16 @@ void RunSounds(const DrawStage* d, bool active) {
                 continue;
             }
             const int key = fired[q].t * 32 + int(k);
-            auto it = g_run.played.find(key);
-            if (it != g_run.played.end() && it->second == fired[q].at) continue;
+            auto it = Run().played.find(key);
+            if (it != Run().played.end() && it->second == fired[q].at) continue;
             if (age < f.delay) continue;
-            g_run.played[key] = fired[q].at;
+            Run().played[key] = fired[q].at;
             if (age > f.delay + 1500.0) continue;   // long past
-            stagesnd::Play(path(f.file), f.volume, f.pan);
+            PlayShot(path(f.file), f.volume, f.pan);
         }
     }
     for (const auto& kv : vol) if (kv.second > 0.001f) loops.push_back({path(kv.first), kv.second});
-    stagesnd::SetLoops(loops);
+    HandLoops(loops);
 }
 // The stage's lights with the light effects on them (fired triggers, oldest first). True if any effect is on.
 bool LitNow(const DrawStage& d, std::vector<stagelight::Light>* out) {
@@ -4152,8 +4474,10 @@ void WatchReport() {
 std::vector<std::string> g_cycChoice;   // SetCycleChoice (game thread)
 bool g_cycChoiceSet = false;
 int g_cycChoiceSecs = 0;
-void SetCycleChoice(const std::vector<std::string>& ids, int secs) {
+bool g_cycInOrder = false;
+void SetCycleChoice(const std::vector<std::string>& ids, int secs, bool inOrder) {
     g_cycChoice = ids;
+    g_cycInOrder = inOrder;
     g_cycChoiceSet = true;
     g_cycChoiceSecs = secs;
     const bool was = !g_cyc.showing.empty();
@@ -4185,8 +4509,9 @@ std::string CycleNext() {
     static std::mt19937 rng(static_cast<unsigned>(GetTickCount64() * 2654435761ull));
     if (g_cyc.bag.empty()) {
         g_cyc.bag = g_cyc.list;
-        std::shuffle(g_cyc.bag.begin(), g_cyc.bag.end(), rng);
-        if (g_cyc.bag.size() > 1 && g_cyc.bag.back() == g_cyc.last) std::swap(g_cyc.bag.front(), g_cyc.bag.back());   // (taken from the back)
+        if (g_cycChoiceSet && g_cycInOrder) std::reverse(g_cyc.bag.begin(), g_cyc.bag.end());   // (taken from the back)
+        else std::shuffle(g_cyc.bag.begin(), g_cyc.bag.end(), rng);
+        if (!(g_cycChoiceSet && g_cycInOrder) && g_cyc.bag.size() > 1 && g_cyc.bag.back() == g_cyc.last) std::swap(g_cyc.bag.front(), g_cyc.bag.back());   // (taken from the back)
     }
     std::string s = g_cyc.bag.back();
     g_cyc.bag.pop_back();
@@ -4219,7 +4544,7 @@ void CycleTick(const DrawStage* d, bool fighting) {
         g_cyc.list.erase(std::unique(g_cyc.list.begin(), g_cyc.list.end()), g_cyc.list.end());
         if (g_cycChoiceSet) {   // the Danger Room screen's choice (vsel, party_stages\dangerroom.ini)
             std::vector<std::string> keep;
-            for (const auto& s : g_cyc.list) if (std::find(g_cycChoice.begin(), g_cycChoice.end(), s) != g_cycChoice.end()) keep.push_back(s);
+            for (const auto& s : g_cycChoice) if (std::find(g_cyc.list.begin(), g_cyc.list.end(), s) != g_cyc.list.end()) keep.push_back(s);   // (in the choice's order)
             if (!keep.empty()) g_cyc.list.swap(keep);
             else Logf("customstage: Danger Room - no stage left after the filters, all of them");
             if (g_cycChoiceSecs == 1) g_cyc.random = true;
@@ -4296,6 +4621,11 @@ void CycleTick(const DrawStage* d, bool fighting) {
 
 void TakeSnapshot(int slot, bool valid) {
     if (slot < 0 || slot >= kSlots) return;
+    // Which match this is: a hidden Simultaneous match has its own slot (0..2), but the one stepped last (usually match 1)
+    // is drawn as the game's own picture, slot 3, like a normal match.
+    const bool split = simul::Active();
+    const int live = simul::LiveMatch();
+    t_key = slot < kSlots - 1 ? slot : split && live >= 0 && live < kKeys - 1 ? live : kKeys - 1;
     // Loading: a finished load is applied here (textures are game-thread work); a new one starts when the
     // active stage or its files changed.
     if (Loaded* L = static_cast<Loaded*>(InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&g_done), nullptr))) {
@@ -4304,7 +4634,7 @@ void TakeSnapshot(int slot, bool valid) {
         delete L;
     }
     const LONG gen = g_gen;
-    if (slot == 0 || slot == 3) UploadPre(g_pre && g_pre->gen >= 0 && g_pre->gen == gen ? g_cyc.preMs * 2 : g_cyc.preMs);   // (Danger Room preload; double while the switch waits for it)
+    if (slot == 3) UploadPre(g_pre && g_pre->gen >= 0 && g_pre->gen == gen ? g_cyc.preMs * 2 : g_cyc.preMs);   // (Danger Room preload; double while the switch waits for it)
     if (g_pre && g_pre->gen >= 0 && g_pre->gen != gen) DropPre("stale");
     if (g_pre && g_pre->gen == gen && g_loadedGen != gen) {   // the Danger Room switch to the preloaded stage
         if (g_pre->ready && g_pre->uploaded && !g_loading) {
@@ -4320,6 +4650,7 @@ void TakeSnapshot(int slot, bool valid) {
             AcquireSRWLockExclusive(&g_drawLock);
             g_draw.reset();
             ReleaseSRWLockExclusive(&g_drawLock);
+            PlayVideos(nullptr);
         } else {
             auto* L = new Loaded();
             L->gen = gen; L->id = id;
@@ -4329,7 +4660,9 @@ void TakeSnapshot(int slot, bool valid) {
         }
     }
     KeepTextures();
+    if (slot == 3) videolayer::Tick();
     Snap s;
+    s.key = t_key;
     auto d = CurrentDraw();
     int stage = -1, hyp = 0;
     // The hyper flag alone doesn't hide the stage: its background box comes up a few frames later and goes a few
@@ -4373,6 +4706,7 @@ void TakeSnapshot(int slot, bool valid) {
         }
     }
     static bool was[kSlots] = {};
+    if (slot == 3 && !split) for (int i = 0; i < 3; i++) was[i] = false;   // (no Simultaneous matches any more)
     if (s.active != was[slot]) { was[slot] = s.active; Logf("customstage: slot %d custom stage %s", slot, s.active ? "on" : "off"); }
     {
         // the stage's lights / effect kit / fighter-light settings replace its base stage's while any slot shows it
@@ -4383,8 +4717,8 @@ void TakeSnapshot(int slot, bool valid) {
             g_applied = want;
             static std::shared_ptr<const DrawStage> keep;   // keeps the applied one alive (pointer compare above)
             keep = want ? d : nullptr;
-            g_run.lit = want ? want->lights : std::vector<stagelight::Light>();
-            g_run.litOn = false;
+            g_lit = want ? want->lights : std::vector<stagelight::Light>();
+            g_litOn = false;
             if (want) {
                 stagelight::SetOverride(want->base, want->lights);
                 stagecfg::SetCustom(want->base, want->cfg);
@@ -4403,7 +4737,7 @@ void TakeSnapshot(int slot, bool valid) {
     if (g_flashOn > 0) {
         static int shots = 0;
         static ULONGLONG lastShot = 0;
-        if (InterlockedExchange(&g_flashWant, 0) && s.active && !g_run.armed && g_run.roundMs >= 0 && shots < 16 && GetTickCount64() - lastShot > 250) {
+        if (InterlockedExchange(&g_flashWant, 0) && s.active && !Run().armed && Run().roundMs >= 0 && shots < 16 && GetTickCount64() - lastShot > 250) {
             lastShot = GetTickCount64();
             const std::wstring p = g_gameDir + L"\\flashshot_" + std::to_wstring(shots++) + L".png";
             Logf("customstage: flash shot %d (%s)", shots - 1, g_diag);
@@ -4412,8 +4746,8 @@ void TakeSnapshot(int slot, bool valid) {
                 menuovl::Shot(*w, 0.5, &e); delete w; return 0; }, new std::wstring(p), 0, nullptr));
         }
     }
-    if (slot == 0 || slot == 3) {
-        CycleTick(d.get(), s.active && g_run.roundMs >= 0);   // (3 = a normal match, 0 = Simultaneous cell 1)
+    if (slot == 3) {   // once a frame (in Simultaneous too: the match stepped last; slot 0 is match 1's result card then)
+        CycleTick(d.get(), s.active && Run().roundMs >= 0);
         InterlockedExchange(&g_drPlatLive, g_drPlatMode >= 0 && DangerRoomActive() ? 1 : 0);
     }
     // The stage's ends (Stage width, else Max width) also limit a regular match's camera (2026-12-21); a normal match only,
@@ -4422,30 +4756,16 @@ void TakeSnapshot(int slot, bool valid) {
         const bool on = s.active && d && g_applied == d.get() && g_liveSet;
         if (slot == 3) PartyRegularWalls(on ? g_liveMaxW : 0.f, on ? g_liveStageW : 0.f, on ? g_liveStageC : 0.f);
     }
-    // The round's triggers and their sounds: one state for the stage, so in Simultaneous only cell 1 (slot 0) drives them
-    // (TheSplitScreenGuy 2026-12-21: Club Hotfoot's K.O. scratch played every frame in 3 matches - each cell's fighters'
-    // health was compared with the cell before, a seat with health in one cell and none in the next = a new K.O. each
-    // frame; the Danger Room's floors jumped the same way). Each cell with its own triggers: docs\future-work.md.
-    // (later 2026-12-21: not cell 1 for good - the first cell still fighting, so triggers go on when cell 1 finishes;
-    // at the hand-over the new cell's health is taken as it is, not counted as K.O.s)
-    static int trigSlot = 0;
-    if (slot < 3) {
-        const int want = simul::FirstRunningCell();
-        if (want != trigSlot) {
-            Logf("customstage: Simultaneous: stage triggers now follow match %d (were match %d)", want + 1, trigSlot + 1);
-            trigSlot = want;
-            InterlockedExchange(&g_trigResync, 1);
-        }
-    }
-    if (slot == trigSlot || slot == 3) {
-        RunTriggers(d.get(), s.active);
-        RunSounds(d.get(), s.active && g_applied == d.get() && d);
-    }
-    if (d && g_applied == d.get()) {   // light effects: the override follows them while any runs (and once more after)
+    // The round's triggers and their sounds: each Simultaneous match its own (Cell / Run / Fbr; 2026-12-23).
+    RunTriggers(d.get(), s.active);
+    RunSounds(d.get(), s.active && g_applied == d.get() && d);
+    // Light effects: the override follows them while any runs (and once more after). The lights belong to the stage, which all
+    // matches share: they follow the first match still fighting.
+    if (d && g_applied == d.get() && (!split || t_key == simul::FirstRunningCell())) {
         std::vector<stagelight::Light> lit;
         const bool on = LitNow(*d, &lit);
-        if ((on || g_run.litOn) && !SameLights(lit, g_run.lit)) { stagelight::SetOverride(d->base, lit); g_run.lit = lit; }
-        g_run.litOn = on;
+        if ((on || g_litOn) && !SameLights(lit, g_lit)) { stagelight::SetOverride(d->base, lit); g_lit = lit; }
+        g_litOn = on;
     }
     AcquireSRWLockExclusive(&g_snapLock);
     g_snap[slot] = s;
@@ -4477,7 +4797,7 @@ void PublishShadow(int slot, bool drawn, const DrawStage* d) {
         const float w = L.wTex * upt * L.sx, cx = L.x * k;
         S.keep[S.nWall] = B.wallMask;
         ShadowWall& q = S.wall[S.nWall++];
-        q.z = z; q.y0 = L.y * k; q.ty = upt * L.sy; q.below = row; q.m = B.wallMask.get();
+        q.z = z; q.y0 = L.y * k; q.ty = upt * L.sy / (L.shadowFoot == -2.f ? L.picKy : 1.f); q.below = row; q.m = B.wallMask.get();
         if (row && L.repeat) { q.x0 = -1e9f; q.tx = 2e9f; }
         else { q.x0 = cx - w * 0.5f; q.tx = w / float(B.wallMask->w); }
     }
@@ -4551,11 +4871,17 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
     Snap s = g_snap[slot];
     ReleaseSRWLockShared(&g_snapLock);
     if (!s.active) return false;
+    t_key = s.key;
+    ProfTick();
+    const double pr0 = g_prof.on ? QpcMs() : 0;
     auto d = CurrentDraw();
     if (!d) return false;
     g_spliceN = hyperbg::SplicedCount(slot);
+    const double pr1 = g_prof.on ? QpcMs() : 0;
     const bool r = RewriteInner(d.get(), buf, bytes, count, out, outBytes, outCount);   // d stays alive for the call
+    const double pr2 = g_prof.on ? QpcMs() : 0;
     PublishShadow(slot, r, d.get());
+    if (g_prof.on) { g_prof.part[StageProf::kDraw] += pr1 - pr0; g_prof.part[StageProf::kInner] += pr2 - pr1; g_prof.part[StageProf::kShadow] += QpcMs() - pr2; }
     g_rfNow[slot] = r && d->rfAmt > 0.f ? Reflection{d->rfAmt, d->rfColor, d->rfFade, d->rfRipple, d->rfSquash} : Reflection{};
     if (r) {   // the fighters' tint (shaderfx: lapses once frames stop coming)
         const FxFrame& F = g_fxf;
@@ -4570,6 +4896,7 @@ namespace {
 bool RewriteInner(const DrawStage* d, const uint8_t* buf, int bytes, int count, std::vector<uint8_t>& out,
                   int& outBytes, int& outCount) {
     __try {
+        const double pp0 = g_prof.on ? QpcMs() : 0;
         // Pre-pass: where the last fighter sprite tile of the sprite block is (front layers go right after it), and
         // whether this frame shows the base stage at all (its scenery textures C10..C3F in the first 3D block): the
         // VERSUS screen before the match is 3D too and was replaced by the stage (TheSplitScreenGuy 2026-12-05).
@@ -4602,6 +4929,7 @@ bool RewriteInner(const DrawStage* d, const uint8_t* buf, int bytes, int count, 
                 off += int(h[1]) + 0x18;
             }
         }
+        if (g_prof.on) g_prof.part[StageProf::kPre] += QpcMs() - pp0;
         // No fighter tile in the sprite block (hyper start frames: TheSplitScreenGuy 2026-12-07, the front layers blinked out):
         // put the front layers at the end of the sprite block instead of leaving them out.
         if (lastSprite < 0 && lastP3 >= 0) { lastSprite = lastP3; InterlockedIncrement(&g_cntFrontFallback); }
@@ -4621,7 +4949,9 @@ bool RewriteInner(const DrawStage* d, const uint8_t* buf, int bytes, int count, 
         out.clear();
         out.reserve(size_t(bytes) + 96 * 1024);
         g_mergeAt = SIZE_MAX;
+        const double pf0 = g_prof.on ? QpcMs() : 0;
         BuildFx(*d);   // the triggers' effects this frame (g_fxf)
+        if (g_prof.on) g_prof.part[StageProf::kFx] += QpcMs() - pf0;
         g_shx = g_fxf.shx; g_shy = g_fxf.shy;
         const bool frontFlash = g_fxf.any && g_fxf.flashA[1] >= 0.004f;
         int n = 0, phase = 0;
@@ -4658,13 +4988,15 @@ bool RewriteInner(const DrawStage* d, const uint8_t* buf, int bytes, int count, 
                     inserted = true;
                     memcpy(cam, data, sizeof(cam));
                     haveCam = true;
-                    if (g_fbFalling && FallTrace()) {   // (fall jitter check: the stream's view vs the published fall height)
+                    if (Cell().fbFalling && FallTrace()) {   // (fall jitter check: the stream's view vs the published fall height)
                         static unsigned dn = 0;
-                        if (dn++ < 400) Logf("falldraw yp %.1f view %.2f %.2f %.2f | %.2f %.2f %.2f", float(g_fbYp), cam[28], cam[29], cam[30], cam[12], cam[13], cam[14]);
+                        if (dn++ < 400) Logf("falldraw yp %.1f view %.2f %.2f %.2f | %.2f %.2f %.2f", float(Cell().fbYp), cam[28], cam[29], cam[30], cam[12], cam[13], cam[14]);
                     }
                     SetModelCam(cam);
                     Setup(out, n);
+                    const double pl0 = g_prof.on ? QpcMs() : 0;
                     FrameLights(*d);
+                    if (g_prof.on) g_prof.part[StageProf::kLights] += QpcMs() - pl0;
                     const uint32_t hc = g_fxf.hazeColor;
                     g_haze = {g_fxf.hazeAmt, LayerZ(d->hazeZ0), LayerZ(d->hazeZ1), float((hc >> 16) & 255) / 255.f, float((hc >> 8) & 255) / 255.f, float(hc & 255) / 255.f};
                     // Floor layers ("floor", TheSplitScreenGuy 2026-12-09): pictures of the ground. When a stage has one, the order is
@@ -4834,16 +5166,16 @@ bool Api(bool get, bool post, const std::string& path, const std::string& body, 
         if (post && parts.size() >= 2 && ValidId(parts[0]) && (parts[1] == "fire" || parts[1] == "reset")) {
             auto d = CurrentDraw();
             if (!d || d->id != parts[0]) { *status = 409; *out = "not the stage in the game"; return true; }
-            if (parts[1] == "reset") { InterlockedExchange(&g_trigReset, 1); *out = "ok"; return true; }
+            if (parts[1] == "reset") { for (CellState& c : g_cells) InterlockedExchange(&c.trigReset, 1); *out = "ok"; return true; }
             const int i = parts.size() == 3 ? atoi(parts[2].c_str()) - 1 : -1;
             if (i < 0 || i >= int(d->trig.size()) || i >= kMaxTrig) { *status = 400; *out = "no such trigger"; return true; }
             if (d->fbOn && d->trig[size_t(i)].name.rfind("Floor break", 0) == 0) {   // the real break (lift + fall), at the floor it is on
-                InterlockedExchange(&g_fbForce, 1);
+                for (CellState& c : g_cells) InterlockedExchange(&c.fbForce, 1);
                 Logf("customstage: floor break asked for (editor)");
                 *out = "ok";
                 return true;
             }
-            g_fire[i] = NowMs();
+            { const double at = NowMs(); for (CellState& c : g_cells) c.fire[i] = at; }
             Logf("customstage: trigger %d \"%s\" fired (editor)", i + 1, d->trig[size_t(i)].name.c_str());
             *out = "ok";
             return true;
@@ -4880,6 +5212,12 @@ bool Api(bool get, bool post, const std::string& path, const std::string& body, 
         const std::string id = path.substr(17);
         if (!id.empty() && !ValidId(id)) { *status = 400; *out = "bad id"; return true; }
         SetMatchStage(id);
+        *out = "ok";
+        return true;
+    }
+    // Tests / clips (2026-12-24): POST /api/cstage-platforms/0|1 = the stage selector's PLATFORMS setting, in the running match
+    if (post && (path == "/api/cstage-platforms/0" || path == "/api/cstage-platforms/1")) {
+        SetPlatformsOn(path.back() == '1');
         *out = "ok";
         return true;
     }

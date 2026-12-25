@@ -27,7 +27,7 @@ if ($LASTEXITCODE -ne 0) { throw "normal height PS compile failed ($LASTEXITCODE
 if ($LASTEXITCODE -ne 0) { throw "normal light PS compile failed ($LASTEXITCODE)" }
 & $fxc /nologo /T ps_5_0 /E psSnow /O3 /Vn g_normalSPs /Fh (Join-Path $src 'normal_s_ps.h') (Join-Path $src 'normal_pass.hlsl') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "normal snow PS compile failed ($LASTEXITCODE)" }
-$cmd = "`"$vc`" >nul 2>nul && cd /d `"$src`" && cl /nologo /W4 /O2 /MT /LD /EHsc /std:c++17 /Fo`"$obj\\`" party.cpp input.cpp gfx.cpp cursor.cpp vsel.cpp overlay.cpp selui.cpp sprcap.cpp sprdata.cpp editsrv.cpp skins.cpp selgame.cpp sndrep.cpp artrep.cpp gamemute.cpp simul.cpp monitors.cpp assign.cpp menuovl.cpp colfont.cpp presets.cpp presetui.cpp stageui.cpp shadow.cpp atmos.cpp shaderfx.cpp stagelight.cpp stagecfg.cpp music.cpp drset.cpp hyperbg.cpp selfx.cpp customstage.cpp stagesnd.cpp testkeys.cpp fxcolors.cpp boxedit.cpp xinput_forward.cpp /link /DEF:exports.def /OUT:`"$out\xinput1_3.dll`" /IMPLIB:`"$obj\party.lib`" user32.lib ws2_32.lib shell32.lib ole32.lib windowscodecs.lib dxgi.lib dwmapi.lib msimg32.lib gdi32.lib"
+$cmd = "`"$vc`" >nul 2>nul && cd /d `"$src`" && cl /nologo /W4 /O2 /MT /LD /EHsc /std:c++17 /Fo`"$obj\\`" party.cpp input.cpp gfx.cpp cursor.cpp vsel.cpp overlay.cpp selui.cpp sprcap.cpp sprdata.cpp editsrv.cpp skins.cpp selgame.cpp sndrep.cpp artrep.cpp gamemute.cpp simul.cpp monitors.cpp assign.cpp menuovl.cpp colfont.cpp presets.cpp presetui.cpp stageui.cpp shadow.cpp atmos.cpp shaderfx.cpp stagelight.cpp stagecfg.cpp music.cpp drset.cpp hyperbg.cpp selfx.cpp customstage.cpp videolayer.cpp stagesnd.cpp testkeys.cpp fxcolors.cpp boxedit.cpp animedit.cpp xinput_forward.cpp /link /DEF:exports.def /OUT:`"$out\xinput1_3.dll`" /IMPLIB:`"$obj\party.lib`" user32.lib ws2_32.lib shell32.lib ole32.lib windowscodecs.lib dxgi.lib dwmapi.lib msimg32.lib gdi32.lib"
 cmd /c $cmd
 if ($LASTEXITCODE -ne 0) { throw "DLL build failed ($LASTEXITCODE)" }
 Write-Output "built $out\xinput1_3.dll"
@@ -36,6 +36,11 @@ cmd /c $cmd2
 if ($LASTEXITCODE -ne 0) { throw "padprobe build failed ($LASTEXITCODE)" }
 Write-Output "built $out\padprobe.exe"
 New-Item -ItemType Directory -Force (Join-Path $obj 'off') | Out-Null
+# The editor preview's effects kits (src\editor\fx.wasm = atmos.cpp for the page): again when atmos.cpp changed
+$fxw = Join-Path $root 'src\editor\fx.wasm'; $fxb = Join-Path $root 'src\editor-fx\build.ps1'
+if ((Test-Path $fxb) -and (-not (Test-Path $fxw) -or (Get-Item $fxw).LastWriteTime -lt (Get-Item (Join-Path $src 'atmos.cpp')).LastWriteTime)) {
+    try { & $fxb } catch { Write-Warning "fx.wasm not rebuilt, the editor preview keeps the old effects: $_" }
+}
 # Offline editor (party_editor.exe, offline_main.cpp): the editor server without the game, from <game>\party_cache\editor
 $cmdE = "`"$vc`" >nul 2>nul && cd /d `"$src`" && cl /nologo /W4 /O2 /MT /EHsc /std:c++17 /DPARTY_OFFLINE /Fo`"$obj\off\\`" offline_main.cpp offline_stubs.cpp editsrv.cpp presets.cpp fxcolors.cpp stagecfg.cpp stagelight.cpp /link /SUBSYSTEM:WINDOWS /OUT:`"$out\party_editor.exe`" user32.lib ws2_32.lib shell32.lib"
 cmd /c $cmdE

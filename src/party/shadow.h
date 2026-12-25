@@ -41,6 +41,7 @@ int MoveShadows();
 // Secondary shadows that would go past it are left out (TheSplitScreenGuy 2026-12-07: big hyper frames on Rimeforge).
 void SetBlockBudget(long long bytes);
 int TakeSecondaryCuts();   // how many were left out since the last call
+void SetOccMerge(bool on);    // [debug] shadowOccMerge=0: the old one-by-one cutting (speed comparison)
 void SetCullCheck(bool on);   // [debug] shadowCullCheck: logs whether culled and unculled builds match
 void SetCull(bool on);     // early culling of receivers / floor pieces that can't take a fighter's shadow (default on)
 void PerfDetail(char* out, int n);   // the shadow pass's breakdown since the last call (draw thread; resets)

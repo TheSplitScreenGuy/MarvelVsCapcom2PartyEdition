@@ -1,4 +1,5 @@
 #include "skins.h"
+#include "animedit.h"
 #include "boxedit.h"
 #define NOMINMAX
 #include <windows.h>
@@ -135,7 +136,8 @@ bool Parse(const std::string& s, Palette* p, double* created) {
             pos = rb + 1;
         }
     }
-    // "redraws": {"<frame>": {"on": true, "x0": .., "y0": .., "w": .., "h": .., "rle": [count, value, ...]}, ...}
+    // "redraws": {"<frame>": {"on": true, "x0": .., "y0": .., "w": .., "h": .., "rle": [count, value, ...], "keep": [x, y, w, h, ...]}, ...}
+    // ("keep" after "rle": keep-direction boxes, sprdata.h; mods from before 2026-12-24 read the first list only)
     k = s.find("\"redraws\"");
     if (k != std::string::npos) {
         size_t open = s.find('{', k);
@@ -170,6 +172,17 @@ bool Parse(const std::string& s, Palette* p, double* created) {
                         if (cnt < 0) { cnt = v; continue; }
                         for (long c = 0; c < cnt && o < r.px.size(); c++) r.px[o++] = uint16_t(v);
                         cnt = -1;
+                    }
+                }
+                size_t kp = s.find("\"keep\"", rb);
+                if (kp != std::string::npos && kp < cb) {
+                    size_t kl = s.find('[', kp), kr = kl == std::string::npos ? kl : s.find(']', kl);
+                    for (size_t j = kl == std::string::npos ? cb : kl + 1; j < kr && kr < cb && r.keep.size() < 64; j++) {
+                        if (s[j] == '-' || (s[j] >= '0' && s[j] <= '9')) {
+                            char* end = nullptr;
+                            r.keep.push_back(int(strtol(s.c_str() + j, &end, 10)));
+                            j = size_t(end - s.c_str()) - 1;
+                        }
                     }
                 }
                 p->redraws.push_back(std::move(r));
@@ -501,6 +514,7 @@ const sprdata::SkinData* Skin(int ch, int i) {
         if (sprdata::BuildSkin(ch, p->edits, p->redraws, data.get(), g_log) && (data->editedPieces || data->redrawnFrames)) {
             g_ours.insert(reinterpret_cast<uintptr_t>(data->gfx.data()));
             if (!data->frm.empty()) g_ours.insert(reinterpret_cast<uintptr_t>(data->frm.data()));
+            if (!data->frmLeft.empty()) g_ours.insert(reinterpret_cast<uintptr_t>(data->frmLeft.data()));
             if (!data->anm.empty()) g_ours.insert(reinterpret_cast<uintptr_t>(data->anm.data()));
             if (g_log) {
                 char m[240];
@@ -547,6 +561,11 @@ struct SlotPtrs { uintptr_t game[kPtrs], ours[kPtrs], precached[2]; };
 SlotPtrs g_slot[6];
 const size_t kPtrOfs[kPtrs] = {kRecGfxTable, kRecFrmTable, kRecAnmBlock, 0x1C8, 0x1D0};
 
+// Changed animations (animedit) are built in for every fighter, the CPU's too, but never online.
+bool AnimWanted(uintptr_t rec, int ch) {
+    return rec && animedit::Has(ch) && ReadPtr(game::kSessionPtr) == 0;
+}
+
 // Skins with pixel edits / redrawn frames: fighters draw from the skin's blocks; so do their effects.
 // Fighters without one get the game's pointers back. Matches only.
 void ApplyGraphics(uintptr_t st) {
@@ -557,21 +576,37 @@ void ApplyGraphics(uintptr_t st) {
         const sprdata::SkinData* skin = (ch >= 0 && ch < 0x3B && a.ch == ch && a.c >= kBuiltIn) ? Skin(ch, a.c - kBuiltIn) : nullptr;
         SlotPtrs& sp = g_slot[r];
         bool changed = false;
+        // Keep-direction boxes: the frame table follows the way the fighter faces (+0x282 set = right).
+        const bool turned = skin && !skin->frmLeft.empty() && ReadU8(rec + 0x282) == 0;
         for (int k = 0; k < kPtrs; k++) {
             uintptr_t cur = ReadPtr(rec + kPtrOfs[k]);
-            if (cur && !g_ours.count(cur) && !boxedit::IsOurs(cur)) sp.game[k] = cur;   // the game (re)loaded this slot
-            const std::vector<uint8_t>* blk = skin && k < 3 ? (k == 0 ? &skin->gfx : k == 1 ? &skin->frm : &skin->anm) : nullptr;
+            if (cur && !g_ours.count(cur) && !boxedit::IsOurs(cur) && !animedit::IsOurs(cur)) sp.game[k] = cur;   // the game (re)loaded this slot
+            const std::vector<uint8_t>* blk = skin && k < 3 ? (k == 0 ? &skin->gfx : k == 1 ? (turned ? &skin->frmLeft : &skin->frm) : &skin->anm) : nullptr;
             uintptr_t mine = blk && !blk->empty() ? reinterpret_cast<uintptr_t>(blk->data()) : 0;
             if (k >= 2 && boxedit::Has(ch)) {   // edited boxes: our record / shape tables, steps re-pointed in an anim copy
                 const uint8_t* b = k == 3 ? boxedit::Records(ch) : k == 4 ? boxedit::Shapes(ch)
                                  : boxedit::Anim(ch, mine ? blk->data() : nullptr, mine ? blk->size() : 0);
                 if (b) mine = reinterpret_cast<uintptr_t>(b);
             }
+            bool animOnly = false;   // only the script block differs: pictures stay as they are
+            if (k == 2 && animedit::Has(ch)) {
+                const bool skinBlk = mine && blk && mine == reinterpret_cast<uintptr_t>(blk->data());
+                const uintptr_t was = mine ? mine : sp.game[k];
+                if (AnimWanted(rec, ch))
+                    if (const uint8_t* b = animedit::Anim(ch, reinterpret_cast<const uint8_t*>(mine), skinBlk ? blk->size() : 0))
+                        mine = reinterpret_cast<uintptr_t>(b);
+                if (cur && mine != cur && animedit::InTail(cur, ReadPtr(rec + 0x198))) { sp.ours[k] = cur; continue; }   // mid-walk: later
+                animOnly = cur == was || animedit::IsOurs(cur);
+            }
             uintptr_t want = mine ? mine : sp.game[k];
             sp.ours[k] = mine;
             if (!want || !cur) continue;
             if (cur != want) {
                 WritePtr(rec + kPtrOfs[k], want);
+                // only turned round: the pre-cached frames are the same in both tables (redraws never replace them)
+                if (k == 1 && skin && !skin->frmLeft.empty() && g_ours.count(cur) && g_ours.count(want) &&
+                    (cur == uintptr_t(skin->frm.data()) || cur == uintptr_t(skin->frmLeft.data()))) { if (sp.precached[1] == cur) sp.precached[1] = want; continue; }
+                if (animOnly) continue;
                 changed = true;
                 if (k == 3 && mine && g_log) {
                     char m[96];
@@ -664,7 +699,10 @@ void Apply(bool inMatch) {
             const Palette* p = Get(a.ch, a.c - kBuiltIn);
             anySkin |= p && (!p->edits.empty() || !p->redraws.empty());
         }
-    if (inMatch && (anySkin || !g_ours.empty() || boxedit::Any())) ApplyGraphics(st);
+    bool anyAnim = false;
+    for (int r = 0; r < 6; r++)
+        anyAnim |= animedit::Has(ReadU8(st + game::kCharRecBase + size_t(r) * game::kSideBlockStride + game::kRecCharId));
+    if (inMatch && (anySkin || !g_ours.empty() || boxedit::Any() || anyAnim)) ApplyGraphics(st);
     if (!inMatch) for (auto& sp : g_slot) sp.precached[0] = sp.precached[1] = 0;
     for (int r = 0; r < 6; r++) {
         const Assignment& a = g_assign[r];

@@ -402,17 +402,19 @@ void DrawDr(float boost, const vsel::MusicView& v) {
             lx += bs + 18;
         }
         std::string label = row.start ? "> " + row.label : row.label;
-        const float valW = row.value.empty() ? 0.f : TextW(row.value.c_str(), 2.f * tk) + 30.f;
+        std::string value = row.value;   // (a long preset name: cut so the label keeps its place)
+        if (const size_t vmax = size_t((pw * 0.62f) / (6.f * 2.f * tk)); value.size() > vmax) value = value.substr(0, vmax - 2) + "..";
+        const float valW = value.empty() ? 0.f : TextW(value.c_str(), 2.f * tk) + 30.f;
         const size_t maxc = size_t((x0 + pw - kPad - 60 - valW - lx) / (6.f * rpx));
         if (label.size() > maxc) label.resize(maxc);
         const uint32_t lc = row.check == 0 ? 0xFF808090 : on ? 0xFFFFFFFF : 0xFFC8C8D4;
         T(lx, cy - rpx * 3.5f, label.c_str(), rpx, row.start ? 0xFFFFFFFF : lc);
         float rx = x0 + pw - kPad - 18;
         if (row.more) { T(rx - TextW(">", rpx), cy - rpx * 3.5f, ">", rpx, on ? kGold : 0xFF707080); rx -= TextW(">", rpx) + 20; }
-        if (!row.value.empty()) {
+        if (!value.empty()) {
             const float vpx = 2.f * tk;
             const uint32_t vc = row.check < 0 ? kGold : row.more ? 0xFFB0B0C0 : 0xFFE09050;   // options gold, counts grey, notes orange
-            T(rx - TextW(row.value.c_str(), vpx), cy - vpx * 3.5f, row.value.c_str(), vpx, vc);
+            T(rx - TextW(value.c_str(), vpx), cy - vpx * 3.5f, value.c_str(), vpx, vc);
         }
         if (on) Frame(x0 + kPad - 3, ry - 3, x0 + pw - kPad + 3, ry + rowH - 3, 3.f, hi);
     }

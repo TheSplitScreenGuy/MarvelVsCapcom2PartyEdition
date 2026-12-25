@@ -51,7 +51,9 @@ struct PieceEdit { int gi; std::vector<int> xyc; };
 
 // A redrawn frame: w x h canvas whose top-left is (x0, y0) relative to the character's origin (feet);
 // px = palette row << 4 | colour (0 = transparent).
-struct FrameRedraw { int frame, x0, y0, w, h; std::vector<uint16_t> px; };
+// keep = "keep direction" boxes (x, y, w, h each, in canvas pixels): text / signs that must not mirror. The game stores
+// sprites facing left and flips them when the fighter faces right. A box holds its text as it must look facing right (the editor's "Face right" view); facing left the box is mirrored in place (see frmLeft), so it reads the same both ways.
+struct FrameRedraw { int frame, x0, y0, w, h; std::vector<uint16_t> px; std::vector<int> keep; };
 
 // A skin's own copies of the graphics block (table at offset 0: what a fighter's +0x1A8 points at) and
 // of the frame block (frame table at offset 0: +0x1B0). Empty frm = the character's own frames.
@@ -60,6 +62,8 @@ struct FrameRedraw { int frame, x0, y0, w, h; std::vector<uint16_t> px; };
 // pre-cache flag (0x8000) cleared, so the game draws them like any other frame. Durations are untouched.
 struct SkinData {
     std::vector<uint8_t> gfx, frm, anm;
+    std::vector<uint8_t> frmLeft;            // frm for a fighter facing left: keep-direction boxes mirrored in place
+                                              // (no game flip that way). Empty = no boxes: always frm
     std::vector<std::pair<int, int>> moved;   // pre-cached frame -> its redraw's new frame number
     int editedPieces = 0, redrawnFrames = 0, newPieces = 0, movedSteps = 0;
 };

@@ -580,6 +580,12 @@ void EmitBubbles(Block& blk, const PoolScene& sc, float t, float z) {
     }
 }
 
+// Airship (Night): the engine mask's own lamps (red / green eyes, cyan screen) stand far behind the fighters. Their lights sit
+// near the fighters' plane to reach them, but a halo drawn there floated in mid-air and slid off the mask as the camera
+// moved (user 2026-12-24): the halo goes on the lamp itself (positions from the stage model, C19).
+struct LampAt { float lx, ly, x, y, z, size; };
+constexpr LampAt kNightLamps[] = {{65.f, 130.f, 185.f, 290.f, -1400.f, 75.f}, {45.f, 160.f, 130.f, 435.f, -1400.f, 48.f},
+                                  {85.f, 160.f, 228.f, 425.f, -1400.f, 48.f}};
 // Halos on the stage's point lights + sparkles around the pulsing ones (the energy spheres).
 void EmitHalos(Block& blk, const PoolScene& sc, float t, float z) {
     if (!sc.cam) return;
@@ -592,7 +598,11 @@ void EmitHalos(Block& blk, const PoolScene& sc, float t, float z) {
         // braziers (flicker): a smaller, warmer glow; others by their reach (final stage spheres 70, airship
         // night's engine ~67, its blinkers 30)
         float size = l.anim == stagelight::kFlicker ? 38.f : fminf(70.f, l.radius * 0.15f);
-        if (!stagelight::Project(l.x, l.y, 0.f, &nx, &ny) || !stagelight::Project(l.x + size, l.y, 0.f, &rx, &ry)) continue;
+        float hx = l.x, hy = l.y, hz = 0.f;
+        if (sc.stage == 0x09)
+            for (const LampAt& k : kNightLamps)
+                if (fabsf(l.x - k.lx) < 1.f && fabsf(l.y - k.ly) < 1.f) { hx = k.x; hy = k.y; hz = k.z; size = k.size; }
+        if (!stagelight::Project(hx, hy, hz, &nx, &ny) || !stagelight::Project(hx + size, hy, hz, &rx, &ry)) continue;
         float rad = fabsf(rx - nx);
         if (nx < -1.3f || nx > 1.3f || rad <= 0.f) continue;
         float a = LightAnim(l, t);

@@ -292,7 +292,7 @@
     {
         "t":  "The Stage tab: name, music, background and floor",
         "img":  "stage-tab.jpg",
-        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Hero Clash camera and Haze."
+        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Camera and Haze."
     },
     {
         "t":  "Where a stage shows: Tabs and Plays in",
@@ -300,9 +300,9 @@
         "cap":  "Plays in (Both, Regular matches only, Hero Clash only) and the Tabs boxes (MVC2, X-MEN, MSH ... CUSTOM) on the Stage tab."
     },
     {
-        "t":  "Hero Clash camera: Max width, Stage width, Stage centre",
+        "t":  "Camera: Max width, Stage width, Stage centre",
         "img":  "stage-clash-camera.jpg",
-        "cap":  "Hero Clash view with the Hero Clash camera rows: the cyan box is the widest view, the red lines the stage's ends."
+        "cap":  "Hero Clash view with the Camera rows: the cyan box is the widest view, the red lines the stage's ends."
     },
     {
         "t":  "Trying a stage in a running match (Load in match)",

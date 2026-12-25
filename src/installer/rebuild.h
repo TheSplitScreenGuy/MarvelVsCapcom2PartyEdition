@@ -334,6 +334,21 @@ inline bool MakeGrid(const Recipe& r, uint32_t entry, size_t tpx, size_t ct, siz
     return ok;
 }
 
+// (2026-12-23) The song names in a payload's tracks.txt ("id|gain|name" lines), for the extra tracks option.
+inline std::vector<std::string> TrackNames(const Bytes& v) {
+    std::vector<std::string> out;
+    const std::string t(v.begin(), v.end());
+    for (size_t a = 0; a < t.size();) {
+        size_t e = t.find('\n', a);
+        if (e == std::string::npos) e = t.size();
+        std::string l = t.substr(a, e - a);
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        const size_t k = l.rfind('|');
+        if (k != std::string::npos && k + 1 < l.size()) out.push_back(l.substr(k + 1));
+        a = e + 1;
+    }
+    return out;
+}
 // The header of a CPS2 recipe (no unpacking): the stage's name and its size on the disk. False for other recipes.
 inline bool RecipeInfo(const Bytes& blob, std::string& name, uint64_t& disk) {
     if (blob.size() < 18 || memcmp(blob.data(), "CPR2", 4) != 0) return false;
@@ -465,6 +480,7 @@ inline bool Picture(Recipe& r, IWICImagingFactory* wic, const std::wstring& path
     return WritePng(wic, path, unsigned(w), unsigned(y1 - y0), px);
 }
 
+namespace mvr1derive { inline void AppendF(std::string& t, double v, int d); }   // (mvr1derive.h: "%.<d>f" with Python's rounding)
 inline bool Model(Recipe& r, const std::wstring& path) {
     Cur& c = r.cur;
     const size_t hl = c.Get<uint16_t>();
@@ -501,10 +517,10 @@ inline bool Model(Recipe& r, const std::wstring& path) {
                 for (size_t q = 0; q < 3; q++) p[q] = w[q];
             }
         }
-        const int l = snprintf(b, sizeof(b), "v %.3f %.3f %.3f %.4f %.4f %.4f\nvt %.5f %.5f\n", p[0], p[1], p[2],
-                               (col >> 16 & 255) / 255.0, (col >> 8 & 255) / 255.0, (col & 255) / 255.0, u, v);
-        if (l <= 0 || l >= int(sizeof(b))) return false;
-        t.append(b, size_t(l));
+        const double vals[8] = {p[0], p[1], p[2], (col >> 16 & 255) / 255.0, (col >> 8 & 255) / 255.0, (col & 255) / 255.0, u, v};
+        t += "v";
+        for (int j = 0; j < 8; j++) { t += j == 6 ? "\nvt " : " "; mvr1derive::AppendF(t, vals[j], j < 3 ? 3 : j < 6 ? 4 : 5); }   // (2026-12-24: exact ties as Python)
+        t += "\n";
     }
     int32_t f = 0;
     for (size_t i = 0; i < nt; i++) {
@@ -517,7 +533,9 @@ inline bool Model(Recipe& r, const std::wstring& path) {
 
 // A CPS2 picture (kind 4, "CPR2" 2026-12-20): fills, placed layers, 8 x 8 graphics blocks, layer rows, leftovers
 // (cps2recipe.py rebuild() / render()).
-inline bool Cps2Picture(Recipe& r, IWICImagingFactory* wic, const std::wstring& path) {
+// Kind 6 (2026-12-24): the same with "masked blocks" before the leftovers: 8 x 8 graphics blocks of which a mask's pixels are drawn.
+// Kind 7: 6, and at the end cells of a sheet coloured from two other cells of it (cross-fade frames).
+inline bool Cps2Picture(Recipe& r, IWICImagingFactory* wic, const std::wstring& path, int kind = 4) {
     Cur& c = r.cur;
     const size_t w = c.Get<uint16_t>(), h = c.Get<uint16_t>();
     if (!c.ok || !w || !h) return false;
@@ -620,6 +638,32 @@ inline bool Cps2Picture(Recipe& r, IWICImagingFactory* wic, const std::wstring& 
             if (q.y >= 0 && size_t(q.y) < h && x >= 0 && x < int64_t(w)) o[size_t(q.y) * w + size_t(x)] = it->second;
         }
     }
+    if (kind >= 6) {
+        const size_t mp = c.Get<uint16_t>();
+        const uint8_t* mpal = c.Take(mp * 64);
+        const uint32_t nb = c.Get<uint32_t>();
+        if (!c.ok || nb > (1u << 24)) return false;
+        const uint8_t *bu = c.Take(size_t(nb) * 4), *bx = c.Take(size_t(nb) * 4), *by = c.Take(size_t(nb) * 4), *bp = c.Take(size_t(nb) * 2), *bm = c.Take(size_t(nb) * 8);
+        if (!c.ok) return false;
+        uf = tx = ty = 0;
+        for (size_t i = 0; i < nb; i++) {
+            uf += At<int32_t>(bu, i); tx += At<int32_t>(bx, i); ty += At<int32_t>(by, i);
+            const size_t pi = At<uint16_t>(bp, i);
+            if (uf < 0 || pi >= mp) return false;
+            const uint64_t u = uint64_t(uf) >> 2, v = u - n1;
+            const uint64_t base = u < n1 ? (u >> 1) * 64 + (u & 1) * 4 : (v >> 2) * 128 + (v & 3) * 4, stride = u < n1 ? 8 : 16;
+            if (base + 7 * stride + 3 >= r.gfxLen) return false;
+            for (size_t yy = 0; yy < 8; yy++)
+                for (size_t xx = 0; xx < 8; xx++) {
+                    if (!(bm[i * 8 + yy] >> (7 - xx) & 1)) continue;
+                    const int64_t y = ty + int64_t(yy), x = tx + int64_t(xx);
+                    if (y < 0 || y >= int64_t(h) || x < 0 || x >= int64_t(w)) return false;
+                    const size_t sr = uf & 2 ? 7 - yy : yy, sc = uf & 1 ? 7 - xx : xx;
+                    const uint8_t b = r.gfx[base + sr * stride + sc / 2];
+                    o[size_t(y) * w + size_t(x)] = At<uint32_t>(mpal, pi * 16 + (sc & 1 ? b >> 4 : b & 15));
+                }
+        }
+    }
     const int lk = c.Get<uint8_t>();   // leftovers: u8 / u16 / u32 index per pixel, 0 = left alone, k = colour k-1 (0 too)
     if (lk == 1 || lk == 2 || lk == 4) {
         const uint32_t n = c.Get<uint32_t>();
@@ -633,6 +677,25 @@ inline bool Cps2Picture(Recipe& r, IWICImagingFactory* wic, const std::wstring& 
             if (k) o[i] = At<uint32_t>(tab, k - 1);
         }
     } else if (lk != 0) return false;
+    if (kind == 7) {
+        const size_t cells = c.Get<uint16_t>();
+        for (size_t i = 0; i < cells; i++) {
+            size_t p[9];   // x, y, w, h, ax, ay, bx, by, pairs
+            for (size_t& q : p) q = c.Get<uint16_t>();
+            const uint8_t* t = c.Take(p[8] * 12);   // {colour a, colour b, colour}, sorted by a, b
+            if (!c.ok || p[0] + p[2] > w || p[1] + p[3] > h || p[4] + p[2] > w || p[5] + p[3] > h || p[6] + p[2] > w || p[7] + p[3] > h) return false;
+            for (size_t y = 0; y < p[3]; y++)
+                for (size_t x = 0; x < p[2]; x++) {
+                    const uint64_t k = uint64_t(o[(p[5] + y) * w + p[4] + x]) << 32 | o[(p[7] + y) * w + p[6] + x];
+                    size_t lo = 0, hi = p[8];
+                    while (lo < hi) {
+                        const size_t m = (lo + hi) / 2;
+                        if ((uint64_t(At<uint32_t>(t, m * 3)) << 32 | At<uint32_t>(t, m * 3 + 1)) < k) lo = m + 1; else hi = m;
+                    }
+                    if (lo < p[8] && (uint64_t(At<uint32_t>(t, lo * 3)) << 32 | At<uint32_t>(t, lo * 3 + 1)) == k) o[(p[1] + y) * w + p[0] + x] = At<uint32_t>(t, lo * 3 + 2);
+                }
+        }
+    }
     if (!c.ok) return false;
     Bytes px(w * h * 4);   // ARGB -> B G R A
     for (size_t i = 0; i < w * h; i++) memcpy(&px[i * 4], &o[i], 4);
@@ -696,11 +759,12 @@ inline int Build(Recipe& r, const std::wstring& dir, std::wstring& why) {
             ok = p && WriteFileAll(path, p, n);
         } else if (kind == 1 && !r.cps2) ok = Picture(r, wic, path);
         else if (kind == 2 && !r.cps2) ok = Model(r, path);
-        else if ((kind == 5 || kind == 6) && !r.cps2) {
+        else if ((kind == 5 || kind == 6 || kind == 7) && !r.cps2) {   // (7: 2026-12-24)
             ok = mvr1derive::File(r, dctx, wic, kind, std::string(reinterpret_cast<const char*>(np), nl), path);
             if (!ok && !dctx.why.empty()) { why = dctx.why; break; }
         }
         else if (kind == 4 && r.cps2) ok = Cps2Picture(r, wic, path);
+        else if ((kind == 6 || kind == 7) && r.cps2) ok = Cps2Picture(r, wic, path, kind);
         else if (kind == 5 && r.cps2) ok = Cps2Decoded(r, wic, path);
         if (ok) done++;
         else why = std::wstring(L"couldn't write ") + nw;

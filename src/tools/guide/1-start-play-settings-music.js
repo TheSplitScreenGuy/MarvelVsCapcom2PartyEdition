@@ -104,7 +104,7 @@ GUIDE_PARTS.push(...[
 <ul>
 <li><b>Players</b>: <b>1 vs 1</b>, <b>2 vs 2</b>, <b>3 vs 3</b>, <b>Hero Clash</b> (free-for-all), <b>1 vs 2</b>, <b>1 vs 3</b> or <b>2 vs 3</b>.</li>
 <li><b>Match</b>: <b>Tag Team</b> (one classic tag-team match), <b>Simultaneous</b> (every pair of players fights its own match at the same time) or <b>Team Play</b> (everyone on screen at once, two teams, no tagging).</li>
-<li><b>Assist Calls</b>: <b>On-screen Player</b> (the player on screen calls every assist) or <b>Each Player</b> (off-screen teammates call their own assist with LP / HP / HK).</li>
+<li><b>Assist Calls</b>: <b>On-screen Player</b> (the player on screen calls every assist) or <b>Each Player</b> (off-screen teammates call their own assist: A = alpha, B = beta, Y = gamma on the default buttons, which are LK / HK / HP).</li>
 <li><b>Heroes per Player</b>: 1, 2 or 3 heroes each.</li>
 <li><b>Screens</b> (Simultaneous): <b>1 Monitor</b> (split screen) or <b>2 Monitors</b>.</li>
 <li><b>CPU Opponents</b>: <b>Player Picked</b> (a player picks the CPU fighters' characters and skins) or <b>Random</b>.</li>
@@ -199,7 +199,7 @@ GUIDE_PARTS.push(...[
 <li><b>MVC2</b>: the game's 17 stages, rebuilt as custom stages (and any custom stage you put there).</li>
 <li>Then the other tabs, in the order set in the editor: a tab for each of the collection's other games whose stages you installed (for example <b>X-MEN</b> or <b>MSH</b>), any tab you made yourself, and <b>TEST</b> (the example stages).</li>
 <li><b>CUSTOM</b> (second to last): the mod's own stages and the ones you build.</li>
-<li><b>DANGER ROOM</b> (always last): the Danger Room Simulator, a stage that turns into another stage every so often. Picking it opens its <b>STAGES</b> and <b>MUSIC</b> pages instead of the music list; MUSIC has <b>NEXT SONG</b>: when the song ends, or when the stage changes.</li>
+<li><b>DANGER ROOM</b> (always last): the Danger Room Simulator, a stage that turns into another stage every so often. Picking it opens its <b>STAGES</b> and <b>MUSIC</b> pages instead of the music list; MUSIC has <b>NEXT SONG</b>: when the song ends, or when the stage changes. The <b>PRESET</b> row picks a ready-made set-up for this match (made in the editor, see "Danger Room presets").</li>
 </ul>
 <p>FAVORITES and CUSTOM always show; any other tab only shows when at least one stage is in it, so a stage pack you import brings its own tab. With many tabs the row scrolls to keep the open one in view (".." marks more tabs). See "Where a stage shows: Tabs and Plays in" in Stage editor basics to add, rename or reorder them.</p>
 <p>The selector only shows stages offered in the mode you're playing (a stage can be set to Hero Clash only or regular matches only), and <b>RANDOM</b> only picks from those.</p>

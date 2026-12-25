@@ -33,6 +33,7 @@
 #include "game.h"
 #endif
 #include "platdefaults.h"   // (also in the offline editor: header only)
+#include "drshared.h"       // Danger Room presets / stage filters (header only too)
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -1031,6 +1032,9 @@ std::string StageMeta(const std::wstring& file) {
     const size_t nLayers = layers && Elements(t, layers->vb, layers->ve, &el) ? el.size() : 0;
     auto isObj = [&](const char* k) { const JMember* x = FindKey(m, k); return x && t[x->vb] == '{'; };
     const unsigned long long ft = (unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime;
+    // (Danger Room filters, drshared.h: the same bits as the game's customstage::Entry::traits)
+    const std::wstring sdir = file.substr(0, file.find_last_of(L'\\'));
+    o += ",\"traits\":" + std::to_string(okJ ? drset::StageTraits(Utf8(sdir.substr(sdir.find_last_of(L'\\') + 1)), t) : 0);
     o += ",\"plays\":" + JsonQ(plays) + ",\"layers\":" + std::to_string(nLayers) +
          ",\"locked\":" + (FlagAt(t, FindKey(m, "locked")) ? "true" : "false") +
          ",\"disabled\":" + (FlagAt(t, FindKey(m, "disabled")) ? "true" : "false") +
@@ -1055,6 +1059,44 @@ std::string StageListWithMeta(const std::string& list) {
         o.insert(el[i].second - 1, StageMeta(StagesRoot() + L"\\" + Widen(id) + L"\\stage.json"));
     }
     return o;
+}
+
+// ---- Danger Room presets (drshared.h; the game only reads them): party_stages\dangerroom_presets.json
+//   GET  /api/dangerroom-presets -> the file (the starter presets are written first if there is none), header
+//        X-Presets-Version; a file that isn't valid comes as {"presets":[],"broken":true}
+//   POST /api/dangerroom-presets (body: the whole file; X-Presets-Base: the version it was made from, 409 = changed since)
+//        -> saved; a broken old file is kept as dangerroom_presets.broken.json
+std::string DrPresetsVersion(const std::wstring& file) {
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &fa)) return "0";
+    const unsigned long long t = (unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime;
+    return std::to_string(t) + "-" + std::to_string(fa.nFileSizeLow);
+}
+void HandleDrPresets(SOCKET c, const std::string& headers, const std::string& body, bool post) {
+    const std::wstring dir = GameDir() + L"\\party_stages", file = dir + L"\\dangerroom_presets.json";
+    std::string text, why;
+    if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(dir.c_str(), nullptr);
+        WriteFileAtomic(file, drset::StarterPresets());
+    }
+    const std::string now = DrPresetsVersion(file);
+    const bool ok = ReadWholeFile(file, &text) && drset::PresetsOk(text, &why);
+    if (!post) {
+        if (!ok) text = "{\"version\":1,\"presets\":[],\"broken\":true}";
+        Reply(c, 200, "application/json", text.data(), text.size(), "no-store", "X-Presets-Version: " + now + "\r\n");
+        return;
+    }
+    if (body.size() > 4u * 1024 * 1024 || !drset::PresetsOk(body, &why)) { ReplyText(c, 400, why.empty() ? "too big" : why); return; }
+    const std::string base = HeaderVal(headers, "x-presets-base");
+    int code = 200;
+    std::string t = "ok";
+    if (!base.empty() && base != now) { code = 409; t = "changed"; }
+    else {
+        if (!ok) CopyFileW(file.c_str(), (dir + L"\\dangerroom_presets.broken.json").c_str(), FALSE);
+        if (!WriteFileAtomic(file, body)) { code = 500; t = "not written"; }
+        Logf("editsrv: Danger Room presets saved (%zu bytes)%s", body.size(), code == 200 ? "" : " - FAILED");
+    }
+    Reply(c, code, "text/plain", t.data(), t.size(), "no-store", "X-Presets-Version: " + DrPresetsVersion(file) + "\r\n");
 }
 
 // ---- Presets version: "<last write (FILETIME)>-<size>" of party_presets.json, "0" = no file
@@ -1750,7 +1792,6 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
     if (post && path.rfind("/api/settings/shaderDebug/", 0) == 0) {
         const int dv = atoi(path.c_str() + strlen("/api/settings/shaderDebug/"));
         if (dv == 99) shaderfx::RequestTrace();   // 99: log the next frame's draws (as Ctrl+F7)
-        else if (dv == 98) shaderfx::RequestSeq(300);   // 98: the draw order of the next 300 frames
         else shaderfx::SetDebug(dv);
         ReplyText(c, 200, "ok", "text/plain");
         return;
@@ -2028,6 +2069,7 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
     //   GET  /api/music-fav                -> {"songs": "a|b|..."} favourite songs;  POST (body "a|b|...") saves them
     //   GET  /api/dangerroom  -> {"ini": party_stages\dangerroom.ini, "fav": favorites.ini, "tracks": [{file, name, game}]}
     //   POST /api/dangerroom  (body: the whole dangerroom.ini) -> saved (Danger Room screens, drset.h; TheSplitScreenGuy 2026-12-17)
+    if (path == "/api/dangerroom-presets" && (get || post)) { HandleDrPresets(c, headers, body, post); return; }
     if (path == "/api/dangerroom") {
         const std::wstring ini = GameDir() + L"\\party_stages\\dangerroom.ini";
         if (post) {

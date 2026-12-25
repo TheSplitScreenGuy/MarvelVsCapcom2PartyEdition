@@ -66,6 +66,8 @@ void Frame(const uint8_t* buf, int bytes, int count, int stage);
 // picture, through the last Frame()'s camera. False if no camera.
 bool Project(float x, float y, float z, float* ndcX, float* ndcY);
 int FrameStage();   // the stage of the last Frame() (-1 = none)
+// The same through a camera kept earlier (Camera() below). Any thread.
+bool ProjectWith(const float cam[32], float x, float y, float z, float* ndcX, float* ndcY);
 // Draw thread: the last Frame()'s camera as the kind-4 command data (projection + view, 32 floats). False if none.
 bool Camera(float out[32]);
 
