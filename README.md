@@ -1,3 +1,6 @@
+> **Made with AI:** all of this mod's code was written by **Claude Code**, Anthropic's AI coding tool. The mod was
+> directed, designed and tested by **TheSplitScreenGuy**.
+
 # Marvel Vs. Capcom 2: Party Edition
 
 A fan mod for **MARVEL vs. CAPCOM Fighting Collection: Arcade Classics** (Steam) that turns Marvel vs. Capcom 2
@@ -5,6 +8,8 @@ into a party game for up to **six players**.
 
 The mod adds a new entry to the collection's Select Game screen, **Marvel Vs. Capcom 2: Party Edition**. The normal
 Marvel vs. Capcom 2 entry stays exactly as it was.
+
+![Six heroes fighting in Hero Clash on Steelrise, falling through the floors as they break](docs/images/hero-clash.gif)
 
 > **You need your own copy of MARVEL vs. CAPCOM Fighting Collection on Steam.** This repository contains no game
 > files, and the mod does not include any. Everything it rebuilds (stages, sprites, music) comes from the copy of the
@@ -21,11 +26,41 @@ Marvel vs. Capcom 2 entry stays exactly as it was.
   monitors.
 - **Presets:** saved teams you load at character select with one button.
 - **Custom stages:** new stages made for the mod, stages from the collection's other games rebuilt for MvC2, and
-  your own.
+  your own. **The new stages and their art were created using AI. They are optional:** untick them in the installer
+  if you don't want them.
 - **Skins:** recolour the fighters, redraw their sprites, and give them new art and voices.
 - **Music:** pick the song after the stage, add your own songs, or play songs from the other games in the collection.
 - **The Party Editor:** the mod's own editor for all of the above. It runs in your web browser and works with or
   without the game running.
+
+<table>
+<tr>
+<td width="50%"><img src="src/editor/guide/game-team-play.jpg" alt="A Team Play match with everyone on screen"><br><b>Team Play</b></td>
+<td width="50%"><img src="src/editor/guide/game-simultaneous.jpg" alt="Several matches at once in split screen"><br><b>Simultaneous</b></td>
+</tr>
+<tr>
+<td width="50%"><img src="src/editor/guide/game-stage-selector.jpg" alt="The stage selector with its tabs"><br><b>Stage selector</b></td>
+<td width="50%"><img src="src/editor/guide/game-music-selector.jpg" alt="The music selector"><br><b>Music selector</b></td>
+</tr>
+</table>
+
+### Custom stages
+
+A few of the more than 70 new stages. They were created using AI and are an optional part of the install.
+
+![A tour of eight of the new stages](docs/images/stages.gif)
+
+![Twelve of the new stages with their names](docs/images/stages-grid.jpg)
+
+### The Party Editor
+
+Build your own stages from pictures and 3D models, with lights, effects and events, and see them move as you work.
+
+![The stage editor with Club Hotfoot open: its layers, stage settings, 3D view and triggers](docs/images/editor.gif)
+
+Recolour the fighters and redraw their sprites:
+
+![The sprite editor](src/editor/guide/sprite-simple.jpg)
 
 The Party Edition is for **local play only**. It is offered from the collection's offline menus, not from Online Play.
 
@@ -40,6 +75,8 @@ Download the installer from the mod's official release page (GitHub Releases or 
    **Browse...** and pick the folder that contains `MarvelVsCapcomFightingCollection.exe`.
 3. Tick the parts you want (stage sets, named palettes, a desktop shortcut) and press **Install**.
 4. Start the game from Steam and pick **Party Edition** on the Select Game screen.
+
+<img src="src/editor/guide/installer.jpg" alt="The installer, with a tick box for each optional part" width="500">
 
 You can run the installer again at any time to add parts or to uninstall. Your skins, music and settings are never
 touched by an install.

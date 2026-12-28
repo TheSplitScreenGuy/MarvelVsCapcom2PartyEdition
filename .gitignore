@@ -75,6 +75,8 @@
 !/docs/
 /docs/*
 !/docs/editor-guide-notes.md
+# the README's pictures
+!/docs/images/
 
 # ---- never, anywhere ----
 *.obj
