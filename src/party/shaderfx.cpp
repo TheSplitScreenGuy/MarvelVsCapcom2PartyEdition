@@ -1095,7 +1095,8 @@ void STDMETHODCALLTYPE HkDrawInst(ID3D11DeviceContext* c, UINT cnt, UINT inst, U
 
 // Inline hook: target's first `len` bytes must be whole, position-independent instructions (checked against
 // `expect`); they move to a trampoline followed by a jump back to target + len.
-void* InlineHook(uint8_t* target, const uint8_t* expect, size_t len, void* hook, const char* what) {
+// *orig is set before the target is changed: another thread may draw in between (release audit 2026-12-28).
+void* InlineHook(uint8_t* target, const uint8_t* expect, size_t len, void* hook, const char* what, void** orig) {
     if (memcmp(target, expect, len) != 0) {
         char hex[3 * 24 + 1] = {};
         for (size_t i = 0; i < len && i < 24; i++) sprintf_s(hex + i * 3, 4, "%02X ", target[i]);
@@ -1110,6 +1111,7 @@ void* InlineHook(uint8_t* target, const uint8_t* expect, size_t len, void* hook,
     memcpy(back + 6, &to, 8);
     memcpy(tr + len, back, 14);
     FlushInstructionCache(GetCurrentProcess(), tr, len + 14);
+    InterlockedExchangePointer(orig, tr);
     uint8_t j[24];
     memset(j, 0x90, sizeof(j));
     j[0] = 0xFF; j[1] = 0x25; memset(j + 2, 0, 4);
@@ -1132,10 +1134,10 @@ void HookDraws(void** vt) {
     static const uint8_t kDraw[] = {0x48, 0x8B, 0x81, 0xF8, 0x04, 0x00, 0x00, 0x48, 0x81, 0xC1, 0x30, 0x9E, 0x00, 0x00};
     static const uint8_t kDrawIdxInst[] = {0x48, 0x83, 0xEC, 0x48, 0x44, 0x8B, 0x54, 0x24, 0x78, 0x48, 0x8B, 0x81, 0x48, 0x05, 0x00, 0x00};
     static const uint8_t kDrawInst[] = {0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B, 0x81, 0x50, 0x05, 0x00, 0x00, 0x48, 0x81, 0xC1, 0x30, 0x9E, 0x00, 0x00};
-    t_DrawIdx = reinterpret_cast<DrawIdxFn>(InlineHook(static_cast<uint8_t*>(vt[12]), kDrawIdx, sizeof(kDrawIdx), reinterpret_cast<void*>(&HkDrawIdx), "DrawIndexed"));
-    t_Draw = reinterpret_cast<DrawFn>(InlineHook(static_cast<uint8_t*>(vt[13]), kDraw, sizeof(kDraw), reinterpret_cast<void*>(&HkDraw), "Draw"));
-    t_DrawIdxInst = reinterpret_cast<DrawIdxInstFn>(InlineHook(static_cast<uint8_t*>(vt[20]), kDrawIdxInst, sizeof(kDrawIdxInst), reinterpret_cast<void*>(&HkDrawIdxInst), "DrawIndexedInstanced"));
-    t_DrawInst = reinterpret_cast<DrawInstFn>(InlineHook(static_cast<uint8_t*>(vt[21]), kDrawInst, sizeof(kDrawInst), reinterpret_cast<void*>(&HkDrawInst), "DrawInstanced"));
+    InlineHook(static_cast<uint8_t*>(vt[12]), kDrawIdx, sizeof(kDrawIdx), reinterpret_cast<void*>(&HkDrawIdx), "DrawIndexed", reinterpret_cast<void**>(&t_DrawIdx));
+    InlineHook(static_cast<uint8_t*>(vt[13]), kDraw, sizeof(kDraw), reinterpret_cast<void*>(&HkDraw), "Draw", reinterpret_cast<void**>(&t_Draw));
+    InlineHook(static_cast<uint8_t*>(vt[20]), kDrawIdxInst, sizeof(kDrawIdxInst), reinterpret_cast<void*>(&HkDrawIdxInst), "DrawIndexedInstanced", reinterpret_cast<void**>(&t_DrawIdxInst));
+    InlineHook(static_cast<uint8_t*>(vt[21]), kDrawInst, sizeof(kDrawInst), reinterpret_cast<void*>(&HkDrawInst), "DrawInstanced", reinterpret_cast<void**>(&t_DrawInst));
     if (t_DrawIdx && t_Draw && t_DrawIdxInst && t_DrawInst) return;
     // Not Microsoft's d3d11.dll (Proton: DXVK, 2026-11-25): the early loader put draw stubs into the context's
     // function list before the game saw it; our hooks go in there, the originals become the "trampolines".

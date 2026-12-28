@@ -31,6 +31,7 @@
 #include "menuovl.h"
 #include "testkeys.h"
 #include "game.h"
+#include "input.h"
 #endif
 #include "platdefaults.h"   // (also in the offline editor: header only)
 #include "drshared.h"       // Danger Room presets / stage filters (header only too)
@@ -1184,6 +1185,7 @@ bool RestoreAllowed(const std::string& rel) {   // rel: backslashes
     for (auto& ch : l) ch = char(tolower(static_cast<unsigned char>(ch)));
     if (l == "party_presets.json" || l == "party_fxcolors.json" || l == "party_lights.json" || l == "party.ini") return true;
     if (l.rfind("party_palettes\\", 0) == 0) return l.rfind("party_palettes\\_trash\\", 0) != 0;
+    for (const char* x : {".exe", ".dll", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".js", ".lnk", ".msi", ".hta", ".url"}) { const size_t n = strlen(x); if (l.size() >= n && l.compare(l.size() - n, n, x) == 0) return false; }
     if (l.rfind("party_music\\", 0) == 0 || l.rfind("party_stages\\custom\\", 0) == 0) return true;
     if (l.rfind("party_stages\\", 0) == 0) {
         const std::string r = l.substr(13);
@@ -1318,6 +1320,7 @@ int RestoreZip(const std::wstring& zip, std::string* out) {
     if (_fseeki64(f, cdOff, SEEK_SET) || (cdSize && fread(cd.data(), 1, cdSize, f) != cdSize)) { *out = "broken zip"; return 400; }
     struct Ent { std::string name; uint32_t crc, size, lho; };
     std::vector<Ent> ents;
+    unsigned long long total = 0;
     size_t p = 0;
     for (unsigned i = 0; i < n; i++) {
         if (p + 46 > cd.size() || G32(&cd[p]) != 0x02014b50) { *out = "broken zip"; return 400; }
@@ -1327,6 +1330,8 @@ int RestoreZip(const std::wstring& zip, std::string* out) {
         std::string name(reinterpret_cast<const char*>(&cd[p + 46]), nl);
         if ((flags & 1) || method != 0 || csize != usize) { *out = "only uncompressed zips (the editor's own backups) can be restored"; return 415; }
         ents.push_back({name, crc, usize, lho});
+        total += usize;
+        if (total > (unsigned long long)zsize) { *out = "broken zip"; return 400; }   // (entries sharing one piece of data)
         p += 46 + size_t(nl) + xl + cl;
     }
     // where an entry's bytes start (its local header) -> -1 if broken
@@ -1420,6 +1425,7 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
     //   POST /api/test/shot  body "<png path>|<scale>"  -> "WxH" (200) or the reason (500)
     //   POST /api/test/keys  body "<hold ms>|<gap ms>|<script>" (gamectl.ps1 keys syntax) -> starts it (409 busy)
     //   GET  /api/test/keys  -> "busy" / "idle"
+    if (path.rfind("/api/test/", 0) == 0 && !input::DevKeys()) { ReplyText(c, 404, "not found"); return; }   // (test tools: party.ini [debug] devKeys=1)
     if (post && path == "/api/test/shot") {
         const size_t bar = body.rfind('|');
         const std::string p = bar == std::string::npos ? body : body.substr(0, bar);
@@ -1586,6 +1592,7 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
                   ",\"rimStyle\":" + std::to_string(shaderfx::RimStyle()) +
                   ",\"hyperBg\":" + std::to_string(hyperbg::ModeSetting()) +
                   ",\"hyperBgClash\":" + std::to_string(hyperbg::ClashModeSetting()) +
+                  ",\"hyperBgSolo\":" + std::to_string(hyperbg::SoloModeSetting()) + ",\"hyperBgTeam\":" + std::to_string(hyperbg::TeamModeSetting()) + ",\"hyperPartsTeam\":" + std::to_string(hyperbg::TeamPartsSetting()) +
                   ",\"hyperParts\":" + std::to_string(hyperbg::PartsSetting()) +
                   ",\"hyperPartsClash\":" + std::to_string(hyperbg::ClashPartsSetting()) + ",\"randomPalette\":" + (skins::RandomPaletteSetting() ? "1" : "0") + ",\"teamArrows\":" + (selgame::TeamArrows() ? "1" : "0") + ",\"songBanner\":" + (music::SongBanner() ? "1" : "0") + ",\"sphereFx\":" + (selfx::Enabled() ? "1" : "0") + TeamColorsJson() +
                   PerfJson() +
@@ -1621,17 +1628,17 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
         ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
         return;
     }
-    // POST /api/settings/hyperBg/0|1|2, /api/settings/hyperBgClash/0|1|2 -> [gfx] (hyper background: game blue /
+    // POST /api/settings/hyperBg/0|1|2, /api/settings/hyperBgClash/0|1|2, .../hyperBgTeam and .../hyperBgSolo -> [gfx] (hyper background: game blue /
     // player colour / no effect; at once, hyperbg.h)
-    for (const char* key : {"hyperBg", "hyperBgClash"}) {
+    for (const char* key : {"hyperBg", "hyperBgClash", "hyperBgTeam", "hyperBgSolo"}) {
         std::string base = std::string("/api/settings/") + key + "/";
         if (!(post && path.size() == base.size() + 1 && path.rfind(base, 0) == 0 && path.back() >= '0' && path.back() <= '2')) continue;
         int mode = path.back() - '0';
-        const bool clash = strcmp(key, "hyperBgClash") == 0;
-        if (clash) hyperbg::SetClashMode(mode); else hyperbg::SetMode(mode);
+        const bool clash = strcmp(key, "hyperBgClash") == 0, team = strcmp(key, "hyperBgTeam") == 0, solo = strcmp(key, "hyperBgSolo") == 0;
+        if (solo) hyperbg::SetSoloMode(mode); else if (team) hyperbg::SetTeamMode(mode); else if (clash) hyperbg::SetClashMode(mode); else hyperbg::SetMode(mode);
         std::wstring ini = g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini";
         wchar_t v[4] = {wchar_t(L'0' + mode), 0};
-        bool ok = WritePrivateProfileStringW(L"gfx", clash ? L"hyperBgClash" : L"hyperBg", v, ini.c_str()) != FALSE;
+        bool ok = WritePrivateProfileStringW(L"gfx", solo ? L"hyperBgSolo" : team ? L"hyperBgTeam" : clash ? L"hyperBgClash" : L"hyperBg", v, ini.c_str()) != FALSE;
         Logf("editsrv: setting %s = %d%s", key, mode, ok ? "" : " (party.ini not written)");
         ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
         return;
@@ -1694,16 +1701,16 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
         return;
     }
     // POST /api/settings/hyperParts/<0..15>, /api/settings/hyperPartsClash/<0..15> -> [gfx] (hyper effect pieces on, hyperbg.h Part)
-    for (const char* key : {"hyperParts", "hyperPartsClash"}) {
+    for (const char* key : {"hyperParts", "hyperPartsClash", "hyperPartsTeam"}) {
         std::string base = std::string("/api/settings/") + key + "/";
         if (!(post && path.rfind(base, 0) == 0 && path.size() > base.size())) continue;
         const int mask = atoi(path.c_str() + base.size()) & hyperbg::kAllParts;
-        const bool clash = strcmp(key, "hyperPartsClash") == 0;
-        if (clash) hyperbg::SetClashParts(mask); else hyperbg::SetParts(mask);
+        const bool clash = strcmp(key, "hyperPartsClash") == 0, team = strcmp(key, "hyperPartsTeam") == 0;
+        if (team) hyperbg::SetTeamParts(mask); else if (clash) hyperbg::SetClashParts(mask); else hyperbg::SetParts(mask);
         std::wstring ini = g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini";
         wchar_t v[8];
         swprintf_s(v, L"%d", mask);
-        bool ok = WritePrivateProfileStringW(L"gfx", clash ? L"hyperPartsClash" : L"hyperParts", v, ini.c_str()) != FALSE;
+        bool ok = WritePrivateProfileStringW(L"gfx", team ? L"hyperPartsTeam" : clash ? L"hyperPartsClash" : L"hyperParts", v, ini.c_str()) != FALSE;
         Logf("editsrv: setting %s = %d%s", key, mask, ok ? "" : " (party.ini not written)");
         ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
         return;
@@ -2408,7 +2415,11 @@ void Handle(SOCKET c) {
     if (post && headers.find("\r\nx-party-editor: 1\r\n") == std::string::npos) { ReplyText(c, 403, "forbidden"); return; }
     const std::string clv = HeaderVal(headers, "content-length");
     const unsigned long long cl = clv.empty() ? 0 : _strtoui64(clv.c_str(), nullptr, 10);
+    if (path.empty() || path[0] != '/') { ReplyText(c, 400, "bad request"); return; }
+    // another website's page can't read our answers, but it could still make the game do work (a whole backup as an <img>)
+    if (path.rfind("/api/", 0) == 0 && headers.find("\r\nsec-fetch-site: cross-site\r\n") != std::string::npos) { ReplyText(c, 403, "forbidden"); return; }
     if (post && path == "/api/restore") { HandleRestore(c, req, hdrEnd, cl); return; }
+    if (cl > 5 * 1024 * 1024) { ReplyText(c, 413, "too big"); return; }
     while (req.size() < hdrEnd + 4 + cl && req.size() < 5 * 1024 * 1024) {
         int k = recv(c, buf, sizeof(buf), 0);
         if (k <= 0) break;
@@ -2423,6 +2434,8 @@ void Handle(SOCKET c) {
     if (req.size() < hdrEnd + 4 + cl) { ReplyText(c, cl > 5 * 1024 * 1024 ? 413 : 400, "body cut off"); return; }
     const std::string body = req.substr(hdrEnd + 4);
     std::string out;
+    DWORD sto = 20000;   // (a stuck client must not hold g_lock for good)
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sto), sizeof(sto));
     t_out = &out;
     {
         std::lock_guard<std::mutex> l(g_lock);
@@ -2436,7 +2449,7 @@ std::atomic<int> g_conns{0};
 void Connection(SOCKET c) {
     DWORD to = 5000;
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    Handle(c);
+    try { Handle(c); } catch (...) { t_out = nullptr; Logf("editor: a request failed (bad request or out of memory)"); }
     shutdown(c, SD_SEND);
     closesocket(c);
     g_conns--;

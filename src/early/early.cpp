@@ -12,7 +12,7 @@
 //
 // Install: copy dinput8.dll next to the game's exe (src\party\build.ps1 -Install does it). Uninstall: delete it
 // (the main mod works without it; only the in-game shaders need it). Steam Deck / Proton: the launch option
-// needs dinput8=n,b too:  WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command%
+// WINEDLLOVERRIDES="dinput8=n,b" %command%  is needed there.
 #include <windows.h>
 #include <d3d11.h>
 

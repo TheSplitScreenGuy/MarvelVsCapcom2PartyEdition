@@ -36,6 +36,8 @@ Add-Item 0 'party_editor.exe' (Join-Path $bdir 'party_editor.exe')
 $edDir = Join-Path $root 'src\editor'   # (with subfolders: the guide's pictures are in guide\)
 Get-ChildItem $edDir -File -Recurse | % { Add-Item 0 ("party_editor\" + $_.FullName.Substring($edDir.Length + 1)) $_.FullName }
 # (party_stages\stage_XX.bmp, the game's 17 stages' pictures, are no longer shipped: the installer draws them from the rebuilt decoded-* stages, thumbinstall.h; 2026-12-19)
+Add-Item 0 'party_editor\LICENSE.txt' (Join-Path $root 'LICENSE')
+Add-Item 0 'party_editor\THIRD-PARTY-NOTICES.txt' (Join-Path $root 'THIRD-PARTY-NOTICES.txt')
 Get-ChildItem (Join-Path $root 'src\monitor') -Filter *.png | % { Add-Item 0 "party_monitor\$($_.Name)" $_.FullName }   # screen 2 placeholders
 # (2026-12-17, TheSplitScreenGuy: the Deck install had no new Abyss art) The Abyss forms' winner art and Abyss 2 / 3 select-tile faces,
 # made as src\party\build.ps1 -Install makes them (keep the face boxes the same as there): party_palettes\<18|19|1A>\art\_default\.
@@ -68,9 +70,11 @@ if (-not $OnlyCore -or $Cps2Test) {
     python (Join-Path $PSScriptRoot 'cps2recipe.py') all (Join-Path $Game 'party_stages\custom') $recipes $Game
     if ($LASTEXITCODE -ne 0) { throw 'an arcade stage has no exact recipe (see above): installer not built' }
 }
-# Stages that never ship (2026-12-19, docs\capcom-content-audit.md): test-hills is TheSplitScreenGuy's "Wafflehouse" test (a stock
-# photo of a real restaurant + its logo). It stays in the game folder; only the installers leave it out.
+# Stages that never ship: they stay in the game folder, only the installers leave them out. Every other stage of our own must be
+# listed in src\installer\stages.txt (2026-12-28): a private or unfinished one can't go in by itself.
 $neverShip = @('test-hills', 'gilded-throne', 'hyperspace-strike', 'zz-video-test')
+$okStages = @(Get-Content (Join-Path $srcDir 'stages.txt') | % { $_.Trim() } | ? { $_ -and -not $_.StartsWith('#') })
+$notListed = @()
 foreach ($d in Get-ChildItem (Join-Path $Game 'party_stages\custom') -Directory) {
     if ($neverShip -contains $d.Name -or $d.Name -like 'zz-*') { continue }   # zz-* = temporary test stages
     $sj = Join-Path $d.FullName 'stage.json'
@@ -78,6 +82,7 @@ foreach ($d in Get-ChildItem (Join-Path $Game 'party_stages\custom') -Directory)
     $json = [IO.File]::ReadAllText($sj)
     $g = switch -regex ($d.Name) { '-test$' { 8 } '^decoded-' { 0 } '^xmcota-' { 2 } '^msh-' { 4 } '^xvsf-' { 5 } '^mvs-' { 6 } '^mvc-' { 7 } default { 1 } }
     if ($OnlyCore -and $g -ne 0 -and -not ($Cps2Test -and $g -in 2, 4, 5, 6, 7)) { continue }
+    if ($g -in 1, 8 -and $okStages -notcontains $d.Name) { $notListed += $d.Name; continue }
     if ($d.Name -like 'decoded-*') { Add-Item 0 "party_stages\custom\$($d.Name).recipe" (Join-Path $recipes "$($d.Name).recipe") }
     elseif ($g -in 2, 4, 5, 6, 7) {
         $rp = Join-Path $recipes "$($d.Name).recipe"
@@ -90,6 +95,7 @@ foreach ($d in Get-ChildItem (Join-Path $Game 'party_stages\custom') -Directory)
     $m = [regex]::Match($json, '"music"\s*:\s*"([^"\\]+)"')
     if ($m.Success) { $musicIds[$m.Groups[1].Value] = $g }
 }
+if ($notListed) { throw "not in src\installer\stages.txt (approve them there, or add them to `$neverShip): $($notListed -join ', ')" }
 # The stages' own music tracks (party_music\<id>.wav + their tracks.txt lines; the installer merges tracks.txt)
 $mdir = Join-Path $Game 'party_music'
 $lines = if (Test-Path "$mdir\tracks.txt") { Get-Content "$mdir\tracks.txt" } else { @() }

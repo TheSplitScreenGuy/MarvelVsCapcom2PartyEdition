@@ -344,10 +344,10 @@ void Halo(Block& blk, float x, float y, float rx, float ry, float a, float r, fl
 float LightAnim(const stagelight::Light& l, float t) {
     float s = l.speed, ph = l.phase;
     switch (l.anim) {
-    case stagelight::kPulse: return 0.75f + 0.25f * sinf(t * 3.f * s + ph);
-    case stagelight::kFlicker: return 0.8f + 0.2f * Flicker(t * s + ph);
-    case stagelight::kBlink: return sinf(t * 3.f * s + ph) > 0.f ? 1.f : 0.15f;
-    default: return 1.f;
+    case stagelight::kPulse: return l.fade * (0.75f + 0.25f * sinf(t * 3.f * s + ph));
+    case stagelight::kFlicker: return l.fade * (0.8f + 0.2f * Flicker(t * s + ph));
+    case stagelight::kBlink: return l.fade * (sinf(t * 3.f * s + ph) > 0.f ? 1.f : 0.15f);
+    default: return l.fade;
     }
 }
 
@@ -380,6 +380,9 @@ float PoolAt(const PoolScene& sc, float wx, float* r, float* g, float* b) {
 }
 
 void BuildFinalField(Field& f, const PoolScene& sc, float t, bool front) {
+    // Abyss 3: the cave turns red, the green parts below with it (stagelight::SetFinalLook; the pools' own colour comes from Get)
+    const float red = g_customNow ? customstage::GfxRed() : sc.stage == kFinal && stagelight::FrameStage() == kFinal ? stagelight::FinalRed() : 0.f;
+    auto mix = [&](float green, float r) { return green + (r - green) * red; };
     const float amt = g_fxNow / 100.f;
     for (int i = 0; i < GX; i++) {
         float x = GridX(i);
@@ -405,14 +408,14 @@ void BuildFinalField(Field& f, const PoolScene& sc, float t, bool front) {
                 // mist: thin, hanging over the pools and low over the floor
                 float mprof = Smooth(1.6f, 0.1f, h) * Smooth(-0.8f, -0.1f, h) * (0.35f + 0.65f * pool);
                 float d = Smooth(0.45f, 0.85f, s) * mprof;
-                f.smoke[j][i] = Argb(d * 0.30f * amt, 0.18f + 0.25f * pool, 0.42f + 0.4f * pool, 0.34f + 0.1f * pool);
+                f.smoke[j][i] = Argb(d * 0.30f * amt, mix(0.18f + 0.25f * pool, 0.42f + 0.4f * pool), mix(0.42f + 0.4f * pool, 0.12f), mix(0.34f + 0.1f * pool, 0.09f));
             } else {
                 // the front pool at the bottom of the picture: a thin green band and a little mist
                 float band = Smooth(-0.72f, -1.02f, y);
                 float wav = 0.7f + 0.3f * Fbm(u * 0.9f + 5.f, t * 0.3f, t * 0.35f);
-                f.glow[j][i] = Argb(band * band * wav * 0.30f * amt, 0.3f, 1.f, 0.35f);
+                f.glow[j][i] = Argb(band * band * wav * 0.30f * amt, mix(0.3f, 1.f), mix(1.f, 0.15f), mix(0.35f, 0.08f));
                 float d = Smooth(0.5f, 0.85f, s) * Smooth(-0.55f, -1.f, y);
-                f.smoke[j][i] = Argb(d * 0.16f * amt, 0.3f, 0.75f, 0.5f);
+                f.smoke[j][i] = Argb(d * 0.16f * amt, mix(0.3f, 0.7f), mix(0.75f, 0.16f), mix(0.5f, 0.12f));
             }
         }
     }
@@ -575,7 +578,7 @@ void EmitBubbles(Block& blk, const PoolScene& sc, float t, float z) {
         float b = life * (0.6f + 0.4f * sinf(t * (3.f + 3.f * h4) + h1 * 20.f)) * amt;
         if (b < 0.05f) continue;
         float r = (2.2f + 3.f * h4) / 320.f / sc.world.zoom;
-        Dot(blk, x, y, r, r * 1.333f, Argb(Clamp01(b), pl.r * 0.6f + 0.3f, pl.g, pl.b * 0.6f + 0.35f),
+        Dot(blk, x, y, r, r * 1.333f, Argb(Clamp01(b), pl.r * 0.6f + 0.3f, pl.g, pl.b * 0.6f + 0.35f * (pl.g > 0.5f ? 1.f : 2.f * pl.g)),
             Argb(0.f, pl.r, pl.g, pl.b), z);
     }
 }
@@ -593,7 +596,7 @@ void EmitHalos(Block& blk, const PoolScene& sc, float t, float z) {
     int li = 0;
     for (const auto& l : sc.lights) {
         li++;
-        if (l.type != stagelight::kPoint) continue;
+        if (l.type != stagelight::kPoint || l.fade < 0.01f) continue;
         float nx, ny, rx, ry;
         // braziers (flicker): a smaller, warmer glow; others by their reach (final stage spheres 70, airship
         // night's engine ~67, its blinkers 30)

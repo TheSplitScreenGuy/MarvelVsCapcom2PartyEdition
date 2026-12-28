@@ -36,6 +36,7 @@ struct Light {
     float intensity = 1.f;
     int anim = kSteady;
     float speed = 1.f, phase = 0.f, swing = 0.f;
+    float fade = 1.f;                      // Get(): the Abyss match's changes (SetFinalLook); 0 = the lamp is gone
     bool off = false;                      // switched off in the editor ("off": true): Get() returns it with intensity 0
 };
 
@@ -47,6 +48,11 @@ void SetFile(const std::wstring& path);   // <game>\party_lights.json; read now
 std::vector<Light> Get(int stage);
 bool HasLights(int stage);
 void SetBold(bool on);
+// The arcade's Abyss match on the real final stage (2026-12-26, TheSplitScreenGuy: "when Abyss 3 comes out, the stage turns red,
+// but our green glowy effect is still there"). gone 0..1: the hall has fallen (its spheres and braziers fade out);
+// red 0..1: the cave has turned red (the green pools, their glow, mist and bubbles follow). Eased by the caller.
+void SetFinalLook(float gone, float red);
+float FinalRed();
 // Custom stages (customstage.cpp, 2026-12-05): while one stands in for stage `stage` (its base), Get(stage) returns
 // its own lights (stage.json "lights", the same objects as party_lights.json). stage -1 = none.
 void SetOverride(int stage, const std::vector<Light>& lights);

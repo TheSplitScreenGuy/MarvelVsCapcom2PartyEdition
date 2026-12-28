@@ -179,6 +179,12 @@ std::shared_ptr<Pcm> g_playing;    // samples of the queued buffer
 std::shared_ptr<Pcm> g_cache;      // last loaded track (a rematch replays it without reading the file)
 bool g_xaFailed = false, g_paused = false;
 float g_fade = 1.f, g_gain = 1.f;
+// "musicSync" (music.h SetCue): the match stage's cue; g_cueOn = the song playing now follows it, g_roundAt = the round's start (s)
+std::string g_cueFile;
+double g_cueStart = 0, g_cueLoop = 0, g_roundAt = -1, g_partFrom = 0;
+bool g_cueOn = false;
+uint64_t g_partBase = 0;
+double NowSec() { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return double(t.QuadPart) / double(f.QuadPart); }
 volatile DWORD g_lastStep = 0;
 
 bool EnsureAudio() {
@@ -221,7 +227,7 @@ std::shared_ptr<Pcm> LoadWav(const std::string& id) {
         o = body + size_t(len) + (len & 1);
     }
     if (!haveFmt || p->fmt.wFormatTag != WAVE_FORMAT_PCM || p->fmt.wBitsPerSample != 16 || p->fmt.nChannels < 1 ||
-        p->fmt.nChannels > 2 || p->data.size() < 4)
+        p->fmt.nChannels > 2 || p->data.size() < 4 || p->fmt.nBlockAlign != p->fmt.nChannels * 2 || p->fmt.nSamplesPerSec < 1000 || p->fmt.nSamplesPerSec > 200000)   // (a broken header: division by 0)
         return nullptr;
     g_cache = p;
     return p;
@@ -276,12 +282,42 @@ void StopCustom() {
     if (!g_voice || !g_playing) return;
     g_voice->Stop();
     g_voice->FlushSourceBuffers();
+    g_cueOn = false;
     g_playing.reset();   // FlushSourceBuffers is asynchronous, but g_cache keeps the samples alive
     g_paused = false;
     Logf("music: custom track stopped");
 }
 
+// The playing song again from `from` seconds, looping [loopA, loopB) for ever (seconds; loopB 0 = to the end). false = it stays as it was.
+bool PlayPart(double from, double loopA, double loopB) {
+    if (!g_voice || !g_playing) return false;
+    const Pcm& p = *g_playing;
+    const double rate = double(p.fmt.nSamplesPerSec);
+    const uint32_t total = uint32_t(p.data.size() / p.fmt.nBlockAlign), end = loopB > 0 ? (std::min)(total, uint32_t(loopB * rate)) : total;
+    const uint32_t a = uint32_t(loopA * rate), f = uint32_t(from * rate);
+    if (end < 2 || a + 1 >= end || f + 1 >= end) return false;
+    XAUDIO2_BUFFER b{};
+    b.AudioBytes = total * p.fmt.nBlockAlign; b.pAudioData = p.data.data();
+    b.PlayBegin = f; b.PlayLength = end - f; b.LoopBegin = a; b.LoopLength = end - a; b.LoopCount = XAUDIO2_LOOP_INFINITE;
+    g_voice->Stop();
+    g_voice->FlushSourceBuffers();
+    if (FAILED(g_voice->SubmitSourceBuffer(&b))) { Logf("music: the song's part at %.2f s was refused", from); return false; }
+    XAUDIO2_VOICE_STATE s{}; g_voice->GetState(&s);
+    g_partBase = s.SamplesPlayed; g_partFrom = from;
+    g_voice->Start();
+    g_paused = false;
+    return true;
+}
+// Where the song has to be now: start + the round's time, past the end wrapped into the loop.
+double CueAt() {
+    const double len = double(g_playing->data.size() / g_playing->fmt.nBlockAlign) / g_playing->fmt.nSamplesPerSec;
+    double at = g_cueStart + (std::max)(0.0, NowSec() - g_roundAt);
+    if (at >= len - 0.01) at = g_cueLoop + fmod(at - g_cueLoop, len - g_cueLoop);
+    return (std::min)(at, len - 0.01);
+}
+
 bool StartCustom(const Track& t) {
+    g_cueOn = false;
     auto p = LoadWav(t.file);
     if (!p) { Logf("music: custom track '%s' could not be read", t.file.c_str()); return false; }
     if (!EnsureAudio()) return false;
@@ -300,6 +336,16 @@ bool StartCustom(const Track& t) {
     g_gain = t.gain;
     g_paused = false;
     ApplyVolume();
+    const double secs = double(p->data.size() / p->fmt.nBlockAlign) / p->fmt.nSamplesPerSec;
+    if (!g_cueFile.empty() && t.file == g_cueFile) {   // "musicSync": the lead-in until the round starts
+        if (g_cueLoop > g_cueStart && g_cueLoop < secs - 1.0) {
+            const bool on = g_roundAt >= 0;   // (the usual case: the round's clock already runs, join it where it is)
+            const double at = on ? CueAt() : 0;
+            g_cueOn = on ? PlayPart(at, g_cueLoop, 0) : g_cueStart < 0.1 || PlayPart(0, 0, g_cueStart);
+            Logf("music: '%s' follows the round: %s %.2f s (round start = %.2f s, loop from %.2f s)", t.name.c_str(), on ? "joins at" : g_cueStart < 0.1 ? "silent until the round," : "lead-in from", at, g_cueStart, g_cueLoop);
+            if (g_cueOn) return true;
+        } else Logf("music: '%s': musicSync %.2f, %.2f doesn't fit a song of %.1f s: played as usual", t.name.c_str(), g_cueStart, g_cueLoop, secs);
+    }
     if (FAILED(g_voice->SubmitSourceBuffer(&b))) { g_playing.reset(); return false; }
     g_voice->Start();
     Logf("music: custom track '%s' playing (%u Hz, %u ch, %.0f s)", t.name.c_str(), unsigned(p->fmt.nSamplesPerSec),
@@ -661,6 +707,27 @@ void SetEnabled(bool on) { g_enabled = on; }
 volatile LONG g_reloadReq = 0;
 void RequestReload() { InterlockedExchange(&g_reloadReq, 1); }
 
+void SetCue(const std::string& file, double start, double loop) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_cueFile = file; g_cueStart = start; g_cueLoop = loop;
+}
+void RoundStarted() {
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_roundAt = NowSec();
+    if (!g_cueOn || !g_playing) return;
+    if (PlayPart(g_cueStart, g_cueLoop, 0)) Logf("music: the round starts: song at %.2f s", g_cueStart);
+}
+void RoundReset() { std::lock_guard<std::mutex> lk(g_mx); g_roundAt = -1; }
+void NoteCue(const char* what) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_cueOn || !g_voice || !g_playing || g_roundAt < 0) return;
+    XAUDIO2_VOICE_STATE s{}; g_voice->GetState(&s);
+    const double len = double(g_playing->data.size() / g_playing->fmt.nBlockAlign) / g_playing->fmt.nSamplesPerSec;
+    double at = g_partFrom + double(s.SamplesPlayed - g_partBase) / g_playing->fmt.nSamplesPerSec;
+    if (at >= len) at = g_cueLoop + fmod(at - g_cueLoop, len - g_cueLoop);
+    Logf("music: %s: song at %.2f s, round clock says %.2f s", what, at, CueAt());
+}
+
 void Tick(bool inMatch) {
     g_lastStep = GetTickCount();
     if (InterlockedExchange(&g_reloadReq, 0)) Reload();
@@ -704,7 +771,11 @@ void Tick(bool inMatch) {
     std::lock_guard<std::mutex> lk(g_mx);
     if (!g_voice || !g_playing) return;
     if (!inMatch) { StopCustom(); return; }   // back at a select / menu without a stop command
-    if (g_paused) { g_voice->Start(); g_paused = false; }
+    if (g_paused) {
+        // (a song on the round clock goes on where the stage's triggers are by now)
+        if (g_cueOn && g_roundAt >= 0) { const double at = CueAt(); if (PlayPart(at, g_cueLoop, 0)) Logf("music: after the pause the song goes on at %.2f s", at); }
+        if (g_paused) { g_voice->Start(); g_paused = false; }
+    }
     static int n = 0;
     if ((++n % 30) == 0) ApplyVolume();      // follows the collection's volume settings
 }

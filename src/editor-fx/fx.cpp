@@ -62,7 +62,7 @@ int LightStrength(int) { return 100; }
 int Shade(int) { return 0; }
 int AuroraSize(int) { return 0; }
 }  // namespace stagecfg
-namespace customstage { int FxStage(int) { return -1; } float GfxScale() { return 1.f; } }
+namespace customstage { int FxStage(int) { return -1; } float GfxScale() { return 1.f; } float GfxRed() { return 0.f; } }
 namespace shaderfx { bool Enabled() { return false; } void SetFxRows(const uint16_t*, int) {} }
 namespace hyperbg { bool StageHidden() { return false; } }
 namespace skins { bool FxOverride(int, int, uint16_t*) { return false; } }

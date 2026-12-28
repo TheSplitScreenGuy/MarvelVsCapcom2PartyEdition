@@ -502,6 +502,7 @@ struct Stage {
     double tcX = 0, tcT = 0;
     const J* tcCam = nullptr;
     double maxWidth = 0, stageWidth = 0, stageCenter = 0;
+    bool platAlways = false;   // "platformsAlways": every picture shows its platforms (2026-12-27)
     bool fbOn = false, fbRepeatYPerFloor = false, fbMoveModels = false;
     double fbDrop = 3379.2;
     int fbBreaks = 3;
@@ -581,6 +582,7 @@ inline bool LoadStage(const std::wstring& dir, Stage& st, std::string& why) {
         if (const J* c = tc->Get("cam")) if (c->t == J::Obj && JNum(c->Get("p00"), 0) > 0 && JNum(c->Get("p11"), 0) > 0) { st.tcCamHas = true; st.tcCam = c; }
     }
     st.maxWidth = JNum(r.Get("maxWidth"), 0);
+    { const J* pa = r.Get("platformsAlways"); st.platAlways = pa && pa->t == J::Bool && pa->b; }
     st.stageWidth = JNum(r.Get("stageWidth"), 0);
     st.stageCenter = Or(r.Get("stageCenter"), 0);
     if (const J* fb = r.Get("floorBreak")) if (Truthy(fb) && fb->t == J::Obj) {
@@ -1661,10 +1663,10 @@ inline bool RenderStageNow(Stage& st, int mode, std::vector<uint8_t>& out, std::
         Hex(st.bg, bg, white);
         for (size_t i = 0; i < cv.c.size(); i += 3) { cv.c[i] = float(bg[0]); cv.c[i + 1] = float(bg[1]); cv.c[i + 2] = float(bg[2]); }
     }
-    const bool noPlat = mode < 3 ? mode == 2 : (mode - 3) % 3 == 2;
+    const bool noPlat = !st.platAlways && (mode < 3 ? mode == 2 : (mode - 3) % 3 == 2);
     auto fxL = [&](const Layer& L) {
         if (DebugOnly() >= 0 && L.idx != DebugOnly()) return;
-        if (noPlat && L.platform && !L.isModel) return;
+        if (noPlat && L.platform) return;
         if (L.opacityHas && L.opacity == 0) return;   // (a trigger's layer waiting)
         fr.DrawLayer(L);
     };

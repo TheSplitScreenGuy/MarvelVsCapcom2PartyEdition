@@ -257,7 +257,7 @@
     {
         "t":  "Saving, undo and redo",
         "img":  "stage-head-bar.jpg",
-        "cap":  "The stage head bar: All stages, the stage name, Built on, Undo, Redo, Save, Load in match and Delete stage."
+        "cap":  "The stage head bar: All stages, the stage name, Built on, Undo, Redo, Save, Load in match, then the ... menu (thumbnail, reload pictures, delete stage) and Full screen."
     },
     {
         "t":  "The preview: Regular and Hero Clash views",
@@ -282,7 +282,7 @@
     {
         "t":  "The Layers tab and layer cards",
         "img":  "stage-layer-card.jpg",
-        "cap":  "A layer card on the Layers tab: Depth, X, Y, Scale, Stretch and Opacity, then Loose parts, Keyframes and Motion \u0026 colour."
+        "cap":  "A layer card on the Layers tab: the value rows, then the sections; the blue words say what is on in each."
     },
     {
         "t":  "Placing a layer: depth, position, size, tilt, opacity",
@@ -292,7 +292,7 @@
     {
         "t":  "The Stage tab: name, music, background and floor",
         "img":  "stage-tab.jpg",
-        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Camera and Haze."
+        "cap":  "The Stage tab: Background, Music, Plays in, Stage size, Tabs, Floor and floor image, then Camera, Spawn points and Haze; click a title to fold that part."
     },
     {
         "t":  "Where a stage shows: Tabs and Plays in",
@@ -357,22 +357,12 @@
     {
         "t":  "Platforms fighters can stand on",
         "img":  "stage-platform-card.jpg",
-        "cap":  "A ledge layer's card with Platform (Hero Clash) ticked, Standing line and Platform starts off."
+        "cap":  "A ledge layer's card set to Platform, with Standing line and Platform starts off."
     },
     {
         "t":  "Platforms fighters can stand on",
         "img":  "stage-platforms.jpg",
         "cap":  "Squarewood Dig, a stage whose ledges are platform layers."
-    },
-    {
-        "t":  "Stage lights: lighting the MvC2 stages",
-        "img":  "stage-lights-page.jpg",
-        "cap":  "The Stage lights page: the MvC2 stages on the left, the chosen stage with its light markers, and its light list."
-    },
-    {
-        "t":  "Stage lights: kinds of light and their settings",
-        "img":  "stage-lights-page.jpg",
-        "cap":  "Each light's row: On, kind (Point light ...), colour, Pulse, Strength, Stage x, Height, Reach, Remove; + Add light at the top."
     },
     {
         "t":  "Danger Room: choosing its stages",

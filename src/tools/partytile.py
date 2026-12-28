@@ -103,17 +103,35 @@ def bc7_mode6(rgba):
 
 # ---------------------------------------------------------------- the generated tile (2026-12-20)
 TEXT = os.path.join(ROOT, 'src', 'installer', 'art', 'party_tile_text.png')
-TEXT_W, TEXT_CY = 400, 420   # the text: 400 px wide, centred across, its middle at y = 420 (lower half)
+TEXT_W, TEXT_CY = 430, 420   # the text: 430 px wide (400 until 2026-12-26), centred across, its middle at y = 420 (lower half)
 BANDS = [(1.0, 0.16, 0.30), (0.95, 0.2, 1.0), (0.20, 0.45, 1.0), (0.1, 0.9, 1.0), (0.15, 1.0, 0.45), (1.0, 0.85, 0.15)]
 SOFT, STRENGTH = 0.45, 0.85   # red, magenta, blue, cyan, green, yellow; soft band edges; how much of the colour
 
 
 def overlay():
-    """512 x 512 RGBA: transparent, the text in its place."""
+    """512 x 512 RGBA: transparent, the text in its place.
+    (2026-12-26, TheSplitScreenGuy: the words were "a bit too faded" on the rainbow art; chosen "the dark band version":
+    brighter, more saturated letters, a white rim outside the black outline, a dark halo and a soft dark band behind.
+    All of it is in this overlay picture, so the installer's C++ (menupatch.h) is unchanged.)"""
+    from PIL import ImageFilter
     txt = Image.open(TEXT).convert('RGBA')
+    a = np.asarray(txt).astype(np.float64) / 255.0; rgb = a[..., :3]
+    ink = rgb.max(-1, keepdims=True) < 0.12                      # the black outline stays black
+    l = rgb.mean(-1, keepdims=True)
+    out = np.clip((l + (rgb - l) * 1.45) * 1.28 + 0.04, 0, 1)   # more colour, brighter fills and stripes
+    a = a.copy(); a[..., :3] = np.where(ink, rgb * 0.3, out)
+    txt = Image.fromarray((a * 255).astype(np.uint8), 'RGBA')
     t = txt.resize((TEXT_W, round(txt.height * TEXT_W / txt.width)), Image.LANCZOS)
+    pos = ((S - TEXT_W) // 2, TEXT_CY - t.height // 2)
     o = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    o.alpha_composite(t, ((S - TEXT_W) // 2, TEXT_CY - t.height // 2))
+    al = Image.new('L', (S, S), 0); al.paste(t.getchannel('A'), pos)
+    band = Image.new('L', (S, S), 0); ImageDraw.Draw(band).rounded_rectangle([18, TEXT_CY - 58, S - 18, TEXT_CY + 58], 30, fill=150)
+    o.paste(Image.new('RGBA', (S, S), (6, 4, 20, 255)), (0, 0), band.filter(ImageFilter.GaussianBlur(14)))
+    halo = al.filter(ImageFilter.MaxFilter(13)).filter(ImageFilter.GaussianBlur(5))
+    o.paste(Image.new('RGBA', (S, S), (0, 0, 0, 255)), (0, 0), halo.point(lambda v: int(v * 0.85)))
+    rim = al.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(0.8))
+    o.paste(Image.new('RGBA', (S, S), (255, 255, 255, 255)), (0, 0), rim)
+    o.alpha_composite(t, pos)
     return np.array(o)
 
 

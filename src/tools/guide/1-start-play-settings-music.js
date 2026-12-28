@@ -33,10 +33,22 @@ GUIDE_PARTS.push(...[
 <li><b>Children of the Atom</b>, <b>Marvel Super Heroes</b>, <b>X-Men vs. Street Fighter</b>, <b>MSH vs. Street Fighter</b>, <b>Marvel vs. Capcom</b>: those games' stages, rebuilt for MvC2. Each set gets its own tab on the stage selector.</li>
 <li><b>Example stages</b>: small stages that show off single stage features. They go in their own <b>TEST</b> tab.</li>
 <li><b>Named palettes</b>: about 30 ready-made colour schemes for every character, picked by name on the select screen after your own skins.</li>
+<li><b>Extra music tracks</b>: original songs that no stage uses. You can pick them for any stage.</li>
 <li><b>Desktop shortcut</b>: a <b>MvC2 Party Editor</b> shortcut on your desktop.</li>
 <li><b>Replace stages I already have</b>: off by default. See the next article.</li>
 </ul>
 <p>Your skins, music and settings are never touched by an install.</p>` },
+
+  { s: "Getting started", t: "Installing on the Steam Deck", k: "steam deck linux install proton launch options dinput8 desktop mode executable konsole MvC2PartySetup-SteamDeck",
+    b: `<p>The Steam Deck (or any Linux PC) has its own installer, <b>MvC2PartySetup-SteamDeck</b>. It installs the same files as the Windows one.</p>
+<ol>
+<li>Switch the Deck to <b>Desktop Mode</b> and copy the installer to it, for example into Downloads.</li>
+<li>Right-click it, choose <b>Properties</b>, then <b>Permissions</b>, and tick <b>Is executable</b>.</li>
+<li>Double-click it, tick the parts you want and press <b>Install</b>.</li>
+<li>In Steam, right-click the game and choose <b>Properties</b>, then <b>General</b>. Under <b>Launch Options</b>, enter exactly: <code>WINEDLLOVERRIDES="dinput8=n,b" %command%</code></li>
+</ol>
+<p>Without the launch option the game starts without the mod.</p>
+<p>On the Deck, use the in-game editor (<kbd>F11</kbd>). The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
 
   { s: "Getting started", t: "Reinstalling, replacing stages and uninstalling", k: "update reinstall replace backup replaced folder uninstall remove keep content party_stages",
     b: `<p>You can run <b>MvC2PartySetup.exe</b> again at any time, for example to add a stage set you skipped the first time.</p>
@@ -74,7 +86,7 @@ GUIDE_PARTS.push(...[
 <ul>
 <li><b>Characters</b> (opens to show its pages): <b>Sprite editor</b> (colours, skins, pixel edits), <b>Moves</b> (every move with its hit and hurt boxes), <b>Sounds</b> (voice clips and sound effects) and <b>Character art</b> (VERSUS hexagon, winner portrait, life-bar icon, name plate).</li>
 <li><b>Music</b>: listen to the game's songs and add your own.</li>
-<li><b>Stages</b>: <b>Stage editor</b> (your custom stages), <b>Danger Room</b> (the stages the Danger Room switches between) and <b>Stage lights</b> (how each MvC2 stage lights the fighters).</li>
+<li><b>Stages</b>: <b>Stage editor</b> (your custom stages) and <b>Danger Room</b> (the stages the Danger Room switches between).</li>
 <li><b>Presets</b>: saved teams for character select.</li>
 <li><b>Game settings</b>: settings for the whole mod.</li>
 </ul>
@@ -129,6 +141,20 @@ GUIDE_PARTS.push(...[
 <li>The game ends when only one player has anything left, or at time over. At time over, the most lives plus health left wins.</li>
 </ul>
 <p>With <b>1 Life</b>, a K.O. puts the hero out for the rest of the game.</p>` },
+
+  { s: "Playing the Party Edition", t: "Jin's Blodia hypers: hold down for the edge of the screen", k: "jin blodia punch vulcan fist missiles guns robot hyper combo hold down edge screen near hero clash team brawl",
+    b: `<p>In Hero Clash and in Arcade's Team Brawl, Jin's two hypers with his robot, Blodia, come in two versions: the <b>giant fist</b> and the <b>missiles</b>. You choose while the hyper starts.</p>
+<ul>
+<li><b>Normal</b>: do the hyper as usual. The robot comes out near Jin.</li>
+<li><b>Hold down</b>: do the hyper, then hold <b>down</b>. The robot comes in from the edge of the screen, wherever Jin is.</li>
+</ul>
+<p>You have about <b>0.6 seconds</b> from the hyper flash. Be holding down when the robot appears; letting go a moment early still counts. The down in the hyper's own motion doesn't set it off.</p>
+<h4>The two missile versions</h4>
+<ul>
+<li><b>Normal</b> covers about one regular screen's width around Jin, with the shells packed closely together. Good against someone close.</li>
+<li><b>Holding down</b> covers most of a wide screen, starting at the robot's side, with the shells spread out. Good for reaching someone far away or several heroes at once.</li>
+</ul>
+<p>Both versions follow the height of the floor Jin stands on. CPU players always use the normal version. In every other mode the hypers work as in the original game, and holding down does nothing.</p>` },
 
   { s: "Playing the Party Edition", t: "Team Play", k: "team play teams 2v2 3v3 arrows colours colors teammates friendly fire",
     b: `<p><b>Team Play</b> puts two teams on screen at once. Every player controls their own hero, and there is no tagging.</p>
@@ -204,7 +230,7 @@ GUIDE_PARTS.push(...[
 <p>FAVORITES and CUSTOM always show; any other tab only shows when at least one stage is in it, so a stage pack you import brings its own tab. With many tabs the row scrolls to keep the open one in view (".." marks more tabs). See "Where a stage shows: Tabs and Plays in" in Stage editor basics to add, rename or reorder them.</p>
 <p>The selector only shows stages offered in the mode you're playing (a stage can be set to Hero Clash only or regular matches only), and <b>RANDOM</b> only picks from those.</p>
 <h4>Platforms</h4>
-<p>Some custom stages have platforms: ledges you jump up through from below and land on, double tap down on to drop through, or walk off to fall. They only work in Hero Clash. In Hero Clash, <kbd>Y</kbd> on the stage selector switches them on or off for the match (<b>PLATFORMS ON / OFF</b> in the footer). Not on the DANGER ROOM tab: the Danger Room's STAGES page has its own <b>PLATFORMS</b> row (on, off or random per stage).</p>
+<p>Some custom stages have platforms: ledges you jump up through from below and land on, double tap down on to drop through, or walk off to fall. They only work in Hero Clash. In Hero Clash, <kbd>Y</kbd> on the stage selector switches them on or off for the match (<b>PLATFORMS ON / OFF</b> in the footer). A few stages need their platforms and keep them: the footer says <b>ALWAYS ON</b> there. Not on the DANGER ROOM tab: the Danger Room's STAGES page has its own <b>PLATFORMS</b> row (on, off or random per stage).</p>
 <h4>Breaking floors</h4>
 <p>On some stages the floor cracks after hard landings and finally breaks, dropping every fighter to the floor below. This happens in every kind of match, not only Hero Clash.</p>
 <h4>Music</h4>
@@ -214,8 +240,8 @@ GUIDE_PARTS.push(...[
     b: `<h4>Your own buttons</h4>
 <p>Every player can set up their own buttons. The layout stays with <b>their controller</b>, whatever seat it's on next time.</p>
 <ul>
-<li><b>Players 3 to 6</b>: press <b>Start</b> during a fight. The game pauses and your <b>Buttons</b> page opens.</li>
-<li><b>Anyone</b>: while the pause menu is open, press <b>Select</b> (Back / View) on your controller. On the <b>Controllers</b> screen, press <b>Select</b> too (<b>Select</b> + <b>Start</b> still leaves).</li>
+<li><b>Players 3 to 6</b>: press <b>Start</b> during a fight. The game pauses and your <b>Buttons</b> page opens. While the pause menu is open, <b>Select</b> (Back / View) opens it too.</li>
+<li><b>Anyone</b>: on the <b>Controllers</b> screen, press <b>Select</b> on your controller (<b>Select</b> + <b>Start</b> still leaves).</li>
 </ul>
 <p>On the Buttons page:</p>
 <ol>
@@ -273,8 +299,10 @@ GUIDE_PARTS.push(...[
     b: `<h4>Hyper combos</h4>
 <ul>
 <li><b>Hyper combo background</b>: the screen behind a hyper combo. <b>Party Edition (player colour)</b> tints it in the colour of the player who did the hyper; <b>Game default (blue)</b> is the original; <b>No effect</b> keeps the stage as it is. Skins can choose their own in the Sprite editor (<b>Hyper background</b>).</li>
+<li><b>One-player hyper background</b>: used instead when only one person is playing a regular match, Arcade or Training. It starts at <b>Game default (blue)</b>.</li>
 <li><b>Hero Clash hyper background</b>: the same, for Hero Clash only. It starts at <b>No effect</b>, so the stages' own hyper combo effects show.</li>
-<li><b>Hyper combo effects</b> and <b>Hero Clash hyper combo effects</b>: a tick box for each piece of the effect. <b>Light beams</b> (the purple and white rays), <b>Far glow</b> (the glowing ball flying away in the distance), <b>Flash streaks</b> (white streaks at the hero) and <b>Spin flash</b>. Untick a piece to hide it.</li>
+<li><b>Team Play hyper background</b>: the same, for Team Play and for Team Brawl in Arcade. It starts at <b>No effect</b> too.</li>
+<li><b>Hyper combo effects</b>, <b>Hero Clash hyper combo effects</b> and <b>Team Play hyper combo effects</b>: a tick box for each piece of the effect. <b>Light beams</b> (the purple and white rays), <b>Far glow</b> (the glowing ball flying away in the distance), <b>Flash streaks</b> (white streaks at the hero) and <b>Spin flash</b>. Untick a piece to hide it.</li>
 </ul>
 <h4>Hero Clash</h4>
 <ul>

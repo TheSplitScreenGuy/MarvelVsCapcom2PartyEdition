@@ -878,6 +878,41 @@ float Text(float x, float y, const char* s, float px, uint32_t c, int align) {
     return w;
 }
 
+void StyledText(float x, float y, const char* s, float px, uint32_t top, uint32_t bottom, uint32_t edge, uint32_t depth, int align) {
+    constexpr float kSlant = 0.32f;   // x per row up
+    if (align) x -= (TextWidth(s, px) + 6.f * px * kSlant) * (align == 1 ? 0.5f : 1.f);
+    auto mix = [&](float t) {
+        uint32_t o = 0xFF000000;
+        for (int c = 0; c < 24; c += 8) {
+            const float a = float((top >> c) & 255), b = float((bottom >> c) & 255);
+            o |= uint32_t(a + (b - a) * t + 0.5f) << c;
+        }
+        return o;
+    };
+    auto pass = [&](float dx, float dy, bool face, uint32_t flat) {
+        float ox = x + dx;
+        for (int i = 0; s[i]; i++, ox += 6 * px) {
+            char ch = s[i];
+            if (ch >= 'a' && ch <= 'z') ch = (char)toupper(ch);
+            const char* const* rows = selui::GlyphRows(ch);
+            if (!rows) continue;
+            for (int r = 0; r < 7; r++)
+                for (int k = 0; k < 5;) {
+                    if (rows[r][k] != 'X') { k++; continue; }
+                    int e = k;
+                    while (e < 5 && rows[r][e] == 'X') e++;
+                    const float sh = (6 - r) * px * kSlant, yy = y + dy + r * px;
+                    RectV(ox + sh + k * px, yy, ox + sh + e * px, yy + px, face ? mix(r / 7.f) : flat, face ? mix((r + 1) / 7.f) : flat);
+                    k = e;
+                }
+        }
+    };
+    const float e = px * 0.45f;
+    for (int k = 6; k >= 1; k--) pass(k * px * 0.18f + e, k * px * 0.18f + e, false, depth);
+    for (int a = 0; a < 9; a++) if (a != 4) pass(e * float(a % 3 - 1), e * float(a / 3 - 1), false, edge);
+    pass(0.f, 0.f, true, 0);
+}
+
 float FontWidth(const char* s, float size) {
     if (const colfont::Font* cf = ColFont()) {
         float k = size * kColScale, w = 0;

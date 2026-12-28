@@ -6,6 +6,7 @@
 namespace selui {
 
 // Call from the render hook after the original render, on the game thread.
+void KeepFace(int r);   // copies record r's life bar picture for the Hero Clash results table (during the fight)
 void Draw();
 
 // Simultaneous select: one overlay state per match (0..2); textures it creates land in the current
@@ -33,6 +34,8 @@ void SetPanelBoost(float f);
 // The current instance (Simultaneous cell) has shown the winner screen since its select (fight over,
 // e.g. time over: simul's fallback when no K.O. was seen).
 bool WinnerScreenSeen();
+// Hero Clash's results table (place, life left, damage taken) was drawn in the last half second.
+bool ClashTableShown();
 void SetLog(void (*log)(const char*));
 // A new game was launched (settings panel / MvC2 restart): every instance forgets the last select's
 // fly-in state, cached ring / preview spots and hovers (the overlay may never see a frame without a select).
@@ -40,5 +43,6 @@ void NewGame();
 // Party Edition Arcade's character select is on screen (party.cpp, each frame before Draw): the game's one-player
 // camera (panned off to one side, the sphere's right part cut off) is put back to the centred Versus camera.
 void SetArcadeCamera(bool on);
+void SetArcadeTeam(int heroes);   // Party Edition Arcade: heroes on the players' team (its picture is on every end screen); 0 = not Arcade
 
 }  // namespace selui

@@ -75,6 +75,8 @@ bool FxOverride(int rec, int ch, uint16_t out[8]);
 // Game thread, every frame: keeps assigned custom palettes in the fighters' palette slots and, in a
 // match, skins' graphics / frames in place (re-building the pre-cached frames when they change).
 void Apply(bool inMatch);
+// Game thread, right before MvC2 uploads its palettes: the live match's (0..2) skins' colours only.
+void BeforeUpload(int live);
 void SetLog(void (*log)(const char*));
 
 // Random palette (TheSplitScreenGuy 2026-12-09): every character's skin list starts (right after the built-in sets; it ended the list until 2026-12-16) with a generated "RANDOM COLOURS" skin (party.ini

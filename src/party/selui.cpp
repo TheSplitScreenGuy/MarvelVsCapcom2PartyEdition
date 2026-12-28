@@ -23,6 +23,7 @@
 #include "selgame.h"
 #include "artrep.h"
 
+int ClashKos(int r);   // party.cpp: K.O.s record r scored in this Hero Clash
 bool ClashResult(int r, int* place, int* dmg, int* hp, int* lives);   // party.cpp (Hero Clash results)
 namespace selui {
 bool ExtraTileCentre(int x, int y, float* nx, float* ny);   // below, after the anonymous namespace
@@ -51,12 +52,16 @@ float NdcH(float px) { return px / 540.f; }   // height in px -> NDC
 // FitArcadeCells maps the table onto where the portraits really are this frame: nx' = a nx + b, ny' = c ny + d.
 bool g_cellFitOk = false;
 float g_cellFit[4] = {1.f, 0.f, 1.f, 0.f};
+// ... and the portraits' own screen centres this frame (Arcade; false = not seen: the fit above).
+bool g_cellPosOk[8][8] = {};
+float g_cellPos[8][8][2] = {};
 
 void CellCentre(int x, int y, float* nx, float* ny) {
     if (ExtraTileCentre(x, y, nx, ny)) return;
     float px = kCx + (kColPx[x] - kCx) * kRowSqueeze[y];
     *nx = PxToNdcX(px);
     *ny = PxToNdcY(kRowPx[y]);
+    if (g_cellFitOk && g_cellPosOk[y][x]) { *nx = g_cellPos[y][x][0]; *ny = g_cellPos[y][x][1]; return; }
     if (g_cellFitOk) {
         *nx = g_cellFit[0] * *nx + g_cellFit[1];
         *ny = g_cellFit[2] * *ny + g_cellFit[3];
@@ -1216,7 +1221,17 @@ bool g_soloRestOk[2] = {};
 bool g_bossBannerOk[2] = {};
 float g_bossBannerNdc[2][2] = {};
 
+int g_arcTeam = 0;   // SetArcadeTeam
+// Arcade's stage roulette between two matches (02-01-02-01) shows both teams' cards again, the fillers' too (2026-12-26).
+bool ArcadeRoulette() {
+    if (!g_arcTeam) return false;
+    __try {
+        const uint8_t* mb = *reinterpret_cast<uint8_t**>(game::kModePtr);
+        return mb && mb[0] == 2 && mb[1] == 1 && mb[2] == 2 && mb[3] == 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 void FixHeroCards() {
+    const bool roulette = ArcadeRoulette();
     int size[2];
     bool any = false;
     // The name banner also goes while the side's skin panels are up (TheSplitScreenGuy 2026-12-04: it showed under them).
@@ -1224,7 +1239,7 @@ void FixHeroCards() {
     for (int s = 0; s < 2; s++) {
         // The team size is known from the select's start, also for a side nobody has joined yet (its
         // three "YOUR n HERO" placeholders would show otherwise).
-        size[s] = vsel::InSelect() ? vsel::TeamSize(s) : 3;
+        size[s] = vsel::InSelect() ? vsel::TeamSize(s) : roulette && s == 0 ? g_arcTeam : 3;
         // (and after it: the banner would come back over the line-up once the skins are locked)
         vsel::Phase ph = vsel::TeamPhase(s);
         skinPanel[s] = vsel::InSelect() && (ph == vsel::Phase::Colors || ph == vsel::Phase::Commit || ph == vsel::Phase::Done);
@@ -1372,11 +1387,16 @@ constexpr float kTileRowY[8] = {304.f, 274.f, 242.f, 207.f, 173.f, 138.f, 106.f,
 constexpr uint32_t kTileDim = 0xFFB2B2B2u;
 constexpr float kHoverScale = 0.15f, kHoverPop = 0.06f, kHoverPushZ = 6.3f, kHoverPushX = 2.f;
 
+// Where the sphere's middle stands sideways this frame (world units; FindSphereShift). Versus: 0. Arcade: about 72 = two
+// columns to the right, which made TileCell read every tile two columns too far right, so the lit tile was two columns
+// left of the real cursor (TheSplitScreenGuy 2026-12-26: Captain Commando lit, Hulk picked).
+float g_sphereX = 0.f;
+
 bool TileCell(const float* m, int* cx, int* cy) {
     int row = -1;
     for (int r = 0; r < 8; r++) if (std::fabs(m[13] - kTileRowY[r]) < 6.f) row = r;
     if (row < 0) return false;
-    float col = m[12] / (36.f * kRowSqueeze[row]) + 3.5f;
+    float col = (m[12] - g_sphereX) / (36.f * kRowSqueeze[row]) + 3.5f;
     *cx = static_cast<int>(std::floor(col + 0.5f));
     *cy = row;
     return *cx >= 0 && *cx < 8;
@@ -1396,7 +1416,8 @@ void HoverPose(float* m, float scale) {
     float a = (scale - 1.f) / kHoverScale;   // 1 at the resting hover scale
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 3; c++) m[r * 4 + c] *= scale;
-    float sx = m[12] > 1.f ? 1.f : m[12] < -1.f ? -1.f : 0.f;
+    const float mx = m[12] - g_sphereX;
+    float sx = mx > 1.f ? 1.f : mx < -1.f ? -1.f : 0.f;
     m[12] += sx * kHoverPushX * a;
     m[14] += kHoverPushZ * a;
 }
@@ -1449,7 +1470,8 @@ void FixHover(const vsel::View* views) {
                         float a = (len - 1.f) / kHoverScale;
                         for (int r = 0; r < 3; r++)
                             for (int c = 0; c < 3; c++) model[r * 4 + c] /= len;
-                        float sx = model[12] > 1.f ? 1.f : model[12] < -1.f ? -1.f : 0.f;
+                        const float mx = model[12] - g_sphereX;
+                        float sx = mx > 1.f ? 1.f : mx < -1.f ? -1.f : 0.f;
                         model[12] -= sx * kHoverPushX * a;
                         model[14] -= kHoverPushZ * a;
                     }
@@ -1692,6 +1714,23 @@ void DrawStyledWin(const char* left, uint32_t col, bool keepWin) {
 
 // Hero Clash results table (TheSplitScreenGuy 2026-12-20: "placings + stats") under "nP WINS": every fighter's place, life left
 // and damage taken (party.cpp clash::Stats / ClashResult; % of one life bar, 144 = 100%), lives left with lives on.
+DWORD g_clashTableAt = 0;   // GetTickCount of the table's last frame
+// The life bars' pictures are gone from memory on the winner screen: copied early in the fight (KeepFace, 2026-12-27).
+gfx::Image g_face[6]; bool g_faceNew[6];
+constexpr uint32_t kFaceTex = 0xFFF0;   // six of the mod's own ids, at the far end of the custom stages' range
+bool FaceReady(int r) {
+    if (g_face[r].px.empty() || !gfx::InstallExt()) return false;
+    void* o = gfx::ExtTexture(kFaceTex + r);
+    static uint32_t fw[6], fh[6];
+    if (!o || fw[r] != g_face[r].width || fh[r] != g_face[r].height) {
+        o = gfx::CreateLoose(g_face[r].width, g_face[r].height, 0xFDD);   // (0xFDD: customstage's kScratchId)
+        if (!o) return false;
+        fw[r] = g_face[r].width; fh[r] = g_face[r].height; g_faceNew[r] = true;
+        gfx::SetExt(kFaceTex + r, o);
+    }
+    if (g_faceNew[r]) { if (!gfx::Write(o, g_face[r])) return false; g_faceNew[r] = false; }
+    return true;
+}
 void DrawClashResults() {
     struct Row { int rec, place, dmg, hp, lives; };
     Row rows[6];
@@ -1701,15 +1740,17 @@ void DrawClashResults() {
         if (ClashResult(r, &w.place, &w.dmg, &w.hp, &w.lives)) rows[n++] = w;
     }
     if (n < 2) return;
+    g_clashTableAt = GetTickCount();
     std::sort(rows, rows + n, [](const Row& a, const Row& b) { return a.place != b.place ? a.place < b.place : a.rec < b.rec; });
     const bool lives = selgame::ClashLives() > 1;
     const float px = 4.5f, rowH = 7.f * px + 12.f;   // (pixel units of the 772 x 540 frame)
-    const float x0 = 0.02f, y0 = 0.20f;            // top-left, NDC
-    const float cx[5] = {0.f, 120.f, 240.f, 420.f, 650.f};   // PLACE, PLAYER, LIFE LEFT, DAMAGE TAKEN, LIVES
-    const float wPx = lives ? 730.f : 640.f;
+    // (2026-12-26, user: the small character picture of regular matches' life bars next to the player number, and a K.O. count)
+    const float x0 = lives ? -0.055f : 0.02f, y0 = 0.20f;            // top-left, NDC
+    const float cx[6] = {0.f, 106.f, 226.f, 334.f, 512.f, 692.f};   // PLACE, picture + PLAYER, K.O.S, LIFE LEFT, DMG TAKEN, LIVES
+    const float wPx = lives ? 782.f : 674.f, icon = rowH - 5.f;
     Rect(x0, y0, -10.f, -10.f, wPx + 10.f, rowH * float(n + 1) + 2.f, 0xB0100828);
-    static const char* kHead[5] = {"PLACE", "PLAYER", "LIFE LEFT", "DAMAGE TAKEN", "LIVES"};
-    for (int c = 0; c < (lives ? 5 : 4); c++) Text(x0, y0, cx[c], 0.f, kHead[c], 3.f, 0xFFB0A8D0);
+    static const char* kHead[6] = {"PLACE", "PLAYER", "K.O.S", "LIFE LEFT", "DMG TAKEN", "LIVES"};
+    for (int c = 0; c < (lives ? 6 : 5); c++) Text(x0, y0, cx[c], 0.f, kHead[c], 3.f, 0xFFB0A8D0);
     for (int i = 0; i < n; i++) {
         const Row& w = rows[i];
         const float oy = rowH * float(i + 1);
@@ -1719,16 +1760,25 @@ void DrawClashResults() {
         const uint32_t pc = w.place == 1 ? 0xFFFFD040 : 0xFFFFFFFF;
         Text(x0, y0, 0.f, oy, b, px, pc);
         _snprintf_s(b, _TRUNCATE, "%dP", w.rec + 1);
-        Text(x0, y0, cx[1], oy, b, px, cursor::ColorArgbReal(w.rec) | 0xFF000000);
+        const uint32_t own = cursor::ColorArgbReal(w.rec) | 0xFF000000;
+        Text(x0, y0, cx[1] + icon + 8.f, oy, b, px, own);
+        // the life bar's picture (texture 0xC9A + side * 3 + pick, the skin's own where it has one), framed in the player's colour
+        if (const uint32_t tex = kFaceTex + w.rec; FaceReady(w.rec)) {
+            const float iy = oy + 3.5f * px - icon * 0.5f, l = x0 + NdcW(cx[1]), t = y0 - NdcH(iy);
+            Rect(x0, y0, cx[1] - 2.f, iy - 2.f, cx[1] + icon + 2.f, iy + icon + 2.f, own);
+            overlay::TexQuad(l, t, l + NdcW(icon), t - NdcH(icon), tex, 0xFFFFFFFF);
+        }
+        _snprintf_s(b, _TRUNCATE, "%d", ClashKos(w.rec));
+        Text(x0, y0, cx[2] + 27.f, oy, b, px, 0xFFFFFFFF);
         // (TheSplitScreenGuy 2026-12-21: with lives, against the whole pool - lives x one bar; 100% left = every life full)
         const int pool = 144 * (std::max)(1, selgame::ClashLives()), left = w.lives * 144 + w.hp;
         _snprintf_s(b, _TRUNCATE, "%3d%%", left * 100 / pool);
-        Text(x0, y0, cx[2], oy, b, px, left ? 0xFF80FF80 : 0xFF808080);
-        // (TheSplitScreenGuy 2026-12-21: right-aligned to the end of its "DAMAGE TAKEN" header)
+        Text(x0, y0, cx[3], oy, b, px, left ? 0xFF80FF80 : 0xFF808080);
+        // (TheSplitScreenGuy 2026-12-21: right-aligned to the end of its header)
         _snprintf_s(b, _TRUNCATE, "%d%%", (std::min)(w.dmg, pool) * 100 / pool);
-        const float headEnd = cx[3] + 12.f * 6.f * 3.f - 3.f, valW = float(strlen(b)) * 6.f * px - px;
+        const float headEnd = cx[4] + 9.f * 6.f * 3.f - 3.f, valW = float(strlen(b)) * 6.f * px - px;
         Text(x0, y0, headEnd - valW, oy, b, px, 0xFFFF9070);
-        if (lives) { _snprintf_s(b, _TRUNCATE, "%d", w.hp ? w.lives + 1 : 0); Text(x0, y0, cx[4], oy, b, px, 0xFFFFFFFF); }
+        if (lives) { _snprintf_s(b, _TRUNCATE, "%d", w.hp ? w.lives + 1 : 0); Text(x0, y0, cx[5], oy, b, px, 0xFFFFFFFF); }
     }
 }
 
@@ -1790,8 +1840,10 @@ void FixAbyssWinner() {
     }
 }
 
+// Arcade (user 2026-12-26: lost with one hero, the ranking / Continue screens showed the fillers too): those screens
+// always show the players' own team, won or lost, so its size counts and not the winner's.
 void FixWinnerScreen() {
-    bool fullTeams = vsel::TeamSize(0) >= 3 && vsel::TeamSize(1) >= 3;
+    bool fullTeams = g_arcTeam ? g_arcTeam >= 3 : vsel::TeamSize(0) >= 3 && vsel::TeamSize(1) >= 3;
     if (fullTeams && !g_teamWin && !g_playerWin) return;
     if (vsel::TeamPhase(0) != vsel::Phase::None || vsel::TeamPhase(1) != vsel::Phase::None) return;
     uintptr_t app = *reinterpret_cast<uintptr_t*>(game::kAppPtr);
@@ -1801,6 +1853,7 @@ void FixWinnerScreen() {
         int n = *reinterpret_cast<int*>(app + 0xDBD2C);
         auto portrait = [](const uint32_t* h, const float* d) {
             uint32_t tex = h[3] & 0xFFFF;
+            if (g_arcTeam && tex >= 0x819 && tex <= 0x81B) tex += 4;   // (Arcade's ranking / Continue / win screens: the same quads on 0x819 + pick)
             return h[0] == 0x2001 && h[2] == 6 && h[1] == 0xF0 && tex >= 0x81D && tex <= 0x81F &&
                    std::fabs(d[0] + 4.875f) < 0.01f && std::fabs(d[1] + 4.875f) < 0.01f ? int(tex - 0x81D) : -1;
         };
@@ -1816,7 +1869,7 @@ void FixWinnerScreen() {
             p += h[1] + 0x18;
         }
         if (mask != 7) return;   // not the winner screen
-        int keep = fullTeams ? 3 : WinnerSize();
+        int keep = fullTeams ? 3 : g_arcTeam ? g_arcTeam : WinnerSize();
         int teamSide = g_teamWin ? WinningSide() : -1;
         int winRec = g_playerWin ? WinningRecord() : -1;   // Hero Clash: only the winner's portrait
         // Hero Clash (TheSplitScreenGuy 2026-11-25): the winner always stands in the first fighter's spot, whatever their
@@ -2094,6 +2147,16 @@ void SetVanillaWin(bool on) { g_vanillaWin = on; }
 void SetWinStyle(bool on) { g_winStyle = on; }
 void SetPanelBoost(float f) { g_panelBoost = f < 1.f ? 1.f : f; }
 bool WinnerScreenSeen() { return g_winSeen; }
+void KeepFace(int r) {
+    if (r < 0 || r > 5) return;
+    g_face[r] = gfx::Image(); g_faceNew[r] = true;
+    void* o = gfx::EngineTexture(0xC9A + (r & 1) * 3 + r / 2);
+    const bool ok = o && gfx::Read(o, &g_face[r]);
+    if (!ok) g_face[r].px.clear();
+    char b[96]; _snprintf_s(b, _TRUNCATE, "selui: results picture of rec%d: %s %ux%u", r, ok ? "kept" : "NOT found", g_face[r].width, g_face[r].height);
+    if (g_log) g_log(b);
+}
+bool ClashTableShown() { return g_clashTableAt && GetTickCount() - g_clashTableAt < 500; }
 void SetLog(void (*log)(const char*)) { g_log = log; }
 void NewGame() { g_newGame++; }
 
@@ -2173,7 +2236,8 @@ void Unhover(float* m) {
     if (len <= 1.01f || !g_settle.settled) return;
     float a = (len - 1.f) / kHoverScale;
     for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) m[r * 4 + c] /= len;
-    float sx = m[12] > 1.f ? 1.f : m[12] < -1.f ? -1.f : 0.f;
+    const float mx = m[12] - g_sphereX;
+    float sx = mx > 1.f ? 1.f : mx < -1.f ? -1.f : 0.f;
     m[12] -= sx * kHoverPushX * a;
     m[14] -= kHoverPushZ * a;
 }
@@ -2450,6 +2514,7 @@ void DrawExtraTiles() {
 // centred is left as it is (nothing to undo), so a second pass changes nothing.
 bool g_arcCam = false;
 void SetArcadeCamera(bool on) { g_arcCam = on; }
+void SetArcadeTeam(int heroes) { g_arcTeam = heroes; }
 void CamMul(const float* a, const float* b, float* out) {   // out = a * b (row vectors: p * a * b)
     float r[16];
     for (int i = 0; i < 4; i++)
@@ -2534,6 +2599,47 @@ void CentreArcadeCamera() {
     }
 }
 
+// The sphere's middle this frame: halfway between the outermost portraits of the four full rows (8 columns, 36 units
+// apart). Only taken from a landed sphere (the rows are 7 x 36 wide); until then the last value stays. Run before
+// anything asks TileCell.
+void FindSphereShift() {
+    static bool logged = false;
+    if (!vsel::InSelect()) { g_sphereX = 0.f; logged = false; return; }
+    uintptr_t app = *reinterpret_cast<uintptr_t*>(game::kAppPtr);
+    if (!app) return;
+    float lo = 1e9f, hi = -1e9f;
+    int cnt = 0;
+    __try {
+        auto* p = *reinterpret_cast<uint8_t**>(app + 0xDBD08);
+        const int n = *reinterpret_cast<int*>(app + 0xDBD2C);
+        const float* model = nullptr;
+        for (int i = 0; i < n; i++) {
+            auto* h = reinterpret_cast<uint32_t*>(p);
+            auto* d = reinterpret_cast<float*>(p + 0x18);
+            if (h[0] == 7 && h[1] == 0x40) model = d;
+            else if (h[0] == 0x2001 && h[1] == 0xF0 && h[2] == 6 && (h[3] & 0xFFFF) == 0x81B && model) {
+                for (int r = 2; r < 6; r++)
+                    if (std::fabs(model[13] - kTileRowY[r]) < 6.f) {
+                        lo = (std::min)(lo, model[12]); hi = (std::max)(hi, model[12]);
+                        cnt++;
+                    }
+            }
+            p += h[1] + 0x18;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (cnt < 28 || std::fabs(hi - lo - 252.f) > 10.f) return;
+    const float x = (lo + hi) / 2.f;
+    g_sphereX = std::fabs(x) < 5.f ? 0.f : x;   // (Versus: 0, give or take the hovered tile's push)
+    if (!logged && g_log) {
+        logged = true;
+        char buf[120];
+        snprintf(buf, sizeof(buf), "selui: sphere middle at x %.1f (%d portraits, %.1f wide) = %.2f columns", x, cnt, hi - lo, x / 36.f);
+        g_log(buf);
+    }
+}
+
 // Arcade: the mod's flat cursors sit at the Versus grid table (CellCentre). The TheSplitScreenGuy saw them still shifted left after
 // the camera fix (2026-12-19: leftmost cursor off the sphere, rightmost only at its middle), so the table is fitted
 // to the portraits' real screen spots each frame: every sphere portrait (0x2001, 6 vertices, tex 0x81B) gives its
@@ -2552,6 +2658,7 @@ void FitArcadeCells() {
     if (!app) return;
     double sx = 0, sxx = 0, sxp = 0, sp = 0, sy = 0, syy = 0, syq = 0, sq = 0;
     int cnt = 0;
+    bool seen[8][8] = {};
     __try {
         auto* p = *reinterpret_cast<uint8_t**>(app + 0xDBD08);
         const int n = *reinterpret_cast<int*>(app + 0xDBD2C);
@@ -2578,6 +2685,7 @@ void FitArcadeCells() {
                 if (std::fabs(c[3]) > 1e-5f) {
                     const float tx = PxToNdcX(kCx + (kColPx[cx] - kCx) * kRowSqueeze[cy]), ty = PxToNdcY(kRowPx[cy]);
                     const float px = c[0] / c[3], py = c[1] / c[3];
+                    if (g_arcCam) { seen[cy][cx] = true; g_cellPos[cy][cx][0] = px; g_cellPos[cy][cx][1] = py; }
                     sx += tx; sxx += double(tx) * tx; sxp += double(tx) * px; sp += px;
                     sy += ty; syy += double(ty) * ty; syq += double(ty) * py; sq += py;
                     cnt++;
@@ -2606,6 +2714,7 @@ void FitArcadeCells() {
     g_cellFit[0] = a; g_cellFit[1] = float((sp - a * sx) / cnt);
     g_cellFit[2] = c; g_cellFit[3] = float((sq - c * sy) / cnt);
     g_cellFitOk = true;
+    memcpy(g_cellPosOk, seen, sizeof(seen));
     if (logged < 3 && g_log && (g_frame % 60) == 0) {
         logged++;
         char buf[160];
@@ -2618,6 +2727,7 @@ void FitArcadeCells() {
 void Draw() {
     g_frame++;
     CentreArcadeCamera();   // Arcade: the Versus camera (before anything reads the frame's matrices)
+    FindSphereShift();      // where the sphere stands (Arcade: two columns to the right)
     FitArcadeCells();       // Arcade: the cursors' grid follows the portraits as drawn
     ScanRings();  // also cuts the game's own P1/P2 rings
     FixHeroCards();

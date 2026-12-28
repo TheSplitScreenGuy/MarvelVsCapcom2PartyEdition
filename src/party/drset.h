@@ -9,7 +9,7 @@
 //   [music]  offGames=MSH|...    (music::TabName)    off=<music::Track::file>|...
 //            switch=0 a new song when the song ends / 1 when the stage changes (TheSplitScreenGuy 2026-12-19)
 //            favOnly=0|1 only the favourite songs (party_music\favorites.ini; TheSplitScreenGuy 2026-12-18)
-// More filters (TheSplitScreenGuy 2026-12-24): [stages] ledges / moving / sounds / events = 0 any / 1 only with / 2 only without,
+// More filters (TheSplitScreenGuy 2026-12-24): [stages] ledges / moving / sounds / events / voids = 0 any / 1 only with / 2 only without,
 //            size=0 any / 1 big / 2 small, order=0 shuffled / 1 in order (what they mean: drshared.h StageTraits)
 // Presets: party_stages\dangerroom_presets.json (drshared.h), made in the editor only; the game picks one for a match and
 // never writes one (but for the starter presets when there is no file).
@@ -27,7 +27,7 @@ struct Settings {
     int musicSwitch = 0;   // 0 = when the song ends, 1 = when the stage changes
     bool musicFavOnly = false;   // [music] favOnly: only starred songs (music.h favourites)
     int startFloor = 0;    // [stages] startFloor: 0 floor 1, 1 random
-    int ledges = 0, moving = 0, sounds = 0, events = 0, size = 0, order = 0;
+    int ledges = 0, moving = 0, sounds = 0, events = 0, voids = 0, size = 0, order = 0;
     bool useList = false;                 // a preset's hand-picked list: only these stages (never in dangerroom.ini)
     std::vector<std::string> list;
     int platforms = 0;     // [stages] platforms: 0 on, 1 off, 2 random per stage (Hero Clash; TheSplitScreenGuy 2026-12-19)

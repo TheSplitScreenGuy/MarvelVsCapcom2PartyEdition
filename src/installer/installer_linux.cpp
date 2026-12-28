@@ -59,7 +59,7 @@ enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, 
 
 struct Opt { int group; const char* title; const char* blurb; const char* flag; bool on; };
 Opt g_opts[] = {
-    {kOurStages, "Party Edition stages", "Our own stages: Club Hotfoot, Undercity Nine, Tollforge Deep, Glitchlight Arcade, Titan...", "--noours", true},
+    {kOurStages, "Party Edition stages", "Made with AI: these stages and their art were created with the help of Claude Code. Club Hotfoot, Undercity Nine, Tollforge Deep, Glitchlight Arcade, Titan...", "--noours", true},
     {kCota, "Children of the Atom", "The X-Men: COTA stages, rebuilt for MvC2", "--nocota", true},
     {kMsh, "Marvel Super Heroes", "The MSH stages, rebuilt for MvC2", "--nomsh", true},
     {kXvsf, "X-Men vs. Street Fighter", "The XvSF stages, rebuilt for MvC2", "--noxvsf", true},
@@ -651,9 +651,12 @@ bool Uninstall(const std::string& game) {
     // party_palettes, party_editor, party_cache, party_monitor, party.ini and its .bak copies, party_presets.json,
     // party_lights.json, ...), the player's own stages / skins / settings included, plus logs\ when it holds party.log.
     uintmax_t n = 0;
-    for (const char* fl : {"xinput1_3.dll", "dinput8.dll", "padprobe.exe"})
-        if (remove((game + "/" + fl).c_str()) == 0) n++;
     bool failed = false;
+    for (const char* fl : {"xinput1_3.dll", "dinput8.dll", "padprobe.exe"}) {
+        if (!Exists(game + "/" + fl)) continue;
+        if (!menupatch::OurFile(W(game) + L"\\" + W(fl))) { Log("  " + std::string(fl) + " isn't this mod's file: left where it is."); continue; }
+        if (remove((game + "/" + fl).c_str()) == 0) n++; else { failed = true; Log("  couldn't remove " + std::string(fl)); }
+    }
     std::vector<std::string> names;
     if (DIR* d = opendir(game.c_str())) {
         while (dirent* e = readdir(d)) if (Lower(e->d_name).compare(0, 5, "party") == 0) names.push_back(e->d_name);
@@ -667,10 +670,11 @@ bool Uninstall(const std::string& game) {
     }
     for (const char* dll : {"dinput8.dll", "xinput1_3.dll"}) {
         const std::string p = game + "/" + dll;
-        if (Exists(p + ".orig")) rename((p + ".orig").c_str(), p.c_str());
+        if (Exists(p + ".orig") && !Exists(p)) rename((p + ".orig").c_str(), p.c_str());
     }
     const std::string arc = game + "/nativeDX11x64/arc/pc/menu.arc";
-    if (Exists(arc + ".orig") && CopyFile(arc + ".orig", arc, false)) { remove((arc + ".orig").c_str()); Log("Restored the game's own menu.arc."); }
+    if (Exists(arc + ".orig") && !menupatch::OurMenu(W(game) + L"\\nativeDX11x64\\arc\\pc\\menu.arc")) { remove((arc + ".orig").c_str()); Log("The game's menu.arc is already its own (updated by Steam?): left as it is."); }
+    else if (Exists(arc + ".orig") && CopyFile(arc + ".orig", arc, false)) { remove((arc + ".orig").c_str()); Log("Restored the game's own menu.arc."); }
     Log("Removed " + std::to_string(n) + " files and folders: the mod and all its stages, music, skins and settings." + (failed ? " Some couldn't be removed (see above)." : ""));
     Log("You can now clear the Steam launch option (" + std::string(kLaunchOption) + ") if nothing else needs it.");
     return true;

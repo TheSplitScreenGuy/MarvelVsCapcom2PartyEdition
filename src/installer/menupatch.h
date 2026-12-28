@@ -306,4 +306,29 @@ inline int Install(const std::wstring& arc, const Bytes& patch, std::string& why
     return upgrade ? 2 : 1;
 }
 
+// ---- uninstalling (release audit 2026-12-28): only what is ours may go
+inline bool Holds(const Bytes& d, const char* text, bool wide) {
+    std::string t;
+    for (const char* p = text; *p; p++) { t.push_back(*p); if (wide) t.push_back(0); }
+    return std::search(d.begin(), d.end(), t.begin(), t.end(), [](uint8_t a, char b) { return a == uint8_t(b); }) != d.end();
+}
+// Is this DLL / exe in the game folder the mod's? (another mod may use the same file names)
+inline bool OurFile(const std::wstring& path) {
+    Bytes d;
+    if (!ReadAll(path, d)) return false;
+    return Holds(d, "party_stages", true) || Holds(d, "early.log", true) || Holds(d, "padprobe", false);
+}
+// Is menu.arc the one with our tile? (a game update or Steam's "verify" puts a new one there: menu.arc.orig is out of date then)
+inline bool OurMenu(const std::wstring& arc) {
+    Bytes d;
+    if (!ReadAll(arc, d) || d.size() < 8 || memcmp(d.data(), "ARC\0", 4) != 0) return false;
+    const size_t n = rebuild::At<uint16_t>(&d[6]);
+    if (8 + n * 80 > d.size()) return false;
+    for (size_t i = 0; i < n; i++) {
+        const char* e = reinterpret_cast<const char*>(&d[8 + i * 80]);
+        if (std::string(e, strnlen(e, 64)) == "ui\\1_menu\\13_gameSelect\\tex\\gSel_Jacket20_BM") return true;
+    }
+    return false;
+}
+
 }  // namespace menupatch

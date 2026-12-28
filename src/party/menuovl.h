@@ -27,6 +27,8 @@ void Quad(const float* xy8, uint32_t argb);
 // Pixel-font text (5x7 grid, capitals): top-left at (x, y), pixel size px. align 0 left, 1 centre, 2 right.
 float Text(float x, float y, const char* s, float px, uint32_t argb, int align = 0);
 float TextWidth(const char* s, float px);
+// The same font as the winner screen's "nP WINS" (selui StyledText): slanted, a top -> bottom gradient, outline and extrusion.
+void StyledText(float x, float y, const char* s, float px, uint32_t top, uint32_t bottom, uint32_t edge, uint32_t depth, int align = 0);
 
 // Smooth text (a Windows UI font rendered into a texture; falls back to the pixel font if that failed).
 // (x, y) = top-left of the line box, size = line height in canvas px. shadow = dark drop shadow.

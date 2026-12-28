@@ -918,3 +918,34 @@ View bar > Fireball: drag it over the preview to see special-move light. A dark 
 - A layer can play a video: put `name.avi` in the stage's folder and add `"video": "name.avi"` to the layer in stage.json. Keep its picture: it shows when the film can't play.
 - The file must be a Motion-JPEG .avi (command in docs\stage-maker.md section 35). It has no sound in the game, stops with the pause menu and loops by itself.
 - Write the guide article once the editor has a "Film" button on the layer card.
+
+## Collision boxes: solid floors, walls and ceilings (2026-12-26)
+- Stage editor, a layer's card, **Collision boxes**. *Edit on the preview*: drag on the preview to draw a box, drag it to move it, drag an edge or corner to resize it, Delete removes the picked one, Esc or *Done* ends. Shift+drag still moves the layer. *+ Whole picture* puts one box around the picture; X / Y / W / H are in stage units (Y 0 = the floor).
+- Solid from every side: fighters stand on top, can't walk through the sides, hit their head on the bottom. The user's rule (2026-12-26): a **Platform** is jumped up through, landed on, and left with a double tap down; a **collision box** blocks the jump from below, is reached only from its left or right, and double tap down does nothing.
+- Ramps: drag the round yellow handle beside the picked box (or type *Tilt* in degrees) to tilt it. Fighters walk up and down slopes to 50 degrees; steeper ones block like a wall.
+- Stairs: one box per step, each at most 24 high and at least 40 wide: fighters walk up and down them. A higher step has to be jumped.
+- Hero Clash only. The boxes stay where the layer is placed; they don't follow its animation.
+- *Boxes start off* + a trigger's layer effect *Solid: on / off* = a gate that opens or closes.
+- Open "Example: Collision boxes" in the TEST tab to see a wall, a tower, stairs, a ceiling and a gate.
+
+## Spawn points (2026-12-26)
+- Stage editor, Stage tab, **Spawn points**: *Set spawn points* makes six markers at the usual places; drag them on the preview. No marker belongs to a player: starts are random (2026-12-26). They settle on the box, ramp or floor under them. Red = it touches a box, the game moves that hero beside it.
+- *+ Point* adds more places to start and to come back with a new life (a random one away from the others).
+- *Boxes: on* above the preview also shows or hides the markers. Hero Clash only.
+
+## Kill boxes, hurt boxes, floating stages (2026-12-26)
+- A layer's *Collision boxes* section: *+ Kill box* (red) and *+ Hurt box* (pink), or change a box's kind in its row: Solid, Kill, Hurt. A hurt box has a damage % and a knockback (light, normal, strong).
+- Kill box below the floor = a pit. Lava or spikes on the floor work too.
+- Stage tab, Floor, *No floor (floating stage)*: heroes only stand on platforms and collision boxes; falling off is a K.O. It sets the stage to Hero Clash only.
+
+## Sticky edges (2026-12-26)
+- Tick box *Sticky edges (can't walk off)* in a layer's *Platform & collision boxes* section: nobody walks, dashes or gets pushed off its platform, boxes, or the floor beside its pit. Jumping, hits and throws still take a hero off; double tap down still drops through a platform. White posts mark such edges in the preview.
+
+## Stage editor layout (2026-12-26)
+- *Find a setting* on top of the right panel: type a name, pick it, the panel opens at it.
+- Layer cards: the tick boxes are in sections (Placement; Look, light & shadows; Playing & triggers; Platform & collision boxes). Blue words after a title = what is on. The round button on the card's top line shows / hides the layer (was the *Visible* tick box).
+- Stage tab: Stage, Floor, Camera, Spawn points, Haze... each fold on a click, remembered. *No floor* moved to Floor.
+- The preview fills the space; its bottom right corner drags it bigger / smaller in the same shape (double-click = as big as fits). *Full screen* at the right end of the top bar.
+
+## Jin's Blodia hypers: hold down (2026-12-27, in the guide)
+- Hero Clash + Team Brawl. Normal = near Jin (one regular screen wide, dense). Down held within ~0.6 s of the flash = from the screen's edge (most of a wide screen, spread out). Same damage per shell and same length. CPU: always normal.

@@ -51,7 +51,7 @@ std::shared_ptr<Clip> LoadWav(const std::wstring& path) {
         p = body + size_t(len) + (len & 1);
     }
     if (!haveFmt || c->fmt.wFormatTag != WAVE_FORMAT_PCM || c->fmt.wBitsPerSample != 16 || c->fmt.nChannels < 1 ||
-        c->fmt.nChannels > 2 || c->data.empty())
+        c->fmt.nChannels > 2 || c->data.empty() || c->fmt.nBlockAlign != c->fmt.nChannels * 2 || c->fmt.nSamplesPerSec < 1000 || c->fmt.nSamplesPerSec > 200000)   // (a broken header: division by 0)
         return nullptr;
     c->data.resize(c->data.size() - c->data.size() % c->fmt.nBlockAlign);
     return c;

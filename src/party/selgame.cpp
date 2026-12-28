@@ -23,6 +23,7 @@
 #include "game.h"
 #include "input.h"
 #include "menuovl.h"
+#include "selui.h"
 #include "sprdata.h"
 #include <cctype>
 #include <cmath>
@@ -938,7 +939,56 @@ void SetRematchMax(uint32_t v) {
 }
 const char* const kRematchText[3] = {"Yes - same characters", "Yes - change characters", "No"};
 
+// Hero Clash (user 2026-12-26): the "nP WINS" screen with the damage table stays until somebody presses a button; only then
+// does the results window open over it. The window is held in the first step of its opening (state 0, step 0: nothing of
+// it is on screen yet) by not running its update. A button that is still down from the fight doesn't count.
+constexpr uintptr_t kMenuConfirm = 0x140078C70;   // (obj, sound): menu confirm of the controller in obj+0x2EC (3 = confirm sound)
+constexpr DWORD kHoldMinMs = 700;
+enum { kHoldAsk = 0, kHoldOn = 1, kHoldDone = 2 };
+int g_resHold = kHoldDone;
+DWORD g_resHoldAt = 0;
+bool g_resHoldFree = false;   // every button was up since the hold began
+bool HoldResults(uint8_t* o) {
+    if (g_resHold == kHoldDone) return false;
+    const DWORD now = GetTickCount();
+    if (g_resHold == kHoldAsk) {
+        if (!g_resOpenedAt || o[8] != 0 || o[9] != 0 || !selui::ClashTableShown()) { g_resHold = kHoldDone; return false; }
+        g_resHold = kHoldOn; g_resHoldAt = now; g_resHoldFree = false;
+        if (g_log) g_log("versus results: held, the damage table waits for a button");
+    }
+    bool menu = false;   // the collection's own confirm (also a keyboard without a seat), read every frame
+    for (int i = 0; i < 5 && !menu; i++) {
+        *reinterpret_cast<int*>(o + 0x2EC) = i;
+        menu = reinterpret_cast<uint8_t (*)(uint8_t*, int)>(kMenuConfirm)(o, now - g_resHoldAt >= kHoldMinMs ? 3 : 0) != 0;
+    }
+    bool down = false;   // any player's face button or Start (seated or not)
+    input::PadInfo pads[24];
+    const int n = input::Pads(pads, 24);
+    for (int i = 0; i < n; i++) if (pads[i].pad & (0xF000u | 0x0008u)) down = true;
+    if (!down) g_resHoldFree = true;
+    const bool pressed = now - g_resHoldAt >= kHoldMinMs && (menu || (down && g_resHoldFree));
+    if (!pressed) {   // (MvC2 stands still from here on, its last picture with the table stays: the prompt is drawn over it, under the table)
+        const float cx = 1433.f, y = 756.f, hw = 340.f;   // (canvas 1920 x 1080; the table's x 967 .. 1899, six rows end at 737)
+        const uint32_t a = uint32_t(185.f + 70.f * sinf(float((now - g_resHoldAt) % 100000) * 0.005f));
+        menuovl::Begin();
+        menuovl::Rect(cx - hw, y, cx + hw, y + 56.f, 0xE0100828);
+        menuovl::Frame(cx - hw, y, cx + hw, y + 56.f, 2, 0x80FFD040);
+        menuovl::Text(cx, y + 14.f, "PRESS A BUTTON TO CONTINUE", 4, (a << 24) | 0xFFFFFF, 1);   // (the table's font)
+        menuovl::End();
+        return true;
+    }
+    if (g_log) {
+        char b[96];
+        _snprintf_s(b, _TRUNCATE, "versus results: opened after %lu ms (button)", now - g_resHoldAt);
+        g_log(b);
+    }
+    g_resHold = kHoldDone;
+    g_resOpenedAt = now;   // (the scoreboard's animation starts with the window)
+    return false;
+}
+
 void ResInit(uint8_t* o) {
+    g_resHold = kHoldAsk;
     __try { SetRematchMax(PartyVersusGame() ? 2 : 1); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     g_rematchPick = -1;
     reinterpret_cast<ObjFn>(kResInit)(o);
@@ -1160,6 +1210,9 @@ void DrawTally(const bool* seated) {
 }
 void ResUpdate(uint8_t* o) {
     uint8_t before = o[8];
+    __try {
+        if (HoldResults(o)) { g_resLastSeen = GetTickCount(); return; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_resHold = kHoldDone; }
     reinterpret_cast<ObjFn>(kResUpdate)(o);
     g_resLastSeen = GetTickCount();
     __try {

@@ -72,6 +72,15 @@ def song(d):
     packs[1] = b"\x03vorbis" + bytes(8) + b"\x01"   # (the comments: not needed)
     return struct.pack("<IIBBHII", at, fr, ch, 0, 0, len(packs), len(tail)) + head + tail + struct.pack("<%dH" % len(packs), *map(len, packs)) + b"".join(packs)
 
+# (2026-12-28) Blender's notes in a picture (render date, scene name, print resolution, crop position): nothing reads them, so they
+# don't stop the packing any more (74 pictures, 107 MB, went in as they were) and don't ship either.
+NOTES = (b"tEXt", b"pHYs", b"oFFs", b"eXIf")
+def notes(d):
+    p = 8
+    while p + 8 <= len(d):
+        if d[p + 4:p + 8] in NOTES: return True
+        p += struct.unpack_from(">I", d, p)[0] + 12
+    return False
 def png(d):
     """-> (codec, WebP, CRC of the B G R A pixels), None = leave the file alone"""
     p = 8
@@ -80,7 +89,7 @@ def png(d):
     if depth != 8 or kind not in (2, 6) or max(w, h) > 16383: return None
     while p + 8 <= len(d):
         n, = struct.unpack_from(">I", d, p)
-        if d[p + 4:p + 8] not in (b"IHDR", b"IDAT", b"IEND"): return None   # (colour chunks, a transparent colour ...)
+        if d[p + 4:p + 8] not in (b"IHDR", b"IDAT", b"IEND") + NOTES: return None   # (colour chunks, a transparent colour ...)
         p += n + 12
     a = np.array(Image.open(io.BytesIO(d)).convert("RGBA")); best = None
     for m in (4, 6):
@@ -93,6 +102,7 @@ def pack(path, music=False):
     """-> the name of its cache file: { u8 codec, u64 size of the file, u32 crc, data }"""
     d = open(path, "rb").read()
     kind = b"song%d" % SONGQ if music else b""
+    if path.lower().endswith(".png") and notes(d): kind = b"notes"   # (its older cache file holds it unpacked)
     name = os.path.join(CACHE, hashlib.sha1(VERSION + kind + os.path.splitext(path)[1].lower().encode() + d).hexdigest())
     if os.path.exists(name): return name
     ext = os.path.splitext(path)[1].lower(); codec, best, crc = 0, d, zlib.crc32(d)
@@ -108,7 +118,10 @@ def pack(path, music=False):
         if b and len(b) < len(best): codec, best = 2, b
     t = name + ".%d" % os.getpid()
     with open(t, "wb") as f: f.write(struct.pack("<BQI", codec, len(d), crc) + best)
-    os.replace(t, name)
+    try: os.replace(t, name)
+    except PermissionError:   # (2026-12-26) the same content under two names: another worker has just written this very file
+        if not os.path.exists(name): raise
+        os.remove(t)
     return name
 
 def main(exe, lst):

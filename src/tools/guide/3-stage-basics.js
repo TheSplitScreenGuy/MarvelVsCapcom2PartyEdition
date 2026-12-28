@@ -32,7 +32,7 @@ GUIDE_PARTS.push(...[
 <li><b>🔒 tuned</b>: a locked stage (see "Locked stages").</li>
 </ul>
 <p>Click a card to open the stage. <b>← All stages</b> at the top left of the editor brings you back; if you have unsaved changes, the editor asks whether to save them first.</p>
-<p>The card picture is the stage's thumbnail. To pick it yourself, open the stage, move the preview to a view you like and press <b>Use as thumbnail</b> above the preview (pause the timeline first to pick a moment of the animations). <b>↺</b> next to it goes back to the default: the whole stage as Hero Clash shows it. Every thumbnail keeps only the top three quarters of the view, because in the game the Hero Clash player panel covers the bottom.</p>` },
+<p>The card picture is the stage's thumbnail. To pick it yourself, open the stage, move the preview to a view you like and press <b>⋯</b> &gt; <b>Use as thumbnail</b> at the right end of the top bar (pause the timeline first to pick a moment of the animations). <b>↺ Default thumbnail</b> in the same menu goes back to the default: the whole stage as Hero Clash shows it. Every thumbnail keeps only the top three quarters of the view, because in the game the Hero Clash player panel covers the bottom.</p>` },
 
   { s: "Stage editor: basics", t: "Stage card menu: duplicate, export, disable, delete", k: "copy stage clone hide stage remove stage re-enable three dots menu", b: `<p>Every card on <b>All stages</b> has a <b>⋯</b> button in its corner with these actions:</p>
 <ul>
@@ -41,7 +41,7 @@ GUIDE_PARTS.push(...[
 <li><b>Disable</b>: hides the stage from the game's stage selector but keeps it. The card turns grey and says <b>disabled</b>. <b>Re-enable</b> in the same menu brings it back.</li>
 <li><b>Delete…</b>: removes the stage and its pictures for good. The editor asks first, and asks a second time for a locked stage. This can't be undone, so export or duplicate first if you might want it back.</li>
 </ul>
-<p>An open stage can also be deleted with <b>Delete stage</b> at the right end of the editor's top bar.</p>
+<p>An open stage can also be deleted with <b>⋯</b> &gt; <b>Delete stage</b> at the right end of the editor's top bar.</p>
 <p>Tip: Disable is the safe way to tidy up the stage selector. Nothing is lost and you can still edit the stage.</p>` },
 
   { s: "Stage editor: basics", t: "Locked stages and unlocking", k: "lock unlock tuned for party edition keep locked lock again protected stage", b: `<p>Some stages are <b>locked</b>: they were tuned for Party Edition and may hold fixes that make them work right in the game. A locked stage shows <b>🔒 tuned</b> on its card, and when it is open the top bar says <b>🔒 Locked: tuned for Party Edition</b> with an <b>Unlock…</b> button.</p>
@@ -109,7 +109,7 @@ GUIDE_PARTS.push(...[
 <h4>Screen shape</h4>
 <p>Pick <b>Full 4:3</b> or <b>Wide 16:9</b> to match the game's Display setting: Full 4:3 is MvC2's own screen, Wide 16:9 is the same picture stretched to fill a wide screen.</p>
 <h4>Preview heroes</h4>
-<p>The <b>Preview heroes</b> button at the right of the bar opens a small window with the fighters standing in the preview, so you can judge sizes and colours against real fighters. Pick each one's character and skin, press <b>+ Add hero</b> for more (up to six, as in a match) or <b>✕</b> to take one out. They are never saved with the stage.</p>
+<p>The <b>Heroes</b> button at the right of the bar opens a small window with the fighters standing in the preview, so you can judge sizes and colours against real fighters. Pick each one's character and skin, press <b>+ Add hero</b> for more (up to six, as in a match) or <b>✕</b> to take one out. They are never saved with the stage.</p>
 <h4>Timeline</h4>
 <p>Under the preview: play / pause (<kbd>Space</kbd> while the mouse is over the view), <b>⏮</b> back to 0, a slider to see any moment of the stage's animations, and the speed (¼× to 2×).</p>
 <p>On a stage with a breaking floor, <b>Preview floor</b> (Stage tab &gt; <b>Advanced</b> &gt; Breaking floor) shows the stage as it looks after that many breaks. It is for the preview only and is never saved; floor breaks have their own section in this guide.</p>
@@ -122,13 +122,22 @@ GUIDE_PARTS.push(...[
 <li>Drag a preview hero sideways or up, as if it jumped. The camera moves and zooms out to fit everyone, the same smooth way as in a match.</li>
 <li>Drag anywhere else in the view to move them all. The camera stops at the arena's edges.</li>
 <li>Drag one of the blue markers, or turn the mouse wheel, to spread the fighters apart or bring them together. The camera zooms out to fit them (up to the stage's widest view) and back in when they're close (1.7x at the closest).</li>
-<li><b>Reset positions</b> in the <b>Preview heroes</b> window puts everyone back on the ground.</li>
+<li><b>Reset positions</b> in the <b>Heroes</b> window puts everyone back on the ground.</li>
 </ol>
 <p>The numbers at the top left show the camera's zoom and position.</p>
 <p>Use it to check props, ceilings and front pieces at every zoom: close together, the game shows far less of the stage than the whole-arena view.</p>
 <p><kbd>Shift</kbd>+drag still moves the selected layer. Press <b>Follow camera</b> again to go back to the whole arena.</p>
 <p>On the <b>Stage</b> tab, <b>◀ Camera at the left end</b> and <b>Camera at the right end ▶</b> show the view zoomed all the way out at each end of the stage, where the most background shows.</p>` },
 
+  { s: "Stage editor: basics", t: "Finding a layer by clicking it (Pick layer)", k: "pick layer select click preview find which layer cycle behind overlap crosshair", b: `<p>On a stage with many layers, <b>Pick layer</b> finds the one you are looking at.</p>
+<ol>
+<li>Press <b>Pick layer</b> above the preview (in the Regular or Hero Clash view).</li>
+<li>Click anything in the preview. The front layer at that spot is selected, and the <b>Layers</b> panel scrolls to its card.</li>
+<li>Click the same spot again to get the layer behind it. Each click goes one layer further back, then starts again at the front.</li>
+<li>Press <b>Pick layer</b> again to turn it off.</li>
+</ol>
+<p>See-through parts of a picture don't count, so you can click through a hole in a front layer. Hidden layers are never picked. While it is on, dragging still moves the view and <b>Shift</b>+drag still moves the selected layer. To drag collision boxes or spawn points, turn it off first.</p>
+<p>Tip: pause the timeline first if the layer you want is moving.</p>` },
   { s: "Stage editor: basics", t: "Looking around the whole stage (Free pan)", k: "free pan unlocked camera drag anywhere zoom wheel look outside view", b: `<p><b>Free pan</b> lets you look at parts of the stage the game's camera never shows, such as a big moving layer on its way in, or the edges of a wide picture.</p>
 <ol>
 <li>Press <b>Free pan</b> above the preview (in the Regular or Hero Clash view).</li>
@@ -196,21 +205,39 @@ GUIDE_PARTS.push(...[
 <p>On stages with models, the top-right corner of the preview shows "models: X / 66,000 vertices". It turns red when the stage uses more than the game can draw in a frame; then the game skips the nearest models, and their cards say so. Hidden layers don't count; on two-sided models the triangles facing away count too.</p>
 <p>Everything else about models (textures, Blender round trips, keyframes, parents, waves and pulses) is in the 3D models section of this guide.</p>` },
 
+  { s: "Stage editor: basics", t: "Finding a setting, a bigger preview, full screen", k: "find setting search bigger preview larger resize drag corner full screen fullscreen window fold section panel", b: `<ul>
+<li><b>Find a setting</b> (top of the panel on the right): type part of a name (haze, platform, shadow) and pick it from the list. The panel opens at it. Layer settings open on the selected layer, so click a layer card first.</li>
+<li><b>Bigger or smaller preview</b>: drag the striped corner at its bottom right. It keeps its shape, and the editor remembers the size. Double-click the corner: as big as fits.</li>
+<li><b>⛶</b> (<b>Full screen</b>, right end of the top bar): the stage editor takes the whole screen, without the menu on the left. <kbd>Esc</kbd> or the button goes back.</li>
+<li>On the <b>Stage</b> tab, click a title (Floor, Camera, Spawn points, Haze...) to fold that part away. It stays folded until you open it again.</li>
+<li>Drag the panel's left edge to make it wider; double-click the edge for the default width.</li>
+</ul>` },
+
   { s: "Stage editor: basics", t: "The Layers tab and layer cards", k: "layer card fold unfold menu duplicate delete visible repeat mirror floor setting select layer thumbnail", b: `<p>The <b>Layers</b> tab lists every layer as a card. Click a card to select it (it gets a solid border); click it again to deselect. Selecting is done on the cards, not by clicking in the preview.</p>
 <h4>The card's top line</h4>
 <ul>
 <li><b>▾ / ▸</b> folds or unfolds the card. <b>Fold all</b> at the top of the list does every card.</li>
+<li><b>●</b> shows or hides the layer, here and in the game (a hidden layer costs nothing there).</li>
 <li>A small picture of the layer (point at it to see it bigger), its depth, and its name (type to rename).</li>
 <li><b>⋯</b>: the layer's actions: <b>✎ Edit pixels</b>, <b>⛶ Fill the Hero Clash view</b> (sizes the picture to cover the whole zoomed-out view at its depth), <b>⬇ Download picture</b>, <b>🖼 Replace image…</b>, <b>⧉ Duplicate</b>, <b>Join selected layers (Ctrl+J)</b> and <b>✕ Delete</b> (Undo brings a deleted layer back).</li>
 </ul>
-<h4>Common tick boxes</h4>
+<h4>The sections</h4>
+<p>Under the value rows the settings are in sections; click a title to open it. The words in blue after a title say what is switched on in it, and a dot means something in it is set.</p>
 <ul>
-<li><b>Visible</b>: hides the layer (a hidden layer costs nothing in the game).</li>
+<li><b>Motion &amp; colour</b>: bob, angle, spin, tilt, brightness, scrolling, tint. <b>Keyframes &amp; parent</b>: moving along a path.</li>
+<li><b>Placement</b>: repeating, mirroring, <b>Drawn behind fighters</b>, and how the layer sits with the floor.</li>
+<li><b>Look, light &amp; shadows</b>: <b>No haze</b>, <b>Additive</b>, <b>Lit by special moves</b>, <b>Normal map (relief)</b> and the fighters' shadows on it.</li>
+<li><b>Playing &amp; triggers</b>: <b>Play once</b>, <b>No shake</b>, <b>At the knockdown</b>.</li>
+<li><b>Platform &amp; collision boxes</b>: ground, walls, spikes and pits for Hero Clash, and <b>Sticky edges</b>.</li>
+<li><b>Loose parts</b>: splits a picture whose pieces don't touch into layers of their own.</li>
+</ul>
+<h4>The ones you will use most</h4>
+<ul>
 <li><b>Repeat sideways</b> / <b>Repeat up / down</b>: copies of the picture fill the view, for skies, walls and scrolling pictures.</li>
 <li><b>Mirror sideways</b> / <b>Mirror up / down</b>: flips the picture.</li>
 <li><b>Floor</b> (layers behind the fighters): how the layer sits with the floor. <b>Auto (by depth)</b> is right for most layers.</li>
 </ul>
-<p>Folding sections hold more settings: <b>Loose parts</b>, <b>Keyframes &amp; parent</b> and <b>Motion &amp; colour</b> (bob, angle, spin, tilt, brightness, scrolling, tint). A dot after a section's title means something in it is set. The other tick boxes (Additive, No shake, Platform, Shadows, Normal map...) are explained in the advanced sections of this guide.</p>
+<p>Can't find one? Type its name in <b>Find a setting</b> at the top of the panel. The other tick boxes are explained in the advanced sections of this guide.</p>
 <p>Tip: drag the panel's left edge to make it wider; double-click the edge for the default width.</p>` },
 
   { s: "Stage editor: basics", t: "Placing a layer: depth, position, size, tilt, opacity", k: "depth x y scale stretch opacity tilt floor angle position size move layer brightness tint", b: `<p>Every layer card has these value rows:</p>
@@ -304,7 +331,7 @@ GUIDE_PARTS.push(...[
 </ul>
 <p>Further down: <b>Camera</b>, <b>Haze (distance)</b>, <b>Fighter shadows</b>, <b>Fighter tint</b>, <b>Ambient sound</b> and <b>Advanced</b> (floor reflection, breaking floor). Those are covered in the Camera article and the lighting and effects sections of this guide.</p>` },
 
-  { s: "Stage editor: basics", t: "Where a stage shows: Tabs and Plays in", k: "plays in regular hero clash both tabs custom mvc2 x-men msh xvsf mshvsf mvc punisher danger room test stage selector tab own tabs new tab rename order tab manager tabs.json", b: `<h4>Plays in</h4>
+  { s: "Stage editor: basics", t: "Where a stage shows: Tabs and Plays in", k: "plays in arcade never random regular hero clash both tabs custom mvc2 x-men msh xvsf mshvsf mvc punisher danger room test stage selector tab own tabs new tab rename order tab manager tabs.json", b: `<h4>Plays in</h4>
 <p>On the <b>Stage</b> tab, <b>Plays in</b> decides in which matches the stage is offered:</p>
 <ul>
 <li><b>Both</b></li>
@@ -312,6 +339,7 @@ GUIDE_PARTS.push(...[
 <li><b>Hero Clash only</b>: for example a stage made for the wide, zoomed-out camera.</li>
 </ul>
 <p>The game's stage selector only shows the stages offered in that mode, and RANDOM only picks from those. The setting is read when the stage selector opens, so a change shows on the next selector.</p>
+<p><b>Also in Arcade</b>, right below, decides if Arcade's random stages may use it too. The text follows <b>Plays in</b>: a stage for Hero Clash only can come up in Arcade's <b>Team Brawl</b> (everybody on screen at once), a stage for regular matches only in Arcade's <b>Tag Team</b>. Untick it and Arcade never picks the stage. Do that for a stage built around stairs, walls or pits, because those only work in Hero Clash. Floating stages never appear in Arcade.</p>
 <h4>Tabs</h4>
 <p>The <b>Tabs</b> row has a box for each tab of the game's stage selector: <b>MVC2</b> (where the rebuilt MvC2 stages are), then every other tab in use, for example <b>X-MEN</b>, <b>MSH</b>, <b>TEST</b> or tabs you made, then <b>CUSTOM</b> and <b>DANGER ROOM</b> (always the last two). Point at a box to see its full name. Tick every tab the stage should appear under: a stage remade from X-Men: Children of the Atom can sit under X-MEN, or under both X-MEN and CUSTOM. With nothing ticked it shows under CUSTOM.</p>
 <p><b>+ New tab</b> at the end of the row makes a tab of your own and puts the stage in it. Tab names are capitals, up to 20 characters (letters, numbers, spaces and a few signs the game's font has).</p>
@@ -327,9 +355,11 @@ GUIDE_PARTS.push(...[
 <p>In the game, <kbd>LB</kbd> / <kbd>RB</kbd> on the stage selector move between the tabs that have stages.</p>
 <p>The original built-in MvC2 stages are hidden from the stage selector: their rebuilt copies in the <b>MVC2</b> tab replace them.</p>` },
 
-  { s: "Stage editor: basics", t: "Camera: Max width, Stage width, Stage centre", k: "max width stage width stage centre center zoom limit camera pans wide stage cyan box red lines walls hero clash regular camera clamp limit scroll", b: `<p>The <b>Camera</b> part of the <b>Stage</b> tab controls how far the camera can go. In Hero Clash the camera zooms out to fit everyone; in a regular match it scrolls left and right after the fighters and stops at the stage's ends: the red lines when Stage width is wider than Max width, else the edges of the Max width box. Switch the preview to <b>Hero Clash</b> to see the guides: the cyan dashed box is the widest view, the red lines are the stage's ends.</p>
+  { s: "Stage editor: basics", t: "Camera: Max width, Stage width, Stage centre", k: "camera rises with the fighters storeys floors up vertical max width closest view min width zoom in too close stage width stage centre center zoom limit camera pans wide stage cyan box red lines walls hero clash regular camera clamp limit scroll", b: `<p>The <b>Camera</b> part of the <b>Stage</b> tab controls how far the camera can go. In Hero Clash the camera zooms out to fit everyone; in a regular match it scrolls left and right after the fighters and stops at the stage's ends: the red lines when Stage width is wider than Max width, else the edges of the Max width box. Switch the preview to <b>Hero Clash</b> to see the guides: the cyan dashed box is the widest view, the red lines are the stage's ends.</p>
 <ul>
 <li><b>Max width</b> (640 to 3200 fighter pixels): the widest the Hero Clash camera zooms out. Without a wider Stage width, it is also where the regular camera stops scrolling (centred on the stage's middle; the regular view shows 640 at a time, so 640 = no scrolling). 1920 is the usual widest view. Raise it above 1920 only on a very wide stage: the camera then zooms out further, the fighters get smaller, and the view is taller too, so check the sky and both ends for gaps. Lower it on a small stage (a remade arcade screen) so neither camera shows the picture's edges; the arena walls move in to match.</li>
+<li><b>Closest view</b> (1088 to 3200): how close the Hero Clash camera comes when the fighters stand together. 1088 is the usual. Raise it to keep the camera further out, which suits big and floating stages; the same number as Max width keeps the zoom fixed. Regular matches don't use it. Turn on <b>Follow camera</b> and bring the fighters together to see it.</li>
+<li><b>Camera rises with the fighters</b>: for stages with several storeys, in Hero Clash. When everyone is on an upper floor, the camera goes up with them. One fighter further down brings it down again, and jumping doesn't move it. It never shows more height than the widest view does, so your art doesn't have to reach higher. If the camera can't reach your top floor, raise <b>Max width</b>. To see it, turn on <b>Follow camera</b> and drag every fighter onto a higher floor.</li>
 <li><b>Stage width</b>: how far left and right the camera and fighters can travel. 0 = only inside the widest view. Make it wider than Max width and the camera pans as the fighters move, like the arcade games; the ends are walls. Make sure your pictures reach both ends. When it is wider than Max width, the regular camera stops at these ends too.</li>
 <li><b>Stage centre</b>: moves that whole range left (minus) or right (plus). It only matters when Stage width is wider than Max width. The fighters still start in the middle.</li>
 </ul>
@@ -426,13 +456,12 @@ GUIDE_PARTS.push(...[
 <h4>Still CPU?</h4>
 <p>Open <code>edge://gpu</code> or <code>chrome://gpu</code>. If it says WebGL is "Software only" or "Disabled", the browser has blocked the graphics card for itself: update your graphics driver and restart the browser.</p>` },
 
-  { s: "Other stage pages", t: "Other stage pages at a glance", k: "stages menu danger room stage lights decoded mvc2 stages overview", b: `<p>Besides the <b>Stage editor</b>, the <b>Stages</b> group in the menu has two more pages:</p>
+  { s: "Other stage pages", t: "Other stage pages at a glance", k: "stages menu danger room decoded mvc2 stages overview", b: `<p>Besides the <b>Stage editor</b>, the <b>Stages</b> group in the menu has one more page:</p>
 <ul>
 <li><b>🛰 Danger Room</b>: picks which stages and songs the <b>Danger Room Simulator</b> switches between, how long each stage stays, platforms, and how fast its hologram changes over.</li>
-<li><b>💡 Stage lights</b>: how each of the 17 built-in MvC2 stages lights the fighters (point lights, light from below, key lights, shadow colour). These stages only play in Party Edition Arcade now.</li>
 </ul>
 <p>This section also covers the <b>Decoded MvC2 stages</b>: the original stages rebuilt as custom stages you can change.</p>
-<p>The Danger Room and Stage lights pages need the game (or the offline editor) running with the mod, like the rest of the editor.</p>` },
+<p>The Danger Room page needs the game (or the offline editor) running with the mod, like the rest of the editor.</p>` },
 
   { s: "Other stage pages", t: "Danger Room: choosing its stages", k: "danger room simulator hologram switch every random transition confirm cycle stages playlist", b: `<p>The <b>Danger Room Simulator</b> is a stage that changes: the fight starts on a random stage, and every so often a hologram grid flashes up and the room turns into the next one. The order is random, and every stage plays once before any comes back. In the game, pick it on the stage selector's <b>DANGER ROOM</b> tab (<kbd>LB</kbd> / <kbd>RB</kbd> switch tabs).</p>
 <h4>Choosing its stages</h4>
@@ -443,7 +472,8 @@ GUIDE_PARTS.push(...[
 <li>On the <b>Music</b> tab, tick the songs it can play (by game), and set <b>Next song</b>: <b>When the song ends</b> or <b>When the stage changes</b>.</li>
 <li>Press <b>Confirm</b>.</li>
 </ol>
-<p><b>More filters (advanced)</b> narrows the stages further: only stages with Hero Clash platforms, rides (trains, lifts, flights), stages with sounds or events of their own, big or small ones. <b>Order</b> there switches between shuffled and one after the other.</p>
+<p><b>More filters (advanced)</b> narrows the stages further: only stages with Hero Clash platforms, stages with or without a <b>void</b> (where a hero can fall to their death), rides (trains, lifts, flights), stages with sounds or events of their own, big or small ones. <b>Order</b> there switches between shuffled and one after the other.</p>
+<p>When the room switches to a stage with gaps in the middle of a Hero Clash, nobody falls right away: a <b>hologram floor</b> lies over the gaps for about three seconds. It shifts from blue to red and blinks before it goes out, so get to solid ground. On a floating stage it lifts everyone up to the deck.</p>
 <p>Nothing is saved until you press Confirm (the page says "Not saved yet" until then). At least two stages must be in the rotation. The next Danger Room match uses your choice.</p>
 <h4>Presets</h4>
 <p>A preset is a ready-made set-up you can pick in the game, for example only stages with floor breaks. A few come with the mod. See "Danger Room presets".</p>
@@ -466,33 +496,6 @@ GUIDE_PARTS.push(...[
 <li>Pick a preset. The list shows how many stages each one has.</li>
 </ol>
 <p><b>CUSTOM</b> is your own settings. A preset counts for that match only and never changes your own settings. Stages of a preset that are deleted or switched off are skipped; if none is left, the game tells you to pick another.</p>` },
-
-  { s: "Other stage pages", t: "Stage lights: lighting the MvC2 stages", k: "stage lights page built-in stages fighter lighting point light add light reset to defaults fighter at lit", b: `<p>The <b>Stage lights</b> page sets how each built-in MvC2 stage lights the fighters: a lava glow from below, a lamp, the colour of the shadows. The lights only show in the game with <b>Fighter shaders</b> and <b>Stage light on fighters</b> turned on in Game settings.</p>
-<ol>
-<li>Pick a stage in the list on the left. Stages you have changed have a * after their name, and the list shows how many lights each has.</li>
-<li>Choose a kind of light in the box at the top and press <b>+ Add light</b>.</li>
-<li>Change it on its card (see "Stage lights: kinds of light and their settings").</li>
-</ol>
-<p>Changes are saved by themselves. These 17 built-in stages are hidden from the stage selector, so their lights now only show in <b>Party Edition Arcade</b>, which picks its own stages. Custom stages, including the rebuilt MvC2 stages, use their own lights on the Stage editor's <b>Lighting &amp; effects</b> tab.</p>
-<h4>Seeing the result</h4>
-<ul>
-<li>The stage picture shows a marker for each light (approximate: the stage at its normal camera, centre).</li>
-<li>Next to it, a preview fighter shows the lighting. Drag <b>Fighter at</b> to walk them across the stage, pause or play with the button, and untick <b>Lit</b> to compare with the original game.</li>
-</ul>
-<p><b>Reset to defaults</b> puts back the built-in lights for that stage.</p>
-<p>A stage can have up to 8 lights plus one ambient colour. Your own custom stages use the same light cards on their <b>Lighting &amp; effects</b> tab.</p>` },
-
-  { s: "Other stage pages", t: "Stage lights: kinds of light and their settings", k: "point light light from below key light ambient shadow colour strength reach depth pulse flicker blink shimmer sweep speed offset swing", b: `<p>Each light has a card with an <b>On</b> box (switch it off to compare without removing it), its kind, a colour, an animation and <b>Remove</b>. Every kind except Ambient has a <b>Strength</b>.</p>
-<h4>Kinds</h4>
-<ul>
-<li><b>Point light</b>: a lamp at one spot. <b>Stage x</b> (along the stage; the normal screen shows about -320 to 320), <b>Height</b> above the floor, <b>Reach</b> (how far it reaches) and <b>Depth</b> (below 0 = behind the fighters, lighting their edges; above 0 = in front).</li>
-<li><b>Light from below</b>: a glow rising from the floor between <b>From x</b> and <b>To x</b>, like lava.</li>
-<li><b>Key light</b>: light from a direction. <b>Dir x</b> (-1 left to 1 right), <b>Dir y</b> (-1 up to 1 below) and <b>Depth</b>.</li>
-<li><b>Ambient</b>: the colour of the shadows. One per stage.</li>
-</ul>
-<h4>Animations</h4>
-<p><b>Steady</b>, <b>Pulse</b>, <b>Flicker</b>, <b>Blink</b>, <b>Shimmer (water)</b> or <b>Sweep (moves)</b>. Animated lights get a <b>Speed</b>; most also get an <b>Offset</b> to shift them against the other lights so they don't throb together, and Sweep has a <b>Swing</b> (how far it moves left and right).</p>
-<p>Tip: a light's Depth only goes from -1 to 1; it isn't a layer depth.</p>` },
 
   { s: "Other stage pages", t: "Decoded MvC2 stages", k: "decoded stages built-in rebuilt airship glacier lava cave river raft original models textures edit mvc2 stage", b: `<p>The <b>decoded</b> stages are MvC2's own stages rebuilt from their original models and textures as normal custom stages. All 17 are there (Airship, Desert, Factory, Carnival, Swamp, Cave, Clock Tower, Glacier, River Raft, Final Stage, Training and their variants). In the stage editor they appear under the original stage names, and they are set to <b>Hero Clash only</b>.</p>
 <h4>What you can do with them</h4>

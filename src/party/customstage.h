@@ -31,7 +31,7 @@ namespace customstage {
 void SetDir(const std::wstring& gameDir);   // <game>; files under <game>\party_stages\custom
 void SetLog(void (*log)(const char*));
 // The custom stage of the coming / current match (set by the stage selector; empty = an MvC2 stage).
-void SetMatchStage(const std::string& id);
+void SetMatchStage(const std::string& id, bool gameThread = true);   // (false = from the editor's thread: no "musicSync", the list isn't read there)
 // Hero Clash "Platforms" setting (stage selector Y, party.ini [clash] platforms; TheSplitScreenGuy 2026-12-13): off = platform
 // layers are not drawn and nobody stands on them. Other modes never use platforms (2026-12-21: their layers aren't drawn either - PlatformsHidden).
 bool PlatformsOn();
@@ -46,19 +46,25 @@ std::string MatchStage();
 std::string MatchStageName();   // its name ("" = none)
 // Hero Clash: the match stage's widest view in fighters' pixels (stage.json "maxWidth"; 0 = the usual 3x, 1920; up to 3200 = 5x)
 float MatchMaxWidth();
+float MatchMinWidth();   // ... its closest view ("minWidth"; 0 = the usual 1.7x, 1088)
 // The stage's effects kit strength from its "gfx" trigger effects this frame, 0..1 (1 = as set; draw thread).
 float GfxScale();
+float GfxRed();
 // Hero Clash: how far the camera and fighters may travel (stage.json "stageWidth", units, centred on x 0; 0 = only
 // inside the widest view, the old fixed arena). Wider than the widest view = the camera pans like the arcade's.
 float MatchStageWidth();
 // ... its centre x (stage.json "stageCenter", 0 = x 0): the panning camera and the walls are centred on it
 float MatchStageCenter();
+void HoloFloorShow(float y, const float* spans, int n, float leftMs);   // the Danger Room's hologram floor over the gaps (x0, x1 each), gone in leftMs; n 0 = none
+int MatchSpawnsOf(float* xy, int max, int floor);   // ... of floor n ("spawns" [x, y, floor])
+int MatchSpawns(float* xy, int max);   // (Danger Room: of the stage it shows)   // the match stage's spawn points ("spawns" [[x, y], ...], 6 or more: P1..P6 start at the first six, 2026-12-26); 0 = none
 // The applied custom stage's maxWidth / stageWidth (false: no custom stage applied for the match)
-bool LiveLimits(float* mw, float* sw, float* sc = nullptr);
+bool LiveLimits(float* mw, float* sw, float* sc = nullptr, float* nw = nullptr, bool* rise = nullptr);
+bool MatchCameraRise();   // the match stage's "cameraRise" (party.cpp RiseWant)
 
 // The custom stages for the selector (game thread). RefreshList starts reading them (names, bases, thumbnails)
 // in the background; ListGen changes when a new list has arrived.
-struct Entry { std::string id, name; int base = 0x0B; std::vector<uint32_t> thumb, thumbOn, thumbOff; std::string music; int plays = 0; uint64_t tabs = 0; float maxWidth = 0.f, stageWidth = 0.f, stageCenter = 0.f; bool floors = false, cycle = false; int traits = 0; std::vector<std::string> cycleList; int floorN = 1; std::vector<std::vector<uint32_t>> floorThumb, floorThumbOn, floorThumbOff; };   // floorN: floors (1 + its breaks); floorThumb[f]: floor f+1's picture (thumb_floor<f+1>.png, 256 x 144; [0] and missing ones empty = thumb; On / Off: _plat / _noplat, as thumbOn / thumbOff)   // floors: has a floorBreak; cycle: a Danger Room (playlist) stage   // thumb: 256 x 144 RGBA or empty; music: track file stem ("" = the base stage's); plays: kPlays*
+struct Entry { std::vector<uint8_t> spawnFloor; std::string id, name; int base = 0x0B; std::vector<uint32_t> thumb, thumbOn, thumbOff; std::string music; int plays = 0; uint64_t tabs = 0; float maxWidth = 0.f, stageWidth = 0.f, stageCenter = 0.f, minWidth = 0.f; std::vector<float> spawns; bool noFloor = false; bool noArcade = false; bool platAlways = false; float cueStart = 0.f, cueLoop = 0.f; bool camRise = false; bool floors = false, cycle = false; int traits = 0; std::vector<std::string> cycleList; int floorN = 1; std::vector<std::vector<uint32_t>> floorThumb, floorThumbOn, floorThumbOff; };   // floorN: floors (1 + its breaks); floorThumb[f]: floor f+1's picture (thumb_floor<f+1>.png, 256 x 144; [0] and missing ones empty = thumb; On / Off: _plat / _noplat, as thumbOn / thumbOff)   // floors: has a floorBreak; cycle: a Danger Room (playlist) stage   // thumb: 256 x 144 RGBA or empty; music: track file stem ("" = the base stage's); plays: kPlays*
 // tabs: bit per tab id = the stage selector tabs it shows in; stage.json "tabs": ["X-MEN", "CUSTOM"]; missing = CUSTOM.
 // Custom tabs (TheSplitScreenGuy 2026-12-17): any name is a tab; only MVC2 (id 0), CUSTOM (7) and the selector's FAVORITES
 // (vsel::kTabFav, 10) are fixed. Other names get ids as they are first seen (X-MEN .. PUNISHER keep 1..6, DANGER ROOM 8,

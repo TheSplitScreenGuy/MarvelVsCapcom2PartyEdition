@@ -43,7 +43,7 @@ enum { idPath = 100, idBrowse, idInstall, idUninstall, idClose, idLog, idCard0 =
 // The option cards: a stage set (group) or the shortcut (group -1).
 struct Card { int group; const wchar_t* title; const wchar_t* blurb; const wchar_t* flag; bool on; HWND h; bool open = false; };   // open: the accordion (TheSplitScreenGuy 2026-12-16)
 Card g_cards[] = {
-    {kOurStages, L"Party Edition stages", L"Our own stages: Club Hotfoot, Undercity Nine, Tollforge Deep, Glitchlight Arcade, Titan...", L"/noours", true, nullptr},
+    {kOurStages, L"Party Edition stages", L"Made with AI: these stages and their art were created with the help of Claude Code. Club Hotfoot, Undercity Nine, Tollforge Deep, Glitchlight Arcade, Titan...", L"/noours", true, nullptr},
     {kCota, L"Children of the Atom", L"The X-Men: COTA stages, rebuilt for MvC2", L"/nocota", true, nullptr},
     {kMsh, L"Marvel Super Heroes", L"The MSH stages, rebuilt for MvC2", L"/nomsh", true, nullptr},
     {kXvsf, L"X-Men vs. Street Fighter", L"The XvSF stages, rebuilt for MvC2", L"/noxvsf", true, nullptr},
@@ -71,6 +71,7 @@ HWND g_wnd, g_path, g_log, g_install, g_uninstall, g_close, g_browse;
 std::wstring g_shortcutDir;   // test: /shortcutdir <folder> puts the shortcut there instead of the desktop
 HFONT g_font, g_fTitle, g_fSub, g_fCard, g_fSmall, g_fSection;
 HBRUSH g_bgBrush, g_editBrush;
+bool g_installFailed = false;
 bool g_silent = false;   // /install <folder> [/noours /nocota /nomsh /noxvsf /nomshvsf /nomvc /noexamples /nopalettes /notracks /noshortcut], /uninstall <folder>: no questions; the log goes to %TEMP%\MvC2PartySetup.log
 bool g_busy = false;
 double g_progress = -1;  // install progress 0..1 (-1 = no bar)
@@ -598,9 +599,11 @@ void Install() {
     if (hiddenBuiltin) Log(L"The rebuilt MvC2 stages are on the stage selector's MVC2 tab in place of the game's own " + std::to_wstring(hiddenBuiltin) + L".");
     if (recipesFailed) Log(L"NOTE: " + std::to_wstring(recipesFailed) + L" stages couldn't be built from your game's own files (see above) and were left out; the rest of the mod works.");
     if (replaced) Log(L"Replaced " + std::to_wstring(replaced) + L" stages you had: your old copies are in party_stages\\replaced\\" + today + L".");
-    Log(L"Done: " + std::to_wstring(files) + L" files, " + std::to_wstring(stagesNew) + L" stages added.");
+    g_installFailed = !work.failed.empty();
+    Log((g_installFailed ? L"NOT COMPLETE: " : L"Done: ") + std::to_wstring(files) + L" files, " + std::to_wstring(stagesNew) + L" stages added.");
     if (Wanted(-1))
         Log(MakeShortcut(game) ? L"Added the \"MvC2 Party Editor\" shortcut to the desktop." : L"  couldn't make the desktop shortcut (the editor is party_editor.exe in the game folder)");
+    if (g_installFailed) { Log(L"Some files couldn't be written: free some disk space (or close what is using them) and press Install again."); return; }
     Log(L"Start the game from Steam and pick \"Party Edition\" on the Select Game screen. The editor: party_editor.exe in the game folder.");
 }
 
@@ -617,9 +620,14 @@ void Uninstall() {
     // party.ini and its .bak copies, party_presets.json, ...), the player's own content included, plus logs\ if it holds
     // party.log. Same in installer_linux.cpp.
     uintmax_t n = 0;
+    bool failed = false;
     RemoveShortcut(game);
     for (const wchar_t* fl : {L"xinput1_3.dll", L"dinput8.dll", L"padprobe.exe"})
-        if (DeleteFileW((game + L"\\" + fl).c_str())) n++;
+    {
+        if (!Exists(game + L"\\" + fl)) continue;
+        if (!menupatch::OurFile(game + L"\\" + fl)) { Log(L"  " + std::wstring(fl) + L" isn't this mod's file: left where it is."); continue; }
+        if (DeleteFileW((game + L"\\" + fl).c_str())) n++; else { failed = true; Log(L"  couldn't remove " + std::wstring(fl)); }
+    }
     std::vector<std::wstring> names;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((game + L"\\*").c_str(), &fd);
@@ -628,7 +636,6 @@ void Uninstall() {
         FindClose(h);
     }
     if (Exists(game + L"\\logs\\party.log") || Exists(game + L"\\logs\\early.log")) names.push_back(L"logs");
-    bool failed = false;
     for (const std::wstring& name : names) {
         std::error_code ec;
         const uintmax_t k = std::filesystem::remove_all(std::filesystem::path(game + L"\\" + name), ec);
@@ -639,7 +646,8 @@ void Uninstall() {
     for (const wchar_t* dll : {L"dinput8.dll", L"xinput1_3.dll"})
         if (Exists(game + L"\\" + dll + L".orig")) MoveFileW((game + L"\\" + dll + L".orig").c_str(), (game + L"\\" + dll).c_str());
     const std::wstring arc = game + L"\\nativeDX11x64\\arc\\pc\\menu.arc";
-    if (Exists(arc + L".orig") && CopyFileW((arc + L".orig").c_str(), arc.c_str(), FALSE)) { DeleteFileW((arc + L".orig").c_str()); Log(L"Restored the game's own menu.arc."); }
+    if (Exists(arc + L".orig") && !menupatch::OurMenu(arc)) { DeleteFileW((arc + L".orig").c_str()); Log(L"The game's menu.arc is already its own (updated by Steam?): left as it is."); }
+    else if (Exists(arc + L".orig") && CopyFileW((arc + L".orig").c_str(), arc.c_str(), FALSE)) { DeleteFileW((arc + L".orig").c_str()); Log(L"Restored the game's own menu.arc."); }
     Log(L"Removed " + std::to_wstring(n) + L" files and folders: the mod and all its stages, music, skins and settings." + (failed ? L" Some couldn't be removed (see above)." : L""));
 }
 
@@ -1036,7 +1044,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
         std::string u(size_t(n8), '\0');
         WideCharToMultiByte(CP_UTF8, 0, t.c_str(), int(t.size()), u.data(), n8, nullptr, nullptr);
         if (FILE* lf = _wfopen((std::wstring(tmp) + L"MvC2PartySetup.log").c_str(), L"wb")) { fwrite(u.data(), 1, u.size(), lf); fclose(lf); }
-        return 0;
+        return g_installFailed ? 1 : 0;
     }
     ShowWindow(g_wnd, show);
     MSG msg;

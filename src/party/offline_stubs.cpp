@@ -35,7 +35,7 @@ namespace {
 int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 // settings (party.cpp's start-up keys / defaults); the setters keep the value for the next GET
 int s_fx = -1, s_light, s_fxStr, s_lightStr, s_moveLight, s_moveShadows, s_fill, s_space, s_shaders, s_lightMode,
-    s_smooth, s_rim, s_hyper, s_hyperClash, s_hyperParts, s_hyperPartsClash, s_facing, s_shadows, s_follow, s_collapse, s_collapseDelay, s_collapseAnim, s_rndPal, s_teamArrows, s_songBanner, s_sphereFx;
+    s_smooth, s_rim, s_hyper, s_hyperClash, s_hyperParts, s_hyperPartsClash, s_hyperTeam, s_hyperPartsTeam, s_hyperSolo, s_facing, s_shadows, s_follow, s_collapse, s_collapseDelay, s_collapseAnim, s_rndPal, s_teamArrows, s_songBanner, s_sphereFx;
 void Load() {
     if (s_fx != -1) return;
     s_fx = Ini(L"gfx", L"stageFx", 1) != 0;
@@ -54,6 +54,9 @@ void Load() {
     s_hyperClash = Clamp(Ini(L"gfx", L"hyperBgClash", 2), 0, 2);   // (default No effect, TheSplitScreenGuy 2026-12-17)
     s_hyperParts = Clamp(Ini(L"gfx", L"hyperParts", 15), 0, 15);
     s_hyperPartsClash = Clamp(Ini(L"gfx", L"hyperPartsClash", 15), 0, 15);
+    s_hyperSolo = Clamp(Ini(L"gfx", L"hyperBgSolo", 0), 0, 2);
+    s_hyperTeam = Clamp(Ini(L"gfx", L"hyperBgTeam", 2), 0, 2);
+    s_hyperPartsTeam = Clamp(Ini(L"gfx", L"hyperPartsTeam", 15), 0, 15);
     s_facing = Clamp(Ini(L"clash", L"facing", 2), 0, 2);
     s_shadows = Clamp(Ini(L"gfx", L"shadows", 2), 0, 2);
     s_follow = Clamp(Ini(L"gfx", L"shadowFollow", 1), 0, 2);
@@ -87,6 +90,9 @@ GETSET(hyperbg, ModeSetting, SetMode, int, s_hyper, 0, 2)
 GETSET(hyperbg, ClashModeSetting, SetClashMode, int, s_hyperClash, 0, 2)
 GETSET(hyperbg, PartsSetting, SetParts, int, s_hyperParts, 0, 15)
 GETSET(hyperbg, ClashPartsSetting, SetClashParts, int, s_hyperPartsClash, 0, 15)
+GETSET(hyperbg, SoloModeSetting, SetSoloMode, int, s_hyperSolo, 0, 2)
+GETSET(hyperbg, TeamModeSetting, SetTeamMode, int, s_hyperTeam, 0, 2)
+GETSET(hyperbg, TeamPartsSetting, SetTeamParts, int, s_hyperPartsTeam, 0, 15)
 GETSET(selgame, ClashFacing, SetClashFacing, int, s_facing, 0, 2)
 GETSET(simul, Collapse, SetCollapse, bool, s_collapse, 0, 1)
 GETSET(simul, CollapseDelay, SetCollapseDelay, int, s_collapseDelay, 0, 10)

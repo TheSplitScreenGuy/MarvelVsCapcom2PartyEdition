@@ -33,10 +33,18 @@
 float PartyStageCamX();   // party.cpp: the Hero Clash camera's x ("camera" triggers)
 bool PartyFloorLift(float lift);   // party.cpp: every hero up by lift (Hero Clash camera only; false = not now)
 void PartySetFallCam(float c);     // party.cpp: the Hero Clash camera this far above its height (a breaking floor's fall)
+void PartyFallDeck(float y); float PartyFallGround(float x, float y);   // party.cpp: a fall onto a floor without ground ("noFloorFrom")
 void PartyFallGravity(float k);    // party.cpp: every frame of a fall: heroes in the air fall with gravity x k (k <= 0: restore)
 void PartyFallDrive(int phase, float k);   // party.cpp: the smooth fall (1 the break, 2 every frame, 0 over)
 void PartyRegularWalls(float mw, float sw, float sc);  // party.cpp: a regular match's camera / walls held inside the stage's ends (all 0 = the game's own)
-constexpr int kMaxPlatforms = 16;
+constexpr int kMaxPlatforms = 16, kMaxSolids = 64;
+void PartySetLeaving(const uint8_t* go, int n);   // party.cpp: after PartySetSolids, one flag for each floor (platforms, then solid boxes): it switches off within the next seconds
+void PartySetSolids(const float* b, int n);   // party.cpp: n solid boxes ("colliders") as (x0, x1, bottom y, top y - both at the box's middle -, slope: height gained per unit to the right) - floor, walls and ceiling for the fighters
+void PartySetSticky(const uint8_t* plat, int np, const uint8_t* box, int nb, const uint8_t* kill, int nk);   // party.cpp: after the other three, 1 = nobody walks off its edges ("stickyEdges")
+void PartyHoloApply(bool switched, bool stage);   // party.cpp: after all of these: the Danger Room's hologram floor over a new stage's gaps
+void PartyMoveFloors(const float* od, int nOld, const float* nd, int nNew);   // party.cpp: before PartySetPlatforms / Solids: how far each floor (platforms, then solid boxes; dx, dy) went since the last frame, by its old and by its new number ("boxesMove")
+void PartySetHurts(const float* h, int n);   // party.cpp: n hurt boxes, 8 values each: as PartySetSolids, then damage (% of full health), knockback 1..4 and launch height (0 = the hit's own)
+void PartySetKills(const float* k, int n, bool noFloor);   // party.cpp: n kill boxes (as PartySetSolids); one reaching under the floor is a hole in it; noFloor: no floor at all
 void PartySetPlatforms(const float* p, int n);   // party.cpp: n platforms as (x0, x1, surface y) - the fighters' floors
 
 namespace customstage {
@@ -57,7 +65,9 @@ volatile LONG g_platOn = -1;
 // Danger Room PLATFORMS row (TheSplitScreenGuy 2026-12-19): -1 = the stage selector's setting, 0 on, 1 off, 2 random per stage.
 // g_drPlatLive: a Danger Room with its own setting is the match now; g_drPlatNow: platforms on for the stage it shows.
 volatile LONG g_drPlatMode = -1, g_drPlatLive = 0, g_drPlatNow = 1;
-bool PlatformsHidden() {
+// always: the stage says "platformsAlways" (TheSplitScreenGuy 2026-12-27, the museum map: its upper floors need them), so neither the
+// selector's PLATFORMS nor the Danger Room's row turns them off. Arcade and regular matches still have none.
+bool PlatformsHidden(bool always = false) {
     // Party Edition Arcade (TheSplitScreenGuy 2026-12-19, Tag Team and Team Brawl): no platforms at all - not drawn, nobody stands on
     // them - whatever the stage or the selector's PLATFORMS setting says. Versus / Hero Clash keep them.
     if (selgame::ArcadeLaunch()) return true;
@@ -65,6 +75,7 @@ bool PlatformsHidden() {
     // there"): nobody could stand on them (clash::PlatformFloor is Hero Clash only), so they aren't drawn; the selector shows
     // thumb_noplat.png to match.
     if (!selgame::HeroClash()) return true;
+    if (always) return false;
     return g_drPlatLive ? g_drPlatNow == 0 : !PlatformsOn();
 }
 
@@ -76,7 +87,8 @@ volatile LONG g_startFloor = 0;
 // the applied stage's Hero Clash camera limits (party.cpp re-reads them during a fight: the editor's "Load in match"
 // and a saved Max width / Stage width take effect at once)
 volatile LONG g_liveSet = 0;
-volatile float g_liveMaxW = 0.f, g_liveStageW = 0.f, g_liveStageC = 0.f;
+volatile float g_liveMaxW = 0.f, g_liveStageW = 0.f, g_liveStageC = 0.f, g_liveMinW = 0.f;
+volatile bool g_liveRise = false;
 volatile LONG g_gen = 1;       // bumped whenever the match's stage or its files change
 
 constexpr int kSlots = 4;
@@ -237,9 +249,15 @@ struct LayerDef {
     int normalLights = 0;    // the most lights its relief takes, the strongest (0 = all; 1 = cheapest; EmitNormals)
     bool noShake = false;    // a trigger's screen shake leaves it still (the ground under the fighters)
     bool atLanding = false;  // played by a "knockdown" trigger: x is from the fighter who went down (Cell().fireX)
+    bool platAlways = false;   // (the stage's "platformsAlways")
     bool platform = false;   // "platform": fighters stand on its top edge (jump up onto it, crouch or walk off to drop; 2026-12-13). "platformTop": picture rows from its top down to the surface
     float platformTop = 0.f;
     bool platformOff = false;   // "platformOff": a platform that starts switched off (a trigger's "solid": true turns it on; 2026-12-16)
+    bool noDrop = false;        // "noDrop" (TheSplitScreenGuy 2026-12-27, Tidebreak: "in case people accidentally fall through them"): double tap down doesn't drop through its platform
+    bool sticky = false;        // "stickyEdges" (TheSplitScreenGuy 2026-12-26: "make a platform/wall/floor sticky so players can't just walk off an edge"): on its platform, boxes and pits' edges a hero stays unless it jumps or is hit
+    struct Box { float x, y, w, h, rise; int kind = 0; float dmg = 10.f, push = 2.f, lift = 0.f; };   // kind 0 solid, 1 kill, 2 hurt   // rise: a tilted box (ramp), its right end is this much higher than its left end (the middle stays)
+    bool boxesMove = false;     // "boxesMove" (TheSplitScreenGuy 2026-12-27: "are we able to animate the hurt boxes?"): and "moving platforms ... that also move the hero"): its platform and boxes go where the layer goes (keyframes, bob, scroll, spin, parents, triggers) and carry who stands on them; without it they stay where it was placed
+    std::vector<Box> solids;   // "colliders" [[x, y, w, h], ...] (TheSplitScreenGuy 2026-12-26: "use boxes to build a collision thing, also making ceilings collidable"): solid boxes on the layer, x / y = the box's left / bottom from the picture's middle / bottom edge in picture pixels (a model: from its pivot, in model units). "platformOff" / "solid" switch them too
     float dropRate = 1.f;    // "dropRate": how far it moves when the floor breaks, x the stage's floorBreak "drop" (COTA Mojo World's sky 0.5)
     bool once = false;       // its animation plays once and holds the last frame (from the stage's start or a trigger's "play")
     bool additive = false;   // added to what is behind it (glows, fire, light): drawn with additive blending
@@ -356,7 +374,7 @@ struct LayerDef {
 //    "platform" layer can / can't be stood on from the effect's "delay" on, until the round ends; 2026-12-16)}
 //   {"target":"light", "light" (1-based), "color", "intensity", "radius"}
 //   {"target":"haze", "color", "amount"}   {"target":"sky", "color"} (the clear colour)
-//   {"target":"gfx", "amount" (0..1: the stage's effects kit - rain, petals, snow ... - fades towards it; 2026-12-12)}
+//   {"target":"gfx", "amount" (0..1: the stage's effects kit - rain, petals, snow ... - fades towards it; 2026-12-12), "red" (0..1: the "pools" kit's green mist turns red; 2026-12-26)}
 //   {"target":"shake", "amount" (fighters' pixels)}   {"target":"flash", "color", "amount", "front", "add"}
 //   {"target":"shadow", "angle", "height", "dark", "flicker" (0..1: the light wavers like a fire)} (the fighters' shadows; "shadow" below)
 //   {"target":"fighters", "color", "amount" (0..1 towards the colour), "glow" (0..1 brighter)} (the fighters' tint; "fighterTint")
@@ -418,8 +436,17 @@ struct StageDef {
     int plays = 0;               // kPlays*: "plays" = "both" | "regular" | "heroclash"
     uint64_t tabs = 0;           // bit per tab id (TabId): the selector tabs it shows in ("tabs"; default CUSTOM)
     bool disabled = false;       // "disabled": true = left out of the game's stage selector (editor stage card menu, TheSplitScreenGuy 2026-12-09)
+    float minWidth = 0.f;        // Hero Clash: the closest view ("minWidth"; 0 = the usual 1.7x = 1088)
     float maxWidth = 0.f;        // Hero Clash: the widest view, fighters' pixels ("maxWidth"; 0 = the usual 3x = 1920)
     float stageWidth = 0.f;      // Hero Clash: how far the camera + fighters travel, centred ("stageWidth"; 0 = the widest view)
+    std::vector<float> spawns;   // "spawns" [[x, y], ...] (x, y pairs; TheSplitScreenGuy 2026-12-26: "a way for the editor to set spawn points, minimum 6"): Hero Clash start places of P1..P6, all of them for new lives
+    int noFloorFrom = 0;         // "noFloorFrom": n = with a breaking floor, no ground from floor n on (2026-12-27: "a ground break, then the next floor has the void areas"); 0 = "noFloor" doesn't count there
+    std::vector<uint8_t> spawnFloor;   // each spawn point's floor ([x, y, floor]); 0 = not given
+    float cueStart = 0.f, cueLoop = 0.f;   // "musicSync": [start, loop] (music.h SetCue); loop 0 = none
+    bool camRise = false;        // "cameraRise": Hero Clash's camera goes up with the fighters (party.cpp RiseWant)
+    bool platAlways = false;     // "platformsAlways": the PLATFORMS settings don't turn its platforms off (PlatformsHidden)
+    bool noArcade = false;       // "arcade": false = Arcade never puts a match here (TheSplitScreenGuy 2026-12-27, the museum map)
+    bool noFloor = false;        // "noFloor": nothing to stand on but platforms and collision boxes, whoever falls is K.O.'d (TheSplitScreenGuy 2026-12-26: "a floating platform stage"); Hero Clash only, not with a breaking floor
     float stageCenter = 0.f;     // ... around this x ("stageCenter", TheSplitScreenGuy 2026-12-12: shift the travel, e.g. The Deep's elevator door; panning stages only)
     std::vector<LayerDef> layers;
     // stage-wide haze (TheSplitScreenGuy 2026-12-06: the stages looked like "painted backgrounds"): everything behind the fighters
@@ -495,6 +522,9 @@ bool ParseStage(const std::string& text, StageDef* d) {
     d->base = int(j.num("base", 0x0B));
     d->bg = HexColor(j.str("bg", "#ffffff"), 0xFFFFFF);
     d->music = j.str("music", "");
+    if (const JVal* q = j.get("musicSync"); q && q->t == JVal::Arr && q->a.size() >= 2 && q->a[0].t == JVal::Num && q->a[1].t == JVal::Num) {
+        d->cueStart = float(std::max(0.0, std::min(600.0, q->a[0].n))); d->cueLoop = float(std::max(0.0, std::min(1200.0, q->a[1].n)));
+    }
     {
         const std::string p = j.str("plays", "both");
         d->plays = p == "regular" ? kPlaysRegular : p == "heroclash" ? kPlaysClash : kPlaysBoth;
@@ -509,6 +539,7 @@ bool ParseStage(const std::string& text, StageDef* d) {
     }
     // (TheSplitScreenGuy 2026-12-09: small stages - a converted arcade screen like Psylocke's - show their edges when Hero Clash
     //  zooms out: the camera zooms out at most this far and the arena walls follow)
+    d->minWidth = float(std::max(0.0, std::min(3200.0, j.num("minWidth", 0))));
     d->maxWidth = float(std::max(0.0, std::min(3200.0, j.num("maxWidth", 0))));   // (over 1920 since 2026-12-23: the camera zooms out past 3x, party.cpp kZoomWide)
     d->disabled = j.flag("disabled", false);
     if (const JVal* c = j.get("cycle"); c && c->t == JVal::Obj) {
@@ -520,7 +551,18 @@ bool ParseStage(const std::string& text, StageDef* d) {
         if (const JVal* ls = c->get("stages"); ls && ls->t == JVal::Arr)
             for (const JVal& v : ls->a) if (v.t == JVal::Str && ValidId(v.s)) d->cycleList.push_back(v.s);
     }
+    d->noFloor = j.flag("noFloor", false);
+    d->noArcade = !j.flag("arcade", true);
+    d->platAlways = j.flag("platformsAlways", false);
+    d->camRise = j.flag("cameraRise", false);
+    d->noFloorFrom = int(std::max(0.0, std::min(40.0, j.num("noFloorFrom", 0))));
     d->stageWidth = float(std::max(0.0, std::min(8000.0, j.num("stageWidth", 0))));
+    if (const JVal* sp = j.get("spawns"); sp && sp->t == JVal::Arr && sp->a.size() >= 6)
+        for (const JVal& q : sp->a) {
+            if (q.t != JVal::Arr || q.a.size() < 2 || q.a[0].t != JVal::Num || q.a[1].t != JVal::Num || d->spawns.size() >= 128) { d->spawns.clear(); d->spawnFloor.clear(); break; }
+            d->spawnFloor.push_back(q.a.size() > 2 && q.a[2].t == JVal::Num ? uint8_t(std::max(0.0, std::min(40.0, q.a[2].n))) : uint8_t(0));
+            d->spawns.push_back(float(std::max(-4000.0, std::min(4000.0, q.a[0].n)))); d->spawns.push_back(float(std::max(0.0, std::min(4000.0, q.a[1].n))));
+        }
     d->stageCenter = float(std::max(-4000.0, std::min(4000.0, j.num("stageCenter", 0))));
     for (int& c : d->cfg) c = -1;
     if (const JVal* g = j.get("gfx"); g && g->t == JVal::Obj) {
@@ -643,7 +685,7 @@ bool ParseStage(const std::string& text, StageDef* d) {
                     num("height", kFHeight, &F.height, 5, 89);
                     num("dark", kFDark, &F.dark, 0, 3);
                     num("flicker", kFFlicker, &F.flicker, 0, 1);
-                    num("glow", kFGlow, &F.glow, 0, 1);
+                    num(F.kind == 9 ? "red" : "glow", kFGlow, &F.glow, 0, 1);
                     const std::string c = f.str(F.kind == 0 ? "tint" : "color", "");
                     if (c.size() == 7 && c[0] == '#') { F.has |= kFColor; F.color = HexColor(c, 0xFFFFFF); }
                     F.play = f.flag("play", false); F.front = f.flag("front", false); F.add = f.flag("add", false);
@@ -665,6 +707,9 @@ bool ParseStage(const std::string& text, StageDef* d) {
                 }
             d->triggers.push_back(T);
         }
+    const auto hasBoxes = [](const JVal& l) { const JVal* co = l.t == JVal::Obj ? l.get("colliders") : nullptr; return co && co->t == JVal::Arr && !co->a.empty(); };
+    bool boxStage = false;   // any layer with collision boxes
+    if (const JVal* ls = j.get("layers"); ls && ls->t == JVal::Arr) for (const JVal& l : ls->a) boxStage = boxStage || hasBoxes(l);
     if (const JVal* ls = j.get("layers"); ls && ls->t == JVal::Arr)
         for (const JVal& l : ls->a) {
             if (l.t != JVal::Obj) continue;
@@ -672,7 +717,10 @@ bool ParseStage(const std::string& text, StageDef* d) {
             L.name = l.str("name", "");
             L.image = l.str("image", "");
             L.depth = float(std::max(-100.0, std::min(10.0, l.num("depth", -1))));   // (-30 until 2026-12-06; the base game draws as far as z -100 000)
-            if (L.depth == 0.f) L.depth = -1.f;
+            // Depth 0 = -1, but a layer with collision boxes may stand right at the fighters (drawn where its boxes are, 2026-12-26), and
+            // so may every model of a stage with boxes: Tidebreak's rock is three models, only the middle one has the boxes, and its
+            // neighbours stood a step further back, so the rock was split open (the floors' glow models of other stages too).
+            if (L.depth == 0.f && !hasBoxes(l) && !(boxStage && !l.str("model", "").empty())) L.depth = -1.f;
             L.x = float(l.num("x", 0)); L.y = float(l.num("y", 0));
             L.scale = float(std::max(0.05, std::min(20.0, l.num("scale", 1))));
             L.opacity = float(std::max(0.0, std::min(1.0, l.num("opacity", 1))));
@@ -696,8 +744,21 @@ bool ParseStage(const std::string& text, StageDef* d) {
             L.noShake = l.flag("noShake", false); L.atLanding = l.flag("atLanding", false);
             L.dropRate = float(std::max(-4.0, std::min(4.0, l.num("dropRate", 1))));
             L.platform = l.flag("platform", false);
+            L.platAlways = j.flag("platformsAlways", false);
             L.platformTop = float(std::max(0.0, l.num("platformTop", 0)));
             L.platformOff = l.flag("platformOff", false);
+        L.sticky = l.flag("stickyEdges", false); L.boxesMove = l.flag("boxesMove", false); L.noDrop = l.flag("noDrop", false);
+            if (const JVal* co = l.get("colliders"); co && co->t == JVal::Arr)
+                for (const JVal& c : co->a) {
+                    if (c.t != JVal::Arr || c.a.size() < 4 || L.solids.size() >= size_t(kMaxSolids)) continue;
+                    float v[4]; for (int q = 0; q < 4; q++) v[q] = c.a[size_t(q)].t == JVal::Num ? float(std::max(-1e5, std::min(1e5, c.a[size_t(q)].n))) : 0.f;
+                    if (v[2] > 0.f && v[3] > 0.f) L.solids.push_back({v[0], v[1], v[2], v[3], c.a.size() > 4 && c.a[4].t == JVal::Num ? float(c.a[4].n) : 0.f, c.a.size() > 5 && c.a[5].t == JVal::Num ? int(c.a[5].n) : 0});   // (6th value 1 = a kill box, 2 = a hurt box with its damage and knockback after it, 2026-12-26)
+                    if (v[2] > 0.f && v[3] > 0.f && L.solids.back().kind == 2) {
+                        if (c.a.size() > 6 && c.a[6].t == JVal::Num) L.solids.back().dmg = float(std::max(1.0, std::min(100.0, c.a[6].n)));
+                        if (c.a.size() > 7 && c.a[7].t == JVal::Num) L.solids.back().push = float(std::max(1.0, std::min(4.0, c.a[7].n)));
+                        if (c.a.size() > 8 && c.a[8].t == JVal::Num) L.solids.back().lift = float(std::max(0.0, std::min(1200.0, c.a[8].n)));   // (how high it throws them, 2026-12-27)
+                    }
+                }
             L.additive = l.flag("additive", false);
             L.frames = std::max(1, std::min(256, int(l.num("frames", 1))));
             L.cols = std::max(1, std::min(L.frames, int(l.num("cols", L.frames))));
@@ -1301,6 +1362,8 @@ void LoadFiles(Loaded* L) {
         L->picOf.assign(L->def.layers.size(), -1);
         std::map<std::string, int> firstUse;   // image file -> the first layer reading it (not one baking light into it)
         int shared = 0;
+        constexpr size_t kMaxStagePx = size_t(384) << 20;   // 1.5 GB decoded (somebody else's stage: 256 tiny files can hold 16 GB)
+        size_t picPx = 0;
         for (size_t i = 0; i < L->def.layers.size(); i++) {
             const LayerDef& ld = L->def.layers[i];
             if (!f || !ValidFile(ld.image)) continue;
@@ -1310,7 +1373,10 @@ void LoadFiles(Loaded* L) {
                 if (it != firstUse.end()) { L->picOf[i] = it->second; shared++; continue; }
                 firstUse[ld.image] = int(i);
             }
-            if (!Decode(f, dir + L"\\" + Widen(ld.image), &L->layerPics[i]))
+            if (picPx > kMaxStagePx) { Logf("customstage: %s: pictures over the memory limit, %s left out", L->id.c_str(), ld.image.c_str()); continue; }
+            const bool got = Decode(f, dir + L"\\" + Widen(ld.image), &L->layerPics[i]);
+            picPx += L->layerPics[i].img.px.size();
+            if (!got)
                 Logf("customstage: %s: image %s could not be read", L->id.c_str(), ld.image.c_str());
         }
         if (shared) Logf("customstage: %s: %d layers share a picture with another layer (read and uploaded once)", L->id.c_str(), shared);
@@ -1335,6 +1401,7 @@ void LoadFiles(Loaded* L) {
                     Logf("customstage: %s: pose model %s could not be read", L->id.c_str(), pf.c_str());
                     continue;
                 }
+                if (pm.v.size() * size_t(m->poses) != m->v.size()) L->def.layers[i].poseBlend = false;   // (shapes of different sizes can't blend)
                 for (MeshVtx& v : pm.v) { v.fr = m->poses; m->v.push_back(v); }
                 m->rad = std::max(m->rad, pm.rad);
                 m->poses++;
@@ -1359,7 +1426,7 @@ void LoadFiles(Loaded* L) {
 }
 DWORD WINAPI LoaderThread(void* arg) {
     auto* L = static_cast<Loaded*>(arg);
-    LoadFiles(L);
+    try { LoadFiles(L); } catch (...) { L->ok = false; Logf("customstage: %s could not be loaded (out of memory?)", L->id.c_str()); }
     InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&g_done), L);
     InterlockedExchange(&g_loading, 0);
     return 0;
@@ -1544,7 +1611,8 @@ struct DrawLayer {
     bool once = false, additive = false, noShake = false, atLanding = false;    // (LayerDef)
     float dropRate = 1.f;                   // (LayerDef; BuildFx)
     float keyDy = 0.f;                      // (BuildFx) the breaking floor's move, added to keyframed y too (2026-12-13: keys replaced y, so Mutant Hunting's drifting city stayed below)
-    bool platform = false; float platformTop = 0.f; bool platformOff = false;   // (LayerDef; PublishPlatforms)
+    bool platform = false; float platformTop = 0.f; bool platformOff = false, sticky = false, noDrop = false, platAlways = false;   // (LayerDef; PublishPlatforms)
+    std::vector<LayerDef::Box> solids; bool boxesMove = false;
     double t0 = 0;                         // its animation's start (NowMs; a trigger's "play")
     double ft0 = 0;                        // its frames' own start (a trigger's "playFrames"; 0 = with the animation)
     // a model layer: its triangles with uvs already in the atlas page, the model's placement
@@ -1592,6 +1660,7 @@ struct DrawStage {
     bool cycle = false; std::string cycleHome; std::vector<std::string> cycleList; float cycleSecs = 25.f; bool cycleRandom = false; float cycleFade = 0.6f;   // Danger Room (StageDef)
     float rfAmt = 0.f, rfFade = 220.f, rfRipple = 0.f, rfSquash = 0.4f; uint32_t rfColor = 0xB0C8E0;           // reflections (StageDef)
     bool fbOn = false; int fbHits = 2, fbHitsClash = 2, fbFloors = 3; float fbDrop = 3379.2f, fbLift = 900.f, fbGap = 0.8f, fbWait = 3.f, fbGrav = 0.45f;   // breaking floor (StageDef)
+    bool noFloor = false; int noFloorFrom = 0; bool moves = false;   // (moves: a layer has "boxesMove")
     bool fbModels = false, fbRepeatY = false, fbPlatforms = false;   // (StageDef: opt-in "moveModels" / "repeatYPerFloor")
 };
 volatile LONG g_ovBase = -1, g_ovKit = -1;   // the overrides in force: the base stage a custom stage stands in for, its kit
@@ -1613,6 +1682,7 @@ struct CellState {
     volatile LONG fbFloor = 0, fbFalling = 0;
     volatile float fbYp = 0.f, fbLiftNow = 1.f;
     volatile double fightMs = -1;
+    volatile double moveNow = 0, movePub = 0;   // "boxesMove" stages: the time the boxes were placed for, this game frame / the one before (the one being drawn)
     CellState() { for (volatile double& f : fire) f = -1.0; for (volatile float& x : fireX) x = 1e9f; }
 } g_cells[kKeys];
 thread_local int t_key = kKeys - 1;
@@ -1707,7 +1777,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
         d = std::make_shared<DrawStage>();
         d->id = L->id; d->base = L->def.base; d->bg = L->def.bg;
         d->fbOn = L->def.fbOn; d->fbHits = L->def.fbHits; d->fbHitsClash = L->def.fbHitsClash; d->fbFloors = L->def.fbFloors; d->fbDrop = L->def.fbDrop; d->fbLift = L->def.fbLift; d->fbGap = L->def.fbGap; d->fbGrav = L->def.fbGrav; d->fbWait = L->def.fbWait;
-        d->fbModels = L->def.fbModels; d->fbRepeatY = L->def.fbRepeatY; d->fbPlatforms = L->def.fbPlatforms;
+        d->fbModels = L->def.fbModels; d->fbRepeatY = L->def.fbRepeatY; d->fbPlatforms = L->def.fbPlatforms; d->noFloor = L->def.noFloor; d->noFloorFrom = L->def.noFloorFrom;
         d->rfAmt = L->def.rfAmt; d->rfFade = L->def.rfFade; d->rfRipple = L->def.rfRipple; d->rfSquash = L->def.rfSquash; d->rfColor = L->def.rfColor;
         d->cycle = L->def.cycle; d->cycleHome = L->def.cycleHome; d->cycleList = L->def.cycleList; d->cycleSecs = L->def.cycleSecs; d->cycleRandom = L->def.cycleRandom; d->cycleFade = L->def.cycleFade;
         d->floorStyle = L->def.floorStyle; d->floorColor = L->def.floorColor; d->tile = L->def.floorTile; d->floorFar = L->def.floorFar;
@@ -1780,7 +1850,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
             const gfx::Image& pgi = pages[ref[i].page].img;
             DrawLayer dl;
             dl.src = int(i); if (i < L->clips.size()) dl.video = L->clips[i];
-            dl.once = ld.once; dl.additive = ld.additive; dl.noShake = ld.noShake; dl.atLanding = ld.atLanding; dl.dropRate = ld.dropRate; dl.platform = ld.platform; dl.platformTop = ld.platformTop; dl.platformOff = ld.platformOff;
+            dl.once = ld.once; dl.additive = ld.additive; dl.noShake = ld.noShake; dl.atLanding = ld.atLanding; dl.dropRate = ld.dropRate; dl.platform = ld.platform; dl.platformTop = ld.platformTop; dl.platformOff = ld.platformOff; dl.platAlways = ld.platAlways; dl.sticky = ld.sticky; dl.noDrop = ld.noDrop; dl.solids = ld.solids; dl.boxesMove = ld.boxesMove; d->moves = d->moves || (ld.boxesMove && (ld.platform || !ld.solids.empty()));
             if (model) {
                 auto m = std::make_shared<Mesh>(*L->meshes[i]);
                 const bool w = &pic == &white;
@@ -1982,6 +2052,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
 }
 // The game thread: the stage's camera limits for party.cpp, the old stage's textures let go.
 void ReleaseOld(const Loaded* L) {
+    g_liveMinW = L->ok ? L->def.minWidth : 0.f; g_liveRise = L->ok && L->def.camRise;
     g_liveMaxW = L->ok ? L->def.maxWidth : 0.f; g_liveStageW = L->ok ? L->def.stageWidth : 0.f; g_liveStageC = L->ok ? L->def.stageCenter : 0.f;
     InterlockedExchange(&g_liveSet, L->ok ? 1 : 0);
     for (Slot& s : g_slot) { s.used = false; s.img = gfx::Image(); }
@@ -2033,6 +2104,7 @@ std::vector<PreLoad*> g_preDead;          // let go while their worker still ran
 DWORD WINAPI PreloadThread(void* arg) {
     auto* P = static_cast<PreLoad*>(arg);
     const double t0 = QpcMs();
+    try {
     LoadFiles(P->L);
     if (P->L->ok) {
         Compose(P->L, &P->c, true);
@@ -2040,6 +2112,7 @@ DWORD WINAPI PreloadThread(void* arg) {
         P->L->slopePics.clear(); P->L->slopePics.shrink_to_fit();
         P->L->meshes.clear(); P->L->floorPic = Picture();
     }
+    } catch (...) { P->L->ok = false; P->c = Composed(); Logf("customstage: %s could not be preloaded (out of memory?)", P->L->id.c_str()); }
     P->msWorker = QpcMs() - t0;
     InterlockedExchange(&P->ready, 1);
     return 0;
@@ -2281,7 +2354,9 @@ void Setup(std::vector<uint8_t>& o, int& n) {
 float LayerZ(float depth) { return depth < 0 ? depth * kBackStep : depth * kFrontStep; }
 
 // Milliseconds since the stage was loaded (animation and auto-scroll clock; real time, so it runs on in pauses).
+thread_local double t_now = 0;   // > 0: this thread's clock stands here (Rewrite, PublishPlatforms: "boxesMove")
 double NowMs() {
+    if (t_now > 0) return t_now;
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     if (!g_freq.QuadPart) QueryPerformanceFrequency(&g_freq);
@@ -2324,6 +2399,7 @@ int FiredNow(const DrawStage& d, Fired* out) {
 struct FxFrame {
     bool any = false;
     uint32_t bg = 0, hazeColor = 0; float hazeAmt = 0;
+    float gfxRed = 0;                        // the "pools" kit's green mist turned red (a "gfx" effect's "red")
     float gfxAmt = 1;                        // the effects kit (a "gfx" effect fades it; 1 = as the stage sets it)
     float shx = 0, shy = 0;                  // shake offset (world units at the fighters' plane)
     bool sh = false; float shAngle = 0, shHeight = 0, shDark = 1, shFlicker = 0;   // the shadows' light (sh: the stage or an effect sets it)
@@ -2337,7 +2413,7 @@ float g_fbRepeatDrop = 0.f;   // "repeatYPerFloor" (opt-in): the stage's floorBr
 void BuildFx(const DrawStage& d) {
     FxFrame& F = g_fxf;
     g_fbRepeatDrop = d.fbOn && d.fbRepeatY ? d.fbDrop : 0.f;
-    F.any = false; F.bg = d.bg; F.hazeColor = d.hazeColor; F.hazeAmt = d.hazeAmt; F.shx = F.shy = 0; F.gfxAmt = 1;
+    F.any = false; F.bg = d.bg; F.hazeColor = d.hazeColor; F.hazeAmt = d.hazeAmt; F.shx = F.shy = 0; F.gfxAmt = 1; F.gfxRed = 0;
     F.flashA[0] = F.flashA[1] = 0;
     F.sh = d.shSet; F.shAngle = d.shAngle; F.shHeight = d.shHeight; F.shDark = d.shDark; F.shFlicker = 0;
     F.ftColor = d.ftColor; F.ftAmount = d.ftAmount; F.ftGlow = d.ftGlow;
@@ -2433,6 +2509,7 @@ void BuildFx(const DrawStage& d) {
             } else if (e > 0.f) {
                 if (f.kind == 9) {
                     if (f.has & kFAmount) F.gfxAmt += (f.amount - F.gfxAmt) * e;
+                    if (f.has & kFGlow) F.gfxRed += (f.glow - F.gfxRed) * e;
                 } else if (f.kind == 2) {
                     if (f.has & kFColor) F.hazeColor = LerpRgb(F.hazeColor, f.color, e);
                     if (f.has & kFAmount) F.hazeAmt += (f.amount - F.hazeAmt) * e;
@@ -2571,6 +2648,47 @@ void EmitHolo(std::vector<uint8_t>& o, int& n, const DrawStage& d, float p00) {
     quad(-hw, sy - 60.f, hw, sy, argb(a * 0.18f, 0x60E0FF));
     quad(-hw, sy - 6.f, hw, sy + 6.f, argb(a * 0.8f, 0xA0F4FF));
     StateE(o, n, 1, 0x32);
+}
+
+// The Danger Room's hologram floor over a new stage's gaps (2026-12-27): glowing tiles at the floor's height; it goes from blue to red
+// (TheSplitScreenGuy 2026-12-27) and blinks faster and faster in its last 1.3 s. Set by the game thread every frame (party.cpp PartyHoloApply).
+struct HoloFloor { float y = 0.f, left = 0.f, span[2 * 32] = {}; volatile LONG n = 0; } g_hf;
+void EmitHoloFloor(std::vector<uint8_t>& o, int& n, const DrawStage& d) {
+    const int ns = int(g_hf.n);
+    const float left = g_hf.left, y = g_hf.y + 0.5f;
+    if (ns <= 0 || left <= 0.f || !d.whiteTex) return;
+    const float t = float(std::fmod(NowMs(), 600000.0)) / 1000.f, end = left < 1300.f ? 1.f - left / 1300.f : 0.f;   // end: 0..1 while it goes out
+    float a = 0.85f + 0.15f * std::sin(t * 23.f) * std::sin(t * 7.3f);
+    if (std::fmod(t * 1.7f, 1.f) < 0.05f) a *= 0.45f;   // (a drop-out now and then)
+    if (end > 0.f) a *= std::sin(6.2832f * (3.f * end + 5.f * end * end)) > -0.25f ? 1.f - 0.25f * end : 0.12f;
+    float hue = std::min(1.f, std::max(0.f, (2900.f - left) / 1900.f));   // blue, over purple, all red for the last second
+    hue = hue * hue * (3.f - 2.f * hue);
+    auto mix = [&](int from, int to) { return uint32_t(float(from) + float(to - from) * hue); };
+    const uint32_t fill = mix(0x10, 0xF0) << 16 | mix(0x90, 0x10) << 8 | mix(0xF0, 0x18), line = mix(0xB0, 0xFF) << 16 | mix(0xF8, 0xB0) << 8 | mix(0xFF, 0xA0);
+    auto argb = [&](float al, uint32_t rgb) { return uint32_t(std::lround(std::min(1.f, std::max(0.f, al * a)) * 255.f)) << 24 | rgb; };
+    const uint32_t pad = kNoMoveLight | kNoShadow;
+    auto flat = [&](float x0, float z0, float x1, float z1, uint32_t col) {   // (lying: far-left, near-left, far-right, near-right)
+        Vtx c[4] = {{x0, y, z0, 0, 0, 1, d.wu, d.wv, col, pad}, {x0, y, z1, 0, 0, 1, d.wu, d.wv, col, pad}, {x1, y, z0, 0, 0, 1, d.wu, d.wv, col, pad}, {x1, y, z1, 0, 0, 1, d.wu, d.wv, col, pad}};
+        Quad(o, n, c, d.whiteTex);
+    };
+    const float zf = -240.f, zn = 120.f;
+    for (int i = 0; i < ns && i < 32; i++) {
+        const float x0 = g_hf.span[2 * i], x1 = g_hf.span[2 * i + 1];
+        if (x1 - x0 < 4.f) continue;
+        flat(x0, zf, x1, zn, argb(0.72f, fill));
+        for (float x = std::ceil(x0 / 60.f) * 60.f; x <= x1; x += 60.f) flat(x - 2.f, zf, x + 2.f, zn, argb(0.9f, line));
+        for (float z = zf; z <= zn; z += 60.f) flat(x0, z - 5.f, x1, z + 5.f, argb(0.9f, line));
+        auto wall = [&](float lo, float hi, float z, uint32_t col) {   // the front edge, the light under it, the glow over it (behind the heroes)
+            Vtx c[4] = {{x0, hi, z, 0, 0, 1, d.wu, d.wv, col, pad}, {x0, lo, z, 0, 0, 1, d.wu, d.wv, col, pad}, {x1, hi, z, 0, 0, 1, d.wu, d.wv, col, pad}, {x1, lo, z, 0, 0, 1, d.wu, d.wv, col, pad}};
+            Quad(o, n, c, d.whiteTex);
+        };
+        wall(y - 7.f, y, zn, argb(1.f, line));
+        wall(y - 20.f, y - 7.f, zn, argb(0.6f, fill));
+        wall(y - 40.f, y - 20.f, zn, argb(0.28f, fill));
+        StateE(o, n, 1, 0x12);
+        for (int k = 0; k < 5; k++) wall(y, y + 24.f * float(k + 1), zf, argb(0.10f, fill));
+        StateE(o, n, 1, 0x32);
+    }
 }
 
 // ---- auto normal maps: the frame's lights (draw thread) -------------------------------------------------------
@@ -3341,7 +3459,7 @@ void ProfTick() {
 }
 void EmitLayerIn(std::vector<uint8_t>& o, int& n, const DrawLayer& L, float p00);
 void EmitLayer(std::vector<uint8_t>& o, int& n, const DrawLayer& L, float p00) {
-    if (L.platform && PlatformsHidden()) return;   // (Hero Clash, Platforms OFF on the stage selector)
+    if (L.platform && PlatformsHidden(L.platAlways)) return;   // (Hero Clash, Platforms OFF on the stage selector)
     uint32_t vt = 0, vw = 0, vh = 0;
     if (L.video && videolayer::Now(*L.video, &vt, &vw, &vh)) {   // the film's own texture, whole, in place of the still picture
         DrawLayer V = L;
@@ -3596,7 +3714,9 @@ bool SpriteTile(uint32_t kind, uint32_t tex) { return kind == 0x4000 && tex >= 0
 
 void SetDir(const std::wstring& gameDir) { g_gameDir = gameDir; }
 void SetLog(void (*log)(const char*)) { g_log = log; videolayer::SetLog(log); }
-void SetMatchStage(const std::string& id) {
+namespace { void CueFor(const std::string& id); }
+void SetMatchStage(const std::string& id, bool gameThread) {
+    if (gameThread || id.empty()) CueFor(id);
     AcquireSRWLockExclusive(&g_cfgLock);
     bool changed = g_match != id;
     g_match = id;
@@ -3613,6 +3733,11 @@ std::string MatchStage() {
 // ---- the selector's list (read in the background: names, bases, thumbnails) ---------------------------------
 namespace {
 std::vector<Entry> g_list;                 // game thread
+// The match stage's "musicSync" for the music (only its own song follows the round clock).
+void CueFor(const std::string& id) {
+    if (!id.empty()) for (const Entry& e : g_list) if (e.id == id && e.cueLoop > 0.f && !e.music.empty()) { music::SetCue(e.music, e.cueStart, e.cueLoop); return; }
+    music::SetCue("", 0, 0);
+}
 int g_listGen = 0;
 std::vector<Entry>* volatile g_listDone = nullptr;
 volatile LONG g_listing = 0;
@@ -3671,7 +3796,7 @@ DWORD WINAPI ListThread(void*) {
             if (!ValidId(id) || !ParseStage(text, &def)) continue;
             if (def.disabled) continue;   // switched off in the editor: not on the selector
             Entry e;
-            e.id = id; e.name = def.name.empty() ? id : def.name; e.base = def.base; e.music = def.music; e.plays = def.plays; e.tabs = def.tabs; e.maxWidth = def.maxWidth; e.stageWidth = def.stageWidth; e.stageCenter = def.stageCenter;
+            e.id = id; e.name = def.name.empty() ? id : def.name; e.base = def.base; e.music = def.music; e.plays = def.plays; e.tabs = def.tabs; e.maxWidth = def.maxWidth; e.minWidth = def.minWidth; e.spawnFloor = def.spawnFloor; e.stageWidth = def.stageWidth; e.stageCenter = def.stageCenter; e.spawns = def.spawns; e.noFloor = def.noFloor; e.noArcade = def.noArcade; e.platAlways = def.platAlways; e.cueStart = def.cueStart; e.cueLoop = def.cueLoop; e.camRise = def.camRise;
             e.floors = def.fbOn; e.cycle = def.cycle; e.cycleList = def.cycleList;
             e.traits = drset::StageTraits(id, text);   // (Danger Room filters)
             e.floorN = def.fbOn && !def.cycle ? def.fbFloors + 1 : 1;
@@ -3737,6 +3862,7 @@ void LoadBuiltinPlays() {
 }
 }  // namespace
 
+float GfxRed() { return std::max(0.f, std::min(1.f, g_fxf.gfxRed)); }   // (the rebuilt Final Stage's red cave, 2026-12-26)
 float GfxScale() { return std::max(0.f, std::min(1.f, g_fxf.gfxAmt)); }   // (the "gfx" trigger effects: BuildFx)
 
 int BuiltinPlays(int stageId) { return stageId >= 0 && stageId < 0x20 ? int(g_builtinPlays[stageId]) : kPlaysBoth; }
@@ -3757,25 +3883,61 @@ std::string MatchMusic() {
     for (const Entry& e : g_list) if (e.id == id) return e.music;
     return "";
 }
-bool LiveLimits(float* mw, float* sw, float* sc) {
+bool LiveLimits(float* mw, float* sw, float* sc, float* nw, bool* rise) {
     if (!g_liveSet || MatchStage().empty()) return false;
-    *mw = g_liveMaxW; *sw = g_liveStageW; if (sc) *sc = g_liveStageC;
+    *mw = g_liveMaxW; *sw = g_liveStageW; if (sc) *sc = g_liveStageC; if (nw) *nw = g_liveMinW; if (rise) *rise = g_liveRise;
     return true;
 }
+std::string ShownStage();   // the match stage, in the Danger Room the one it shows now
+void HoloFloorShow(float y, const float* spans, int n, float leftMs) {
+    n = n < 0 ? 0 : n > 32 ? 32 : n;
+    g_hf.y = y; g_hf.left = leftMs;
+    if (n) memcpy(g_hf.span, spans, sizeof(float) * 2 * size_t(n));
+    InterlockedExchange(&g_hf.n, n);
+}
 float MatchStageWidth() {
-    std::string id = MatchStage();
+    std::string id = ShownStage();
     if (id.empty()) return 0.f;
     for (const Entry& e : g_list) if (e.id == id) return e.stageWidth;
     return 0.f;
 }
+// The floor the heroes are on, or fall to (1 = the first; PublishPlatforms, ResetRound).
+int g_pubFloor[4] = {1, 1, 1, 1};
+int MatchSpawnsOf(float* xy, int max, int floor) {
+    std::string id = ShownStage();
+    if (id.empty()) return 0;
+    for (const Entry& e : g_list) if (e.id == id) {
+        // points with a floor of their own count there only, the others then on floor 1; no floors given: all of them everywhere
+        bool any = false; int n = 0;
+        for (uint8_t f : e.spawnFloor) any |= f != 0;
+        for (size_t k = 0; 2 * k + 1 < e.spawns.size() && n < max; k++) {
+            if (any && (k < e.spawnFloor.size() && e.spawnFloor[k] ? int(e.spawnFloor[k]) : 1) != floor) continue;
+            xy[2 * n] = e.spawns[2 * k]; xy[2 * n + 1] = e.spawns[2 * k + 1]; n++;
+        }
+        return n;
+    }
+    return 0;
+}
+int MatchSpawns(float* xy, int max) { return MatchSpawnsOf(xy, max, g_pubFloor[t_key & 3]); }
 float MatchStageCenter() {
-    std::string id = MatchStage();
+    std::string id = ShownStage();
     if (id.empty()) return 0.f;
     for (const Entry& e : g_list) if (e.id == id) return e.stageCenter;
     return 0.f;
 }
+bool MatchCameraRise() {
+    std::string id = ShownStage();
+    if (!id.empty()) for (const Entry& e : g_list) if (e.id == id) return e.camRise;
+    return false;
+}
+float MatchMinWidth() {
+    std::string id = ShownStage();
+    if (id.empty()) return 0.f;
+    for (const Entry& e : g_list) if (e.id == id) return e.minWidth;
+    return 0.f;
+}
 float MatchMaxWidth() {
-    std::string id = MatchStage();
+    std::string id = ShownStage();
     if (id.empty()) return 0.f;
     for (const Entry& e : g_list) if (e.id == id) return e.maxWidth;
     return 0.f;
@@ -3901,6 +4063,7 @@ void FireTrig(const DrawStage& d, int i, double at, const char* why) {
     if (!strcmp(why, "knockdown")) Cell().fireX[i] = LandingX();   // ("atLanding" layers come up under that fighter)
     const TrigDef& t = d.trig[size_t(i)];
     Logf("customstage: trigger %d \"%s\" fired (%s)", i + 1, t.name.c_str(), why);
+    if (t.when == 1 || (t.when == 5 && !t.every)) music::NoteCue(t.name.c_str());
     if (t.pick.empty()) return;
     // "pick": a random member of that group, never the member fired last (the arcade's Danger Room never "changes" to
     // the scene it shows); right after a round's re-arm nothing has fired, so any member
@@ -3914,10 +4077,15 @@ void FireTrig(const DrawStage& d, int i, double at, const char* why) {
     if (d.trig[size_t(j)].pick.empty()) FireTrig(d, j, at, "picked");
     else { Cell().fire[j] = at; Logf("customstage: trigger %d \"%s\" fired (picked)", j + 1, d.trig[size_t(j)].name.c_str()); }
 }
+// Floor n (1 = the first) has no ground: "noFloor", with a breaking floor only from "noFloorFrom" on. Hero Clash only.
+bool VoidFloor(const DrawStage& d, int n) {
+    return d.noFloor && (!d.fbOn || (d.noFloorFrom > 0 && n >= d.noFloorFrom)) && selgame::HeroClash() && !selgame::ArcadeLaunch();
+}
 // The breaking floor's round state (game thread; Cell().fbFloor / Cell().fbFalling / Cell().fbYp for the draw thread).
 struct FloorRun {
     int hits = 0; double lastHit = -1e9; bool pending = false; double pendingAt = 0, fallAt = 0, landAt = 0; bool lastLand = false;   // landAt: no fall (below): when "Floor landed" comes
     uint32_t stood = 0;   // heroes (bits) that were on the floor during this fall (ReadFall)
+    float deck = 0.f;     // the fall goes to a floor without ground ("noFloorFrom"): its boxes' height, else 0
     int floor = 0; bool falling = false, settle = false; float yp = 0.f, lift = 1.f;   // now (RunFloorBreakNow); settle: the camera's ease to the floor
     LONG pubFloor = 0, pubFalling = 0; float pubYp = 0.f, pubLift = 1.f;       // what the draw thread gets next frame
 } g_fbrs[kKeys];
@@ -3981,7 +4149,7 @@ void FloorReset() {
 // The heroes for the floor: the lowest living one's y (the camera follows it down; the ones above catch up - TheSplitScreenGuy 2026-12-13), and whether one lies on the floor (+0x05 = 3: hit, y 0).
 // (TheSplitScreenGuy 2026-12-23, Mutant Hunting: "it snapped to the next floor") stood: heroes seen on the floor since the break -
 // one the game held on the ground (hit, thrown) and that then jumps is not falling: the camera must not drop to it.
-bool ReadFall(float* maxY, bool* lying, int* ground = nullptr, uint32_t* stood = nullptr) {
+bool ReadFall(float* maxY, bool* lying, int* ground = nullptr, uint32_t* stood = nullptr, bool deck = false) {   // (deck: heights above the box under each)
     __try {
         const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
         if (!st) return false;
@@ -3992,7 +4160,8 @@ bool ReadFall(float* maxY, bool* lying, int* ground = nullptr, uint32_t* stood =
         for (int i = 0; i < 6; i++) {
             const uintptr_t r = st + 0x3DB8 + size_t(i) * 0x738;
             if (!*reinterpret_cast<uint8_t*>(r) || *reinterpret_cast<uint16_t*>(r + 0x578) == 0) continue;
-            const float y = *reinterpret_cast<float*>(r + 0x54);
+            float y = *reinterpret_cast<float*>(r + 0x54);
+            if (deck) y -= PartyFallGround(*reinterpret_cast<float*>(r + 0x50), y);
             if (stood && y <= 0.5f) *stood |= 1u << i;
             if (y > 0.5f) { if (!stood || !(*stood >> i & 1)) *maxY = std::min(*maxY, y); }   // (in the air: one the game holds on the ground - hit, thrown - is no fall)
             else if (ground) ++*ground;
@@ -4077,13 +4246,15 @@ void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
         float y = 0; bool lying = false;
         int ground = 0; bool air = true;
         if (R.settle) {
+            if (R.deck > 0.f) PartyFallDrive(3, 0.f);
             // (TheSplitScreenGuy 2026-12-17: "no instant camera move to the next floor") the fall ended with the camera still above
             // the floor (a hero landed early, the timeout): it eases the rest of the way down, the stage with it
             R.yp = R.yp * 0.75f - 2.f;
             if (R.yp < 0.f) R.yp = 0.f;
         } else {
             PartyFallDrive(2, d.fbGrav);   // (the smooth fall: heroes moved per drawn frame - 2026-12-17)
-            if (ReadFall(&y, &lying, &ground, &R.stood)) { air = y < 1e8f; if (air) R.yp = std::min(R.yp, y); }
+            // (onto a deck: the camera comes the deck's height further down than the heroes, over the whole fall: no jump at either end)
+            if (ReadFall(&y, &lying, &ground, &R.stood, R.deck > 0.f)) { air = y < 1e8f; if (air) R.yp = std::min(R.yp, R.deck > 0.f ? y * R.lift / (R.lift - R.deck) : y); }
         }
         if (FallTrace()) TraceFall(R.yp, now - R.fallAt);
         // landed: nobody in the air any more, the lowest down, or the lowest near the floor and one more on it
@@ -4102,6 +4273,7 @@ void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
         } else { PartySetFallCam(R.yp); if (!R.settle) PartyFallGravity(d.fbGrav); }
         return;
     }
+    if (R.deck > 0.f && R.fallAt > 0 && now - R.fallAt < 9000.0) PartyFallDrive(3, 0.f);   // (who is still in the air)
     if (R.landAt > 0 && now >= R.landAt) {   // (TheSplitScreenGuy 2026-12-16: outside Hero Clash nobody falls, but the landing's effects still play)
         R.landAt = 0;
         snprintf(nm, sizeof(nm), "Floor landed %d", R.floor + 1);
@@ -4113,10 +4285,19 @@ void RunFloorBreakNow(const DrawStage& d, bool land, double now) {
         const bool ok = ReadFall(&y, &lying);
         if (ok && (!lying || now - R.pendingAt > d.fbWait * 1000.0)) {
             R.pending = false;
-            if (PartyFloorLift(d.fbLift)) {
-                R.lift = d.fbLift; R.yp = d.fbLift; R.falling = 1; R.fallAt = now; R.stood = 0;
-                PartySetFallCam(d.fbLift); PartyFallDrive(1, d.fbGrav); PartyFallGravity(d.fbGrav);
-                Logf("customstage: the floor breaks (floor %d -> %d): heroes lifted %.0f", R.floor + 1, R.floor + 2, d.fbLift);
+            R.deck = 0.f;
+            if (VoidFloor(d, R.floor + 2)) {
+                float sp[64]; const int n = customstage::MatchSpawnsOf(sp, 32, R.floor + 2);
+                R.deck = 240.f;
+                for (int k = 0; k < n; k++) R.deck = k ? std::min(R.deck, sp[2 * k + 1]) : sp[1];
+                R.deck = std::max(1.f, R.deck);
+                PartyFallDeck(R.deck);
+            }
+            const float up = d.fbLift + R.deck;
+            if (PartyFloorLift(up)) {
+                R.lift = up; R.yp = up; R.falling = 1; R.fallAt = now; R.stood = 0;
+                PartySetFallCam(up); PartyFallDrive(1, d.fbGrav); PartyFallGravity(d.fbGrav);
+                Logf("customstage: the floor breaks (floor %d -> %d): heroes lifted %.0f", R.floor + 1, R.floor + 2, up);
             } else {   // (no fall possible - camera hook refused / online: the next floor at once; regular matches fall too since 2026-12-16)
                 R.floor = R.floor + 1;
                 R.landAt = now + 120.0;   // (after "Floor break": later triggers win, as with a fall)
@@ -4147,8 +4328,10 @@ void RunFloorBreak(const DrawStage& d, bool land, double now) {
     R.pubFloor = R.floor; R.pubFalling = R.falling ? 1 : 0; R.pubYp = R.yp; R.pubLift = R.lift;
 }
 void ResetRound(bool armed) {
+    music::RoundReset();
     for (volatile double& f : Cell().fire) f = -1.0;   // (first: FloorReset may mark the skipped floors' triggers fired)
     FloorReset();
+    customstage::g_pubFloor[t_key & 3] = int(Cell().fbFloor) + 1;
     Run().armed = armed; Run().roundMs = -1; Run().kos = Run().hypers = 0; Run().fight = 0.f; Run().ended = false;
     for (double& r : Run().nextRand) r = 0;
     for (int& h : Run().nearHyp) h = 0;
@@ -4158,46 +4341,226 @@ void ResetRound(bool armed) {
 // 2026-12-16 opt-ins: floorBreak "movePlatforms" (they move up with the floors by drop x "dropRate"; none while the
 // fighters fall) and switching ("platformOff" = starts off; a fired trigger's layer effect "solid": true / false from its
 // delay on, the last one to start wins).
+// "boxesMove": where a layer's boxes are now. `L` is a copy with the fired triggers' play / anim / dx / dy / scale on it (as
+// BuildFx, which works for the draw thread); Map takes a point of the layer as placed (world units) to where it is drawn now
+// and gives the size factor. The box itself stays level: it follows a turning layer's place, not its angle.
+struct BoxMove {
+    bool mesh = false; M34 D{}; float z = 0;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0, my = 0, f = 1, ca = 1, sa = 0;
+    void Map(float& x, float& y) const {
+        if (mesh) {
+            const float* a = D.a; const float nx = a[0] * x + a[1] * y + a[2] * z + a[3], ny = a[4] * x + a[5] * y + a[6] * z + a[7];
+            x = nx; y = ny; return;
+        }
+        const float dx = (x - x0) * f, dy = (y - y0) * f - my;   // (a picture turns round its middle, my above its bottom edge)
+        x = x1 + dx * ca - dy * sa; y = y1 + my + dx * sa + dy * ca;
+    }
+};
+void TriggerPose(const DrawStage& d, const Fired* fired, int nf, double now, DrawLayer& L) {
+    for (int q = 0; q < nf; q++) for (const FxDef& f : d.trig[size_t(fired[q].t)].fx) {
+        const double age = now - fired[q].at, t0 = fired[q].at + f.delay;
+        if (f.kind != 0 || age < f.delay) continue;
+        const float e = Env(f, age), fs = f.has & kFScale ? 1.f + (f.scale - 1.f) * e : 1.f;
+        const float fx = f.has & kFDx ? f.dx * kUnitsPerTexel * e : 0.f, fy = f.has & kFDy ? f.dy * kUnitsPerTexel * e : 0.f;
+        for (int src : f.srcs) {
+            if (src == L.src) {
+                if (f.play) L.t0 = t0;
+                if (L.atLanding && Cell().fireX[fired[q].t] < 1e8f) L.x += Cell().fireX[fired[q].t];
+                if (!f.anim.empty() && L.anims) for (const AnimDef& A : *L.anims)
+                    if (A.name == f.anim) { L.pose.keys = A.keys; L.pose.loop = A.loop; L.once = A.once; L.t0 = t0; break; }
+                L.scale *= fs; L.x += fx; L.y += fy; L.pose.fs *= fs; L.pose.fx += fx; L.pose.fy += fy;
+            }
+            for (MPose& p : L.chain) if (p.src == src) {
+                if (f.play) p.t0 = t0;
+                if (!f.anim.empty()) for (int s = 0; s < 2; s++) for (const DrawLayer& P : s ? d.front : d.back)
+                    if (P.src == src && P.anims) for (const AnimDef& A : *P.anims)
+                        if (A.name == f.anim) { p.keys = A.keys; p.loop = A.loop; p.once = A.once; p.t0 = t0; break; }
+                p.fs *= fs; p.fx += fx; p.fy += fy;
+            }
+        }
+    }
+}
+BoxMove MoveOf(const DrawStage& d, const DrawLayer& base, const Fired* fired, int nf) {
+    const double now = NowMs();
+    DrawLayer L = base;
+    TriggerPose(d, fired, nf, now, L);
+    BoxMove B;
+    if (L.mesh) {
+        const M34 M0 = PoseMat(base.pose, 0.0, true), W = ModelWorld(L, ModelTime(L));
+        B.mesh = true; B.D = MulM(W, InvM(M0)); B.z = M0.a[11];
+        const float n0 = std::sqrt(M0.a[0] * M0.a[0] + M0.a[4] * M0.a[4] + M0.a[8] * M0.a[8]);
+        if (n0 > 1e-6f) B.f = std::sqrt(W.a[0] * W.a[0] + W.a[4] * W.a[4] + W.a[8] * W.a[8]) / n0;
+        return B;
+    }
+    const float k = (kCamDist - LayerZ(L.depth)) / kCamDist;   // (as EmitLayerIn)
+    float kx = L.x, ky = L.y, ks = L.scale;
+    if (!L.pose.keys.empty()) {
+        double tk = std::max(0.0, now - AnimStart(L)) / 1000.0;
+        if (L.once) tk = std::min(tk, double(L.pose.keys.back().t) - 1e-4);
+        float v[7]; SampleKeys(L.pose, tk, v); kx = v[0] + L.pose.fx; ky = v[1] + L.pose.fy; ks = v[6] * L.pose.fs;
+    }
+    const float upt = kUnitsPerTexel * ks * k, w = L.wTex * upt * L.sx, h = L.hTex * upt * L.sy, pitch = w + L.gapX * upt * L.sx;
+    float ox = 0, oy = 0;
+    if (L.scrollX != 0.f && w > 1.f) ox = float(std::fmod(L.scrollX * kUnitsPerTexel * k * now / 1000.0, double(pitch)));
+    if (L.scrollY != 0.f && h > 1.f) oy = float(std::fmod(L.scrollY * kUnitsPerTexel * k * now / 1000.0, double(h)));
+    if (L.bob != 0.f) oy += float(L.bob * kUnitsPerTexel * k * BobAt(L, now));
+    const double deg = L.spin != 0.f ? std::fmod(double(L.spin) * now / 1000.0, 360.0) : 0.0;
+    B.ca = float(std::cos(deg * 0.017453292519943295)); B.sa = float(std::sin(deg * 0.017453292519943295));
+    B.x0 = base.x * k; B.y0 = base.y * k; B.x1 = kx * k + ox; B.y1 = ky * k + oy; B.my = h * 0.5f;
+    B.f = base.scale > 1e-6f ? ks / base.scale : 1.f;
+    return B;
+}
 void PublishPlatforms(const DrawStage* d) {
-    float p[3 * kMaxPlatforms]; int n = 0;
+    float p[3 * kMaxPlatforms] = {}; int n = 0;
+    struct Clock { bool on; Clock(const DrawStage* s) : on(s && s->moves) { if (on) { CellState& C = Cell(); C.movePub = C.moveNow; C.moveNow = NowMs(); t_now = C.moveNow; } } ~Clock() { if (on) t_now = 0; } } clock(d);
+    bool pm[kMaxPlatforms] = {}, bm[kMaxSolids] = {}, km[kMaxSolids] = {}, hm[kMaxSolids] = {};   // (which ones move)
+    int pid[kMaxPlatforms] = {}, bid[kMaxSolids] = {};
+    uint8_t sp[kMaxPlatforms] = {}, sb[kMaxSolids] = {}, sk[kMaxSolids] = {};   // "stickyEdges"
     const bool moving = d && d->fbOn && d->fbPlatforms;
-    const LONG floor = moving ? Cell().fbFloor : 0;
-    const bool falling = moving && Cell().fbFalling;
+    // (falling onto a floor without ground: its boxes are there from the start of the fall, the heroes land on them)
+    const bool toVoid = moving && Cell().fbFalling && VoidFloor(*d, int(Cell().fbFloor) + 2);
+    const LONG floor = moving ? Cell().fbFloor + (toVoid ? 1 : 0) : 0;
+    const bool falling = moving && Cell().fbFalling && !toVoid;
+    customstage::g_pubFloor[t_key & 3] = int(d && d->fbOn ? Cell().fbFloor + (toVoid ? 1 : 0) : 0) + 1;
     // switches: the solid effects of the fired triggers, in fire order
     Fired fired[kMaxTrig];
     const int nf = d && !d->trig.empty() ? FiredNow(*d, fired) : 0;
     const double now = nf ? NowMs() : 0.0;
-    auto solidNow = [&](const DrawLayer& L) {
+    auto solidAt = [&](const DrawLayer& L, double when) {
         bool on = !L.platformOff;
         double last = -1.0;
         for (int q = 0; q < nf; q++)
             for (const FxDef& f : d->trig[size_t(fired[q].t)].fx) {
                 if (f.kind != 0 || f.solid < 0) continue;
                 const double at = fired[q].at + f.delay;
-                if (at > now || at < last) continue;
+                if (at > when || at < last) continue;
                 for (int src : f.srcs) if (src == L.src) { on = f.solid == 1; last = at; break; }
             }
         return on;
     };
-    if (d && !PlatformsHidden() && !falling) for (int s = 0; s < 2; s++) for (const DrawLayer& L : s ? d->front : d->back) {
-        if (!L.platform || L.mesh || n >= kMaxPlatforms) continue;
+    auto solidNow = [&](const DrawLayer& L) { return solidAt(L, now); };
+    // (2026-12-28, the train stage: all six CPU heroes stayed on the train that left. A trigger that has fired and switches the floor
+    // off after its delay: known this long before)
+    auto leaving = [&](const DrawLayer& L) { return nf > 0 && !solidAt(L, now + 6000.0); };
+    uint8_t gp[kMaxPlatforms] = {}, gb[kMaxSolids] = {};
+    if (d && !falling) for (int s = 0; s < 2; s++) for (const DrawLayer& L : s ? d->front : d->back) {
+        if (!L.platform || L.mesh || n >= kMaxPlatforms || PlatformsHidden(L.platAlways)) continue;
         if (!solidNow(L)) continue;
         const float z = LayerZ(L.depth), k = (kCamDist - z) / kCamDist, upt = kUnitsPerTexel * L.scale * k;
+        sp[n] = uint8_t((L.sticky ? 1 : 0) | (L.noDrop ? 2 : 0));
         const float w = L.wTex * upt * L.sx, cx = L.x * k;
         const float dy = moving ? d->fbDrop * L.dropRate * float(floor) : 0.f;   // (BuildFx: L.y += this; world = x k)
         p[3 * n] = cx - w * 0.5f; p[3 * n + 1] = cx + w * 0.5f;
         p[3 * n + 2] = (L.y + dy) * k + std::max(0.f, L.hTex - L.platformTop) * upt * L.sy;
+        pid[n] = L.src << 8 | 255; gp[n] = leaving(L);
+        if (L.boxesMove) {
+            const BoxMove mv = MoveOf(*d, L, fired, nf);
+            float mx = cx, my = p[3 * n + 2] - dy * k; mv.Map(mx, my);
+            p[3 * n] = mx - w * 0.5f * mv.f; p[3 * n + 1] = mx + w * 0.5f * mv.f; p[3 * n + 2] = my + dy * k; pm[n] = true;
+        }
         n++;
     }
     // log the set when it changes (a new stage, a floor, a switch)
     static const DrawStage* logged = nullptr;
     static float last[3 * kMaxPlatforms]; static int lastN = -1;
-    if (d && (d != logged || n != lastN || memcmp(p, last, sizeof(float) * 3 * size_t(n)) != 0)) {
+    const auto news = [](const float* a, const float* b, int stride, int cnt, const bool* moves) { for (int i = 0; i < cnt; i++) if (!moves[i] && memcmp(a + stride * i, b + stride * i, sizeof(float) * size_t(stride)) != 0) return true; return false; };   // (a moving one's place isn't news)
+    if (d && (d != logged || n != lastN || news(p, last, 3, n, pm))) {
         logged = d; lastN = n; memcpy(last, p, sizeof(float) * 3 * size_t(n));
         Logf("customstage: %d platform(s)%s%s", n, moving ? " on floor " : "", moving ? std::to_string(floor + 1).c_str() : "");
-        for (int i = 0; i < n; i++) Logf("customstage: platform %d: x %.0f..%.0f, surface y %.0f", i + 1, p[3 * i], p[3 * i + 1], p[3 * i + 2]);
+        for (int i = 0; i < n; i++) Logf("customstage: platform %d: x %.0f..%.0f, surface y %.0f%s", i + 1, p[3 * i], p[3 * i + 1], p[3 * i + 2], pm[i] ? ", moves with its layer" : "");
+    }
+    // Solid boxes ("colliders", 2026-12-26), on any layer, picture or model; where the layer stands in the stage (its own
+    // motion only moves them with "boxesMove"). Hero Clash only, not in Arcade; a platform layer's go with the PLATFORMS setting.
+    float b[5 * kMaxSolids] = {}, kb[5 * kMaxSolids] = {}, hb[8 * kMaxSolids] = {}; int nb = 0, nk = 0, nh = 0;   // (kb: the kill boxes among them)
+    if (d && selgame::HeroClash() && !selgame::ArcadeLaunch() && !falling) for (int s = 0; s < 2; s++) for (const DrawLayer& L : s ? d->front : d->back) {
+        if (L.solids.empty() || (L.platform && PlatformsHidden(L.platAlways)) || !solidNow(L)) continue;
+        float ox, oy, sx, sy;
+        BoxMove mv; bool mvSet = false;
+        const float drop = moving && (!L.mesh || d->fbModels) ? d->fbDrop * L.dropRate * float(floor) * (L.mesh ? 1.f : (kCamDist - LayerZ(L.depth)) / kCamDist) : 0.f;   // (in oy)
+        if (L.mesh) {
+            const M34 M = PoseMat(L.pose, 0.0, true);
+            const float* A = M.a;
+            ox = A[3]; oy = A[7] + (moving && d->fbModels ? d->fbDrop * L.dropRate * float(floor) : 0.f);
+            sx = std::sqrt(A[0] * A[0] + A[4] * A[4] + A[8] * A[8]) * L.msx; sy = std::sqrt(A[1] * A[1] + A[5] * A[5] + A[9] * A[9]) * L.msy;
+        } else {
+            const float k = (kCamDist - LayerZ(L.depth)) / kCamDist, upt = kUnitsPerTexel * L.scale * k;
+            ox = L.x * k; oy = (L.y + (moving ? d->fbDrop * L.dropRate * float(floor) : 0.f)) * k; sx = upt * L.sx; sy = upt * L.sy;
+        }
+        for (const LayerDef::Box& B : L.solids) {
+            if (moving && oy + (B.y + B.h) * sy < -1000.f) continue;   // (a lower floor's)
+            int& cnt = B.kind == 1 ? nk : B.kind == 2 ? nh : nb;
+            if (cnt >= kMaxSolids) continue;
+            if (B.kind < 2) (B.kind ? sk : sb)[cnt] = L.sticky;
+            float* q = B.kind == 1 ? kb + 5 * cnt : B.kind == 2 ? hb + 8 * cnt : b + 5 * cnt;
+            cnt++;
+            if (B.kind == 2) { q[5] = B.dmg; q[6] = B.push; q[7] = B.lift; }
+            q[0] = ox + B.x * sx; q[1] = q[0] + B.w * sx; q[2] = oy + B.y * sy; q[3] = q[2] + B.h * sy; q[4] = B.rise * sy / (B.w * sx);
+            if (B.kind == 0) { bid[cnt - 1] = L.src << 8 | int(&B - L.solids.data()); gb[cnt - 1] = leaving(L); }
+            if (L.boxesMove) {
+                if (!mvSet) { mv = MoveOf(*d, L, fired, nf); mvSet = true; }
+                float cx = (q[0] + q[1]) * 0.5f, cy = (q[2] + q[3]) * 0.5f - drop; const float hw = (q[1] - q[0]) * 0.5f * mv.f, hh = (q[3] - q[2]) * 0.5f * mv.f;
+                mv.Map(cx, cy); cy += drop;
+                q[0] = cx - hw; q[1] = cx + hw; q[2] = cy - hh; q[3] = cy + hh; (B.kind == 1 ? km : B.kind == 2 ? hm : bm)[cnt - 1] = true;
+            }
+        }
+    }
+    static float lastB[5 * kMaxSolids]; static int lastNb = 0;
+    if (nb != lastNb || news(b, lastB, 5, nb, bm)) {
+        lastNb = nb; memcpy(lastB, b, sizeof(float) * 5 * size_t(nb));
+        Logf("customstage: %d solid box(es)", nb);
+        for (int i = 0; i < nb; i++) Logf("customstage: solid %d: x %.0f..%.0f, y %.0f..%.0f%s", i + 1, b[5 * i], b[5 * i + 1], b[5 * i + 2], b[5 * i + 3], b[5 * i + 4] != 0.f ? (", slope " + std::to_string(b[5 * i + 4])).c_str() : "");
+    }
+    {   // how far each floor went since the last frame: who stands on it goes along
+        constexpr int kAll = kMaxPlatforms + kMaxSolids;
+        struct Fl { int id; float x, y; };
+        static Fl was[kAll]; static int nWas = 0; static double wasAt = 0; static const DrawStage* wasD = nullptr;
+        Fl is[kAll]; int ni = 0;
+        for (int i = 0; i < n; i++) is[ni++] = {pid[i], (p[3 * i] + p[3 * i + 1]) * 0.5f, p[3 * i + 2]};
+        for (int i = 0; i < nb; i++) is[ni++] = {bid[i], (b[5 * i] + b[5 * i + 1]) * 0.5f, b[5 * i + 3]};
+        float od[2 * kAll] = {}, nd[2 * kAll] = {};
+        const double at = NowMs();
+        if (d && d->moves && d == wasD) for (int i = 0; i < nWas; i++) for (int q = 0; q < ni; q++) {
+            if (was[i].id != is[q].id) continue;
+            const bool mv = q < n ? pm[q] : bm[q - n];
+            const float dx = is[q].x - was[i].x, dy = is[q].y - was[i].y;
+            if (mv && (at - wasAt > 100.0 || (std::fabs(dx) < 120.f && std::fabs(dy) < 120.f))) { od[2 * i] = nd[2 * q] = dx; od[2 * i + 1] = nd[2 * q + 1] = dy; }   // (further in one frame: its loop began again; after a pause: any way)
+            break;
+        }
+        PartyMoveFloors(od, nWas, nd, ni);
+        memcpy(was, is, sizeof(Fl) * size_t(ni)); nWas = ni; wasAt = at; wasD = d;
     }
     PartySetPlatforms(p, n);
+    PartySetSolids(b, nb);
+    uint8_t go[kMaxPlatforms + kMaxSolids] = {}; memcpy(go, gp, size_t(n)); memcpy(go + n, gb, size_t(nb));
+    PartySetLeaving(go, n + nb);
+    const bool noFloor = d && VoidFloor(*d, customstage::g_pubFloor[t_key & 3]);
+    static float lastK[5 * kMaxSolids]; static int lastNk = 0; static bool lastNo = false;
+    if (nk != lastNk || noFloor != lastNo || news(kb, lastK, 5, nk, km)) {
+        lastNk = nk; lastNo = noFloor; memcpy(lastK, kb, sizeof(float) * 5 * size_t(nk));
+        Logf("customstage: %d kill box(es)%s", nk, noFloor ? ", no floor" : "");
+        for (int i = 0; i < nk; i++) Logf("customstage: kill box %d: x %.0f..%.0f, y %.0f..%.0f", i + 1, kb[5 * i], kb[5 * i + 1], kb[5 * i + 2], kb[5 * i + 3]);
+    }
+    PartySetKills(kb, nk, noFloor);
+    static float lastH[8 * kMaxSolids]; static int lastNh = 0;
+    bool newH = nh != lastNh;   // (a moving one's place isn't news)
+    for (int i = 0; i < nh && !newH; i++) newH = memcmp(hb + 8 * i + (hm[i] ? 5 : 0), lastH + 8 * i + (hm[i] ? 5 : 0), sizeof(float) * (hm[i] ? 3 : 8)) != 0;
+    if (newH) {
+        lastNh = nh; memcpy(lastH, hb, sizeof(float) * 8 * size_t(nh));
+        Logf("customstage: %d hurt box(es)", nh);
+        for (int i = 0; i < nh; i++) Logf("customstage: hurt box %d: x %.0f..%.0f, y %.0f..%.0f, damage %.0f %%, knockback %.0f, height %.0f%s", i + 1, hb[8 * i], hb[8 * i + 1], hb[8 * i + 2], hb[8 * i + 3], hb[8 * i + 5], hb[8 * i + 6], hb[8 * i + 7], hm[i] ? ", moves with its layer" : "");
+    }
+    PartySetHurts(hb, nh);
+    PartySetSticky(sp, n, sb, nb, sk, nk);
+    int ns = 0;
+    for (int i = 0; i < n; i++) ns += sp[i] & 1;
+    for (int i = 0; i < nb; i++) ns += sb[i];
+    for (int i = 0; i < nk; i++) ns += sk[i];
+    static int lastNs = 0;
+    if (ns != lastNs) { lastNs = ns; Logf("customstage: sticky edges on %d platform(s) / box(es)", ns); }
+    static std::string lastRoom;   // the stage the Danger Room showed
+    const std::string room = d && DangerRoomActive() ? d->id : std::string();
+    PartyHoloApply(!room.empty() && !lastRoom.empty() && room != lastRoom, d != nullptr);
+    if (d || !DangerRoomActive()) lastRoom = room;   // (nothing drawn while the next one loads)
 }
 void RunTriggers(const DrawStage* d, bool active) {
     TrigRun& R = Run();
@@ -4222,6 +4585,7 @@ void RunTriggers(const DrawStage* d, bool active) {
                 for (int i = 0; i < 6; i++) R.hp[i] = R.hp0[i] = s.hp[i];
                 R.lastHyper = s.hyp;
                 Logf("customstage: round started (timer %d): triggers running", s.timer);
+                music::RoundStarted();
             }
             if (R.roundMs >= 0) {
                 int newKo = 0, newHyper = 0;
@@ -4519,6 +4883,7 @@ std::string CycleNext() {
     return s;
 }
 std::string LoadId() { return g_cyc.showing.empty() ? MatchStage() : g_cyc.showing; }
+std::string ShownStage() { return DangerRoomActive() && !g_cyc.showing.empty() ? g_cyc.showing : MatchStage(); }
 bool DangerRoomActive() { return !g_cyc.match.empty() && !g_cyc.list.empty() && g_cyc.match == MatchStage(); }   // (music: songs change when one ends)
 void CycleTick(const DrawStage* d, bool fighting) {
     const std::string match = MatchStage();
@@ -4878,9 +5243,12 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
     if (!d) return false;
     g_spliceN = hyperbg::SplicedCount(slot);
     const double pr1 = g_prof.on ? QpcMs() : 0;
+    // Moving platforms: drawn where they were when the heroes in this picture stood on them, not where they are by now
+    if (d->moves) { const double at = Cell().movePub; if (NowMs() - at < 100.0) t_now = at; }
     const bool r = RewriteInner(d.get(), buf, bytes, count, out, outBytes, outCount);   // d stays alive for the call
     const double pr2 = g_prof.on ? QpcMs() : 0;
     PublishShadow(slot, r, d.get());
+    t_now = 0;
     if (g_prof.on) { g_prof.part[StageProf::kDraw] += pr1 - pr0; g_prof.part[StageProf::kInner] += pr2 - pr1; g_prof.part[StageProf::kShadow] += QpcMs() - pr2; }
     g_rfNow[slot] = r && d->rfAmt > 0.f ? Reflection{d->rfAmt, d->rfColor, d->rfFade, d->rfRipple, d->rfSquash} : Reflection{};
     if (r) {   // the fighters' tint (shaderfx: lapses once frames stop coming)
@@ -5025,6 +5393,7 @@ bool RewriteInner(const DrawStage* d, const uint8_t* buf, int bytes, int count, 
                     }
                     EmitFlash(out, n, *d, 0, cam[0]);
                     EmitHolo(out, n, *d, cam[0]);
+                    EmitHoloFloor(out, n, *d);
                 }
             } else if (kind == 6 && size == 0x18) {
                 // fog (r, g, b, a, start, end in view distance; Training: black from ~1 500): pushed far out
@@ -5211,7 +5580,7 @@ bool Api(bool get, bool post, const std::string& path, const std::string& body, 
     if (post && path.rfind("/api/cstage-test/", 0) == 0) {
         const std::string id = path.substr(17);
         if (!id.empty() && !ValidId(id)) { *status = 400; *out = "bad id"; return true; }
-        SetMatchStage(id);
+        SetMatchStage(id, false);
         *out = "ok";
         return true;
     }

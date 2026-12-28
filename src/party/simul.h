@@ -85,6 +85,7 @@ void RequestPairs(int matches);
 void SetSelectHooks(void (*splitStep)(int), void (*context)(int), void (*extras)(int));
 void RequestSelectSplit(int matches);
 bool SelectSplit();
+bool SelectCopyPending();   // the split's copy of match 1's select (for a final match) is still to be taken
 int LiveMatch();
 int FirstRunningCell();   // the first cell whose fight isn't finished yet (0 when none, or no split): stage triggers follow it
 // Round flow (select split): when every cell is done and both teams won at least one cell, followUp is

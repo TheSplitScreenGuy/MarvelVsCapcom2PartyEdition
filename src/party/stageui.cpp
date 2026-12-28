@@ -161,7 +161,7 @@ bool CustomAtlas(int tab, int start) {
     for (int c = 0; c < kCols * kRows; c++) {
         const size_t i = size_t(start + c);
         if (i >= list.size() || list[i].thumb.size() != size_t(kTW) * kTH) continue;
-        const auto& alt = noPlat ? list[i].thumbOff : list[i].thumbOn;
+        const auto& alt = noPlat && !list[i].platAlways ? list[i].thumbOff : list[i].thumbOn;   // ("platformsAlways": always pictured with them)
         const auto& th = alt.size() == size_t(kTW) * kTH ? alt : list[i].thumb;
         const int ox = (c % kCols) * kTW, oy = (c / kCols) * kTH;
         for (int y = 0; y < kTH; y++)
@@ -179,7 +179,7 @@ constexpr uint32_t kFloorTex = 0xFEE;
 void* g_fTexObj[vsel::kInstances] = {};
 std::string g_fKey[vsel::kInstances];
 bool FloorAtlas(const customstage::Entry& e, bool* own) {
-    const bool noPlat = !selgame::HeroClash() || !customstage::PlatformsOn();
+    const bool noPlat = !e.platAlways && (!selgame::HeroClash() || !customstage::PlatformsOn());
     const int k = vsel::Instance();
     const std::string key = e.id + "|" + std::to_string(customstage::ListGen()) + (noPlat ? "|n" : "|p");
     void* obj = gfx::EngineTexture(kFloorTex);
@@ -239,9 +239,11 @@ void DrawWaiting(float boost) {
     vsel::StageView v = vsel::Stage();
     if (!v.waiting) return;
     const float px = 3.f * (boost > 1.f ? 1.5f : 1.f);
-    const char* s = "MATCH 1 IS CHOOSING THE STAGE";
+    static const char* const kSteps[] = {"MATCH 1 IS CHOOSING THE STAGE", "MATCH 1 IS CHOOSING THE MUSIC",
+                                         "MATCH 1 IS SETTING UP THE DANGER ROOM"};
+    const char* s = kSteps[v.waitStep];
     const float w = TextW(s, px) + px * 12, h = px * 7 + px * 12;
-    const float x0 = (kAreaW - w) / 2.f, y0 = (kAreaH - h) / 2.f;
+    const float x0 = (kAreaW - w) / 2.f, y0 = kAreaH * 0.92f - h;   // low: the skin panels cover the middle
     Q(x0 - 3, y0 - 3, x0 + w + 3, y0 + h + 3, kGold);
     Q(x0, y0, x0 + w, y0 + h, kPanelBg);
     TC(kAreaW / 2.f, y0 + px * 6, s, px, 0xFFFFFFFF);
@@ -662,8 +664,8 @@ void Draw(float boost) {
         x += w + fpx * 2;
         T(x, fy + fpx * 2, "PLATFORMS", fpx, 0xFFFFFFFF);
         x += TextW("PLATFORMS", fpx) + fpx * 3;
-        const bool on = customstage::PlatformsOn();
-        Chip(x, fy, on ? "ON" : "OFF", fpx, on ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
+        const bool always = vsel::PlatformsAlwaysHere(), on = always || customstage::PlatformsOn();
+        Chip(x, fy, always ? "ALWAYS ON" : on ? "ON" : "OFF", fpx, on ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
     }
 
     // The floor panel over it all (TheSplitScreenGuy 2026-12-21): the picked floor-break stage's floors, A starts the match there.
@@ -725,8 +727,8 @@ void Draw(float boost) {
                 qx += w + fpx * 2;
                 T(qx, qy + fpx * 2, "PLATFORMS", fpx, 0xFFFFFFFF);
                 qx += TextW("PLATFORMS", fpx) + fpx * 3;
-                const bool pon = customstage::PlatformsOn();
-                Chip(qx, qy, pon ? "ON" : "OFF", fpx, pon ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
+                const bool always = vsel::PlatformsAlwaysHere(), pon = always || customstage::PlatformsOn();
+                Chip(qx, qy, always ? "ALWAYS ON" : pon ? "ON" : "OFF", fpx, pon ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
             }
         }
     }

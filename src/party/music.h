@@ -72,6 +72,14 @@ int Chosen();
 void SetEnabled(bool on);
 // Game thread, every MvC2 step: pause detection for the custom voice; inMatch = a fight is loaded.
 void Tick(bool inMatch);
+// A stage's own song tied to the round clock (stage.json "musicSync": [start, loop], seconds of the file; TheSplitScreenGuy 2026-12-27,
+// Tidebreak: "the song for that stage should have big moments around the times where the meteorites impact"). 0..start loops until
+// the round begins, then the song plays from start on (file time = start + round time) and, at its end, from loop on for ever. After
+// a pause it goes on where the round clock is (the stage triggers' clock runs on in the pause menu). file "" = no such song.
+void SetCue(const std::string& file, double start, double loop);
+void RoundStarted();          // the triggers' round clock started now (game thread; usually 0.01..0.5 s before the game asks for the song)
+void RoundReset();            // ... and is stopped until the next round
+void NoteCue(const char* what);   // log: where the song is and where the round clock is
 const char* VanillaDir();              // "nativeDX11x64\\sound\\bgm\\mvc2\\wav" (relative to the game)
 // Now playing (song banner at the start of a fight, TheSplitScreenGuy 2026-12-17, BlazBlue-style): NowSerial changes every time a
 // new song starts in a fight (the stage's own, a chosen or a random one, a Danger Room change); NowName / NowGame

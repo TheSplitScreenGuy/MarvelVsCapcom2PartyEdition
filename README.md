@@ -8,7 +8,7 @@ Marvel vs. Capcom 2 entry stays exactly as it was.
 
 > **You need your own copy of MARVEL vs. CAPCOM Fighting Collection on Steam.** This repository contains no game
 > files, and the mod does not include any. Everything it rebuilds (stages, sprites, music) comes from the copy of the
-> game on your own PC.
+> game on your own PC. (The screenshots in the editor's guide show the game running with the mod.)
 
 ## Features
 
@@ -44,9 +44,19 @@ Download the installer from the mod's official release page (GitHub Releases or 
 You can run the installer again at any time to add parts or to uninstall. Your skins, music and settings are never
 touched by an install.
 
+> **Uninstalling removes everything, your own work included:** the stages, skins, music, presets and settings you made
+> (every `party_*` folder and file in the game folder, and `party.ini`). It can't be undone, so copy what you want to
+> keep first.
+
 **Steam Deck / Linux**
 
-Run `MvC2PartySetup-SteamDeck` from Desktop Mode. It installs the same files as the Windows installer.
+1. In Desktop Mode, copy `MvC2PartySetup-SteamDeck` to the Deck and make it runnable: right-click it > **Properties** >
+   **Permissions** > tick **Is executable**.
+2. Double-click it, tick the parts you want and press **Install**. It installs the same files as the Windows installer.
+3. In Steam, right-click the game > **Properties** > **General** > **Launch Options** and enter exactly:
+   `WINEDLLOVERRIDES="dinput8=n,b" %command%`
+
+On the Deck, use the in-game editor (**F11**). The offline Party Editor (`party_editor.exe`) is for Windows only.
 
 The full guide, page by page, is built into the Party Editor (the **Guide** button).
 
@@ -101,8 +111,8 @@ Fighting Collection's folder. Tools that make backups write them to `backups\` i
 
 ## What's not in this repository
 
-- **Game files:** no game data, sprites, music or anything extracted from the game. The installer rebuilds what it
-  needs from your own copy.
+- **Game files:** no game data, sprites, music or anything extracted from the game, except what can be seen in the
+  screenshots of the editor's guide. The installer rebuilds what it needs from your own copy.
 - **The custom stages and their generator scripts:** these ship in the release installers only.
 - **Some artwork:** the Abyss boss winner pictures ship in the release installers only.
 
@@ -118,7 +128,8 @@ use, and fork it on GitHub to send pull requests. You may **not** re-upload the 
 modified versions, sell it, or reuse its assets without written permission. Stages, skins and other things you make
 with the editor are yours.
 
-See [LICENSE](LICENSE) for the full terms. The fonts in `src/installer/fonts` are under the SIL Open Font License.
+See [LICENSE](LICENSE) for the full terms. Parts made by others (fonts, decompression code, the Linux C library) keep
+their own licenses: see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 ## Disclaimer
 

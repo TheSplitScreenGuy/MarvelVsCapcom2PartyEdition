@@ -5,7 +5,7 @@
 //   {"version": 1, "presets": [{"name": "Floor breakers",
 //     "stages": {"mode": "auto" (every stage that passes, new ones join by themselves) | "list" (only "list", in its order),
 //                "list": [stage ids], "offTabs": ["X-MEN"], "off": [stage ids],
-//                "floor": 0 any / 1 only with floor breaks / 2 none, "favOnly": bool, "ledges" / "moving" / "sounds" / "events":
+//                "floor": 0 any / 1 only with floor breaks / 2 none, "favOnly": bool, "ledges" / "moving" / "sounds" / "events" / "voids":
 //                0 any / 1 only with / 2 only without, "size": 0 any / 1 big / 2 small,
 //                "order": 0 shuffled / 1 in order, "secs": as dangerroom.ini, "platforms": 0..2, "startFloor": 0 | 1},
 //     "music": {"offGames": [..], "off": [song files], "switch": 0 | 1, "favOnly": bool}}]}
@@ -161,6 +161,7 @@ constexpr int kIsMoving = 2;     // the whole scene travels (a ride, a train, a 
 constexpr int kHasSounds = 4;    // its own sounds
 constexpr int kHasEvents = 8;    // triggers with effects: things happen during the match
 constexpr int kIsSmall = 16;     // the camera can't zoom out all the way (maxWidth under 1700)
+constexpr int kHasVoid = 32;     // heroes can fall to their death in Hero Clash: no floor, or kill boxes (TheSplitScreenGuy 2026-12-26)
 inline int StageTraits(const std::string& id, const J& j) {
     int f = 0;
     if (id.rfind("decoded-river-raft", 0) == 0 || id.rfind("decoded-airship", 0) == 0) f |= kIsMoving;   // (their scenery is 3D models)
@@ -169,6 +170,8 @@ inline int StageTraits(const std::string& id, const J& j) {
         for (const J& l : ls->a) {
             if (!l.Flag("visible", true)) continue;
             if (l.Flag("platform", false)) f |= kHasLedges;
+            if (const J* bs = l.Get("colliders"); bs && bs->t == J::Arr)
+                for (const J& b : bs->a) if (b.t == J::Arr && b.a.size() > 5 && b.a[5].t == J::Num && b.a[5].n == 1) f |= kHasVoid;
             const J* ks = l.Get("keys");
             if (!ks || ks->t != J::Arr || ks->a.size() < 2 || !l.Text("model").empty()) continue;
             for (const char* ax : {"x", "y"}) {
@@ -186,6 +189,7 @@ inline int StageTraits(const std::string& id, const J& j) {
                 f |= kHasEvents;
                 for (const J& e : fs->a) if (e.Text("target") == "sound") f |= kHasSounds;
             }
+    if (j.Flag("noFloor", false)) f |= kHasVoid;
     const double mw = j.Dbl("maxWidth", 0);
     if (mw > 0 && mw < 1700) f |= kIsSmall;
     return f;

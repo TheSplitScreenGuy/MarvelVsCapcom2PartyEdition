@@ -13,6 +13,7 @@
 #include "stages.h"
 #include "music.h"
 #include "customstage.h"
+#include "simul.h"
 #include "drset.h"
 #include <algorithm>
 #include <string>
@@ -89,6 +90,9 @@ struct VState {
     Feeder f[2];
     uint32_t stepNo = 0, lastFeed[2] = {0, 0};
     bool preset = false;   // picks were preset (follow-up match): players' input is ignored
+    bool splitPreset = false;   // ... from ReplaySplit (Simultaneous rematch): this cell's own picks, the select is skipped
+    bool skipWait = false, fixPicks = false;   // ... its skip / its picks at the versus start are still to come
+    int skipFrames = 0, replaySpeed = -1;
     bool dupFix = false;   // a slot was entered as a placeholder: write the real picks at the versus start
     // Stage selector (StageView)
     struct {
@@ -135,6 +139,9 @@ int g_sizeOverride = 0;   // Simultaneous select split: picks per player (team s
 bool g_presetPending = false;
 int g_presetSize[2] = {1, 1};
 PresetPick g_presetPick[2][3] = {};
+// Simultaneous rematch: each cell's last picks (kept) and the ones the next split enters again (ReplaySplit).
+struct SplitPicks { bool ok = false; int size = 0; PresetPick pick[2][3] = {}; int assist[2][3] = {}; int speed = -1; };
+SplitPicks g_splitLast[kInstances], g_splitNext[kInstances];
 bool g_partyActive = false;   // SetPartyActive
 int g_stageMem[2] = {0, -1};   // stage selector index remembered for Versus / Training (-1 = the Training stage, -2 = a custom stage under MVC2)
 int g_lastStage = -1;          // stage id of the last party match that had a chosen stage (same-characters rematch)
@@ -712,7 +719,8 @@ bool PicksAhead(int side) {
 int g_splitStage = -1;
 bool SplitSelect() { return g_sizeOverride != 0; }
 // Stage, then music (TheSplitScreenGuy 2026-11-24): both chosen before the held last pick is released. Simultaneous cells
-// 2 / 3 only wait for cell 1's stage (one music for the whole game, chosen in cell 1).
+// 2 / 3 wait until cell 1 is through with all of it (one music for the whole game, chosen in cell 1). With only the stage
+// they started while cell 1 was still in the Danger Room / music screens, where B goes back (TheSplitScreenGuy 2026-12-26).
 bool StageWanted(int side) {
     bool done = g_s->stage.chosen && (g_s->music.chosen || (SplitSelect() && Instance() != 0));
     return StageAllowed() && !done && !PicksAhead(side ^ 1);
@@ -798,6 +806,7 @@ struct DrFilter { const char* label; const char* v[3]; int n; int drset::Setting
 const DrFilter kDrFilters[] = {
     {"ORDER", {"SHUFFLED", "ONE AFTER THE OTHER", ""}, 2, &drset::Settings::order},
     {"HERO CLASH PLATFORMS", {"ANY", "ONLY STAGES WITH THEM", "ONLY STAGES WITHOUT"}, 3, &drset::Settings::ledges},
+    {"VOID (DEADLY FALLS)", {"ANY", "ONLY WITH A VOID", "NO VOID"}, 3, &drset::Settings::voids},
     {"RIDES (MOVING STAGES)", {"ANY", "ONLY RIDES", "NO RIDES"}, 3, &drset::Settings::moving},
     {"STAGE SOUNDS", {"ANY", "ONLY WITH SOUNDS", "ONLY WITHOUT"}, 3, &drset::Settings::sounds},
     {"STAGE EVENTS", {"ANY", "ONLY WITH EVENTS", "ONLY WITHOUT"}, 3, &drset::Settings::events},
@@ -1470,7 +1479,7 @@ int ArcadeRandomStage(int pool, std::string* custom) {
     const auto& all = customstage::List();
     const bool clash = selgame::ArcadeBrawl();
     auto ok = [&](const customstage::Entry& e, int p) {
-        if (e.cycle || !customstage::PlaysIn(e.plays, clash)) return false;
+        if (e.cycle || e.noFloor || e.noArcade || !customstage::PlaysIn(e.plays, clash)) return false;   // (noFloor: collision boxes are off in Arcade, nothing to stand on)
         if (e.tabs & ((1ull << customstage::kTabDangerRoom) | (1ull << 9))) return false;   // DANGER ROOM, TEST tabs
         if (e.id.size() > 5 && e.id.compare(e.id.size() - 5, 5, "-test") == 0) return false;
         const bool mvc2 = (e.tabs & (1ull << customstage::kTabMvc2)) != 0;
@@ -1488,6 +1497,7 @@ int ArcadeRandomStage(int pool, std::string* custom) {
     if (bag.empty()) {
         static uint32_t seed = GetTickCount() * 2654435761u;
         bag = ids;
+        { int off = 0; for (const auto& e : all) off += e.noArcade; Logf("arcade: random stages: %d in the bag (%d stages say never in Arcade)", int(ids.size()), off); }
         for (size_t i = bag.size(); i > 1; i--) { seed = seed * 1103515245u + 12345u; std::swap(bag[i - 1], bag[(seed >> 16) % i]); }
         if (bag.size() > 1 && bag.back() == last) std::swap(bag.front(), bag.back());   // (taken from the back)
     }
@@ -1509,7 +1519,7 @@ bool ArcadeRebuiltStage(int base, std::string* custom) {
     const auto& all = customstage::List();
     const customstage::Entry* best = nullptr;
     for (const auto& e : all) {
-        if (e.base != base || e.cycle || !(e.tabs & (1ull << customstage::kTabMvc2))) continue;
+        if (e.base != base || e.cycle || e.noArcade || !(e.tabs & (1ull << customstage::kTabMvc2))) continue;
         if (e.id.size() > 5 && e.id.compare(e.id.size() - 5, 5, "-test") == 0) continue;
         if (!best || (e.id.rfind("decoded-", 0) == 0 && best->id.rfind("decoded-", 0) != 0)) best = &e;
     }
@@ -1581,6 +1591,7 @@ void StageUpdate() {
             if (!ok) g.tab = 0;
         }
         if (g.fpN <= 1 && (raw & input::kPadY) && selgame::HeroClash() && g.tab != customstage::kTabDangerRoom) {   // Hero Clash: platforms on / off (TheSplitScreenGuy 2026-12-13; not on the DANGER ROOM tab: its STAGES page has its own)
+            if (PlatformsAlwaysHere()) continue;   // (its platforms stay on: the footer says ALWAYS ON)
             customstage::SetPlatformsOn(!customstage::PlatformsOn());
             g.mover = p;
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
@@ -1635,6 +1646,7 @@ void StageUpdate() {
             else if (fire && (dirs & (game::kRight | game::kDown))) { g.fpSel = (g.fpSel + 1) % g.fpN; g.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Move); }
             if (raw & input::kPadB) { g.fpN = 0; g.mover = p; sndrep::PlaySelectSound(i, sndrep::SelectSound::Move); continue; }
             if ((raw & input::kPadY) && selgame::HeroClash() && g.fpTab != customstage::kTabDangerRoom) {   // platforms on / off here too (TheSplitScreenGuy 2026-12-21)
+                if (PlatformsAlwaysHere()) continue;
                 customstage::SetPlatformsOn(!customstage::PlatformsOn());
                 g.mover = p;
                 sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
@@ -2145,8 +2157,8 @@ void UpdateTeam(int side) {
         for (int s = 0; s < 3; s++) all &= g_v[Owner(side, s)].colorLocked;
         if (all && StageWanted(side)) {   // last team: the held confirm waits for the stage
             if (!SplitSelect() || Instance() == 0) { OpenStage(side); return; }
-            if (g_splitStage < 0) {       // another Simultaneous cell: wait for cell 1's choice
-                if (!g_s->stage.waiting) Logf("stage: cell %d waits for cell 1's stage", Instance() + 1);
+            if (g_splitStage < 0 || !g_states[0].music.chosen) {   // another Simultaneous cell: wait for cell 1's choices
+                if (!g_s->stage.waiting) Logf("stage: cell %d waits for cell 1's stage and music", Instance() + 1);
                 g_s->stage.waiting = true;
                 return;
             }
@@ -2354,6 +2366,7 @@ int g_presetSpeed = -1;        // game speed of the replayed match (select resul
 // neighbouring cells instead of the preset picks), so the picks are written once more right before the
 // versus game's sub-stage 0 (mode [2] = 2, [3] = 0) copies +0x6C0 / +0x655 / +0x6C1 of each slot into the
 // fighters and the match loader (FUN_14060D100 per fighter, sub-stage 5) loads them.
+int ReplaySpeed() { return g_s->splitPreset ? g_s->replaySpeed : g_presetSpeed; }
 void WritePicks(uintptr_t st, bool speed) {
     for (int s = 0; s < 2; s++)
         for (int k = 0; k < 3; k++) {
@@ -2366,7 +2379,7 @@ void WritePicks(uintptr_t st, bool speed) {
             // Game speed (Normal / Turbo 1 / Turbo 2), chosen with the select: the versus game's start copies
             // a side record's +0x656 into mode +0x89, which sets the fight's extra steps (team +0x50 / 0x51).
             // A skipped select left it 0 (TheSplitScreenGuy: the rematch felt slower).
-            if (speed && g_presetSpeed >= 0) *Ptr<uint8_t>(rec + 0x656) = static_cast<uint8_t>(g_presetSpeed);
+            if (speed && ReplaySpeed() >= 0) *Ptr<uint8_t>(rec + 0x656) = static_cast<uint8_t>(ReplaySpeed());
         }
 }
 // speed = false: a normal select with duplicate characters (the game set the speed itself).
@@ -2378,8 +2391,8 @@ bool TryFixPicks(bool speed = true) {
         WritePicks(st, speed);
         // Also the speed itself: sub-stage 0 only copies +0x656 to mode +0x89 when mode +0x49 > 3; normally
         // the select's wrap-up (skipped here) has set it.
-        if (speed && g_presetSpeed >= 0) mb[0x89] = static_cast<uint8_t>(g_presetSpeed);
-        if (speed) Logf("select: skipped select's picks written for the match load (speed %d)", g_presetSpeed);
+        if (speed && ReplaySpeed() >= 0) mb[0x89] = static_cast<uint8_t>(ReplaySpeed());
+        if (speed) Logf("select: skipped select's picks written for the match load (speed %d, instance %d)", ReplaySpeed(), Instance());
         else Logf("select: picks with duplicate characters written for the match load");
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -2495,14 +2508,14 @@ bool TrySkipSelect() {
             g_team[s].phase = Phase::Done;
         }
         *Ptr<uint32_t>(st + 0x33A04) = static_cast<uint32_t>(mb[0x84] | mb[0x85]);
-        g_skipFixPicks = true;
+        (g_s->splitPreset ? g_s->fixPicks : g_skipFixPicks) = true;
         // Same characters, same stage: the last party match's stage instead of the game's random one.
         if (g_lastStage >= 0 && g_partyActive && selgame::VersusMode() >= 0) {
             g_s->forceStage = g_lastStage;
             g_s->forceSince = GetTickCount();
         }
-        Logf("select: preset select skipped (picks written, done mask %X, stage %02X)", mb[0x84] | mb[0x85],
-             g_s->forceStage & 0xFF);
+        Logf("select: preset select skipped (picks written, done mask %X, stage %02X, instance %d)", mb[0x84] | mb[0x85],
+             g_s->forceStage & 0xFF, Instance());
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2609,9 +2622,36 @@ void LiveCards() {
     }
 }
 
+// Simultaneous: this cell's picks, kept for a rematch when its select ends, and its game speed once its match loads. Not
+// a final match's (a preset select that isn't a replay).
+void KeepSplitPicks(bool inSelect) {
+    if (inSelect || !SplitSelect() || (g_s->preset && !g_s->splitPreset)) return;
+    SplitPicks& k = g_splitLast[Instance()];
+    if (g_wasInSelect && g_team[0].phase == Phase::Done && g_team[1].phase == Phase::Done) {
+        SplitPicks n;
+        n.ok = true;
+        n.size = g_size[0];
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < g_size[s] && i < 3; i++) {
+                const VCursor& v = g_v[Owner(s, i)];
+                if (v.lockId < 0) n.ok = false;
+                n.pick[s][i] = PresetPick{v.lockId, v.colorSet};
+                n.assist[s][i] = v.lockAssist % 3;
+            }
+        k = n;
+    }
+    if (!k.ok || k.speed >= 0) return;
+    __try {
+        const uint8_t* mb = *Ptr<uint8_t*>(game::kModePtr);
+        if (mb && mb[1] == 1 && mb[2] == 2 && mb[3] >= 3) k.speed = mb[0x89];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 void Update(bool inSelect, void (*log)(const char*)) {
     g_log = log;
     g_stepNo++;
+    KeepSplitPicks(inSelect);
     if (inSelect && !g_wasInSelect) {
         Reset(); g_f[0] = g_f[1] = Feeder{}; skins::ClearAssignments();
         g_lineupBoth = false;
@@ -2632,7 +2672,8 @@ void Update(bool inSelect, void (*log)(const char*)) {
         // Arcade (TheSplitScreenGuy 2026-12-19): Each Player = teammates choose their assist type with the button they call with;
         // Team Brawl has no assists (everyone is on screen).
         if (selgame::ArcadeLaunch() && (selgame::MatchType() == 1 || selgame::ArcadeBrawl())) g_autoAssist = true;
-        g_s->preset = false;
+        g_s->preset = g_s->splitPreset = g_s->skipWait = g_s->fixPicks = false;
+        g_s->skipFrames = 0;
         g_s->dupFix = false;
         g_arcDup = false;
         g_s->allMsg = g_s->allTimer = 0;
@@ -2659,6 +2700,26 @@ void Update(bool inSelect, void (*log)(const char*)) {
                 }
             }
         }
+        if (SplitPicks& n = g_splitNext[Instance()]; n.ok && SplitSelect() && !g_s->preset) {   // Simultaneous rematch
+            n.ok = false;
+            g_s->preset = g_s->splitPreset = g_s->skipWait = true;
+            g_s->replaySpeed = n.speed;
+            g_autoAssist = true;
+            for (int s = 0; s < 2; s++) {
+                g_size[s] = n.size;
+                for (int k = 0; k < n.size; k++) {
+                    VCursor& v = g_v[Owner(s, k)];
+                    int x, y;
+                    if (CellOf(n.pick[s][k].charId, &x, &y)) { v.x = x; v.y = y; }
+                    v.state = State::Locked;
+                    v.lockId = n.pick[s][k].charId;
+                    v.menu = v.lockAssist = n.assist[s][k];
+                    v.colorSet = n.pick[s][k].colorSet;
+                    Logf("select: replay instance %d side %d slot %d: char 0x%02X colour %d assist %c", Instance(), s + 1, k + 1,
+                         v.lockId, v.colorSet, "abg"[v.lockAssist]);
+                }
+            }
+        }
         Logf("select: party select started (instance %d, %d vs %d%s%s)", Instance(), g_size[0], g_size[1],
              g_autoAssist ? ", no assist select (Player Assists)" : "", g_s->preset ? ", preset picks" : "");
         // the stage selector's list, read again now in the background (the editor may have changed stages), so it is
@@ -2667,6 +2728,7 @@ void Update(bool inSelect, void (*log)(const char*)) {
     }
     g_wasInSelect = inSelect;
     if (g_skipFixPicks && Instance() == 0 && TryFixPicks()) g_skipFixPicks = false;
+    if (g_s->fixPicks && TryFixPicks()) g_s->fixPicks = false;
     ArcadeRepicks();   // (before the first fix below clears dupFix: that load is TryFixPicks' own)
     if (g_s->dupFix && TryFixPicks(false)) g_s->dupFix = false;   // duplicates: the real characters (this cell)
     ForceStage();
@@ -2674,6 +2736,11 @@ void Update(bool inSelect, void (*log)(const char*)) {
     if (g_s->preset && g_skipSelect && Instance() == 0) {
         if (TrySkipSelect()) g_skipSelect = false;
         else return;   // until sub-stage 3: no feeding meanwhile
+    }
+    if (g_s->skipWait) {
+        // Every cell waits until match 1's select has been copied for a final match (simul MaybeSaveBase, ~20 frames)
+        if ((simul::SelectCopyPending() && ++g_s->skipFrames < 300) || !TrySkipSelect()) return;
+        g_s->skipWait = false;
     }
     for (int p = 0; p < 6; p++) {   // raw pad edges (presets panel buttons)
         uint32_t raw = input::Connected(p) ? input::Pad(p) : 0;
@@ -2731,6 +2798,7 @@ void Update(bool inSelect, void (*log)(const char*)) {
 
 bool SideWord(int side, int pickCount, uint32_t* word) {
     if (!g_wasInSelect || side < 0 || side > 1) return false;
+    if (g_s->skipWait) { *word = 0; return true; }   // a replay about to skip its select: no button reaches the game's cursor
     Team& t = g_team[side];
     if (t.phase == Phase::None || t.phase == Phase::Done) return false;
     if (pickCount < 0 || pickCount > 2) return false;
@@ -2785,6 +2853,14 @@ PanelView Panel(int side) {
     return r;
 }
 
+bool PlatformsAlwaysHere() {
+    if (!g_wasInSelect) return false;
+    const auto& g = g_s->stage;
+    const int tab = g.fpN > 1 ? g.fpTab : g.tab;
+    const auto& l = TabStages(tab);
+    const int k = g.fpN > 1 ? g.fpIdx : tab == kTabFav ? g.fmsel : tab == 0 ? g.msel : g.csel;
+    return k >= 0 && k < int(l.size()) && l[size_t(k)].platAlways;
+}
 StageView Stage() {
     StageView r{};
     r.leads[0] = r.leads[1] = -1;
@@ -2792,6 +2868,8 @@ StageView Stage() {
     const auto& g = g_s->stage;
     r.open = g.open;
     r.waiting = g.waiting;
+    const auto& m0 = g_states[0].music;
+    r.waitStep = !m0.open ? 0 : m0.dr ? 2 : 1;
     r.tab = g.tab;
     r.csel = g.csel;
     r.msel = g.tab == kTabFav ? g.fmsel : g.msel;   // (FAVORITES has its own cursor)
@@ -2857,6 +2935,20 @@ void SetPreset(const int size[2], const PresetPick picks[2][3]) {
     }
     g_presetPending = true;
     g_states[0].wasInSelect = false;   // the restored select counts as a new one
+}
+bool ReplaySplit(int cells, int size) {
+    if (cells < 1 || cells > kInstances) return false;
+    for (int k = 0; k < cells; k++) if (!g_splitLast[k].ok || g_splitLast[k].size != size) return false;
+    for (int k = 0; k < kInstances; k++) { g_splitNext[k] = g_splitLast[k]; g_splitNext[k].ok = k < cells; }
+    return true;
+}
+void ForgetSplit(bool replay) {
+    for (auto& k : g_splitLast) k = SplitPicks{};
+    if (replay) for (auto& k : g_splitNext) k = SplitPicks{};
+}
+bool AnyInSelect() {
+    for (const auto& s : g_states) if (s.wasInSelect) return true;
+    return false;
 }
 bool LastPick(int owner, int* charId, int* colorSet) {
     if (owner < 0 || owner > 5 || g_v[owner].lockId < 0) return false;

@@ -359,7 +359,18 @@ bool Flash(const uint16_t slot[16]) {
 // own table palettes (beyond the 48 built-in) sharing a coloured (non-grey) colour with the set. Flashes (all one
 // colour) are left alone. Colours the skin doesn't change come out exactly as the game wrote them (or the skin's
 // colour where the game copied one in).
+//
+// 2026-12-26 (TheSplitScreenGuy: Cyclops' super glow flips a skin back to his own colours). His palette file (mvc2spr dump,
+// table 48-147): 136 + set * 2 = the body a little darker, 137 + set * 2 = the body lit red by the blast (blue suit ->
+// magenta), which a super flickers between; 88 + set * 8 .. +7 = an 8-step fade to dark (56-71 / 77-80 = older copies
+// for sets 0-1). The darker step happened to share a colour with the set and was accepted, the lit step and half the
+// fade steps did not, so the skin flickered with the game's own colours. In every character's file the table
+// palettes 48-55 are the same eight hit looks (orange / yellow, blue / light blue, violet, pink, hand-fitted per
+// character), and the character's own animation palettes start at 56 (kFirstOwnAnim). So: a slot that is a table palette
+// from 56 on is the character's animation and is accepted as it is (mostly shifts: the skin's colours lighter / darker by
+// the same brightness, so a skin gets the flicker without the red tint); 48-55 keep the old shared-colour test.
 namespace {
+constexpr int kFirstOwnAnim = sprdata::kColorSets * 8 + 8;   // table palettes: 48 built-in, 8 hit looks, then the character's own
 int Ch4(uint16_t v, int s) { return (v >> s) & 0xF; }
 bool Grey(uint16_t v) { return Ch4(v, 8) == Ch4(v, 4) && Ch4(v, 4) == Ch4(v, 0); }
 float Lum(uint16_t v) { return 0.3f * Ch4(v, 8) + 0.59f * Ch4(v, 4) + 0.11f * Ch4(v, 0); }
@@ -451,6 +462,7 @@ bool AnimSkin(int ch, int i, const uint16_t slot[16], const uint16_t builtIn[8][
     int t = sprdata::FindTablePalette(ch, slot, sprdata::kColorSets * 8);
     if (tableIdx) *tableIdx = t;
     if (t < 0) return false;
+    if (t >= kFirstOwnAnim) return true;   // the character's own animation palette (Cyclops' glow / fade share no colour with the set)
     // (the caller logs which animations each character plays, once per kind)
     for (int c = 1; c < 16; c++) {
         if (Grey(slot[c])) continue;
@@ -689,6 +701,14 @@ bool FxOverride(int rec, int ch, uint16_t out[8]) {
     return true;
 }
 
+// Simultaneous select: assignments and remembered game pointers per match (parked while not live).
+namespace {
+struct CPark { Assignment assign[6]; SlotPtrs slot[6]; };
+CPark g_cpark[3];
+int g_cinst = 0;
+void ApplyPalettes(uintptr_t st, const Assignment* assign, int inst);
+}  // namespace
+
 void Apply(bool inMatch) {
     uintptr_t st = 0;
     __try { st = *reinterpret_cast<uintptr_t*>(kStatePtr); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
@@ -704,8 +724,14 @@ void Apply(bool inMatch) {
         anyAnim |= animedit::Has(ReadU8(st + game::kCharRecBase + size_t(r) * game::kSideBlockStride + game::kRecCharId));
     if (inMatch && (anySkin || !g_ours.empty() || boxedit::Any() || anyAnim)) ApplyGraphics(st);
     if (!inMatch) for (auto& sp : g_slot) sp.precached[0] = sp.precached[1] = 0;
+    ApplyPalettes(st, g_assign, g_cinst);
+}
+
+namespace {
+// The skins' colours in the fighters' palette source slots: match k's choices, the state block of the live match.
+void ApplyPalettes(uintptr_t st, const Assignment* assign, int inst) {
     for (int r = 0; r < 6; r++) {
-        const Assignment& a = g_assign[r];
+        const Assignment& a = assign[r];
         if (a.ch < 0 || a.c < kBuiltIn) continue;
         const Palette* p = Get(a.ch, a.c - kBuiltIn);
         if (!p) continue;
@@ -727,8 +753,8 @@ void Apply(bool inMatch) {
             // Only replace the built-in colours (loaded by the game); flashes and other effects are left alone.
             if (SlotEquals(slot, builtIn[i])) { CopyIn(slot, p->colors[i]); continue; }
             uint16_t cur[16], shifted[16];
-            static uint16_t lastShift[6][8][16];   // what we last wrote there for an animation (not re-mapped)
-            if (!SlotRead(slot, cur) || memcmp(cur, p->colors[i], 32) == 0 || memcmp(cur, lastShift[r][i], 32) == 0) continue;
+            static uint16_t lastShift[3][6][8][16];   // what we last wrote there for an animation (not re-mapped)
+            if (!SlotRead(slot, cur) || memcmp(cur, p->colors[i], 32) == 0 || memcmp(cur, lastShift[inst][r][i], 32) == 0) continue;
             AnimStats as;
             int tIdx = -1;
             if (AnimSkin(a.ch, i, cur, builtIn, p->colors, shifted, &as, &tIdx)) {
@@ -742,7 +768,7 @@ void Apply(bool inMatch) {
                     g_log(m);
                 }
                 if (p->steady) { CopyIn(slot, p->colors[i]); continue; }   // steady skin: no shine at all
-                CopyIn(slot, shifted); memcpy(lastShift[r][i], shifted, 32); continue;
+                CopyIn(slot, shifted); memcpy(lastShift[inst][r][i], shifted, 32); continue;
             }
             if (p->steady && Flash(cur)) { CopyIn(slot, p->colors[i]); continue; }   // steady skin: no white flash
             // (debug, a few lines per character) what else the game writes into a skinned fighter's slots
@@ -758,13 +784,17 @@ void Apply(bool inMatch) {
         }
     }
 }
-
-// Simultaneous select: assignments and remembered game pointers per match (parked while not live).
-namespace {
-struct CPark { Assignment assign[6]; SlotPtrs slot[6]; };
-CPark g_cpark[3];
-int g_cinst = 0;
 }  // namespace
+
+// 2026-12-26: right before the game uploads its palettes (FUN_140613390, detoured in party.cpp). Apply runs after the frame is
+// drawn, so every colour the game's step wrote (Iceman's ice shine) was on screen for one frame in the character's own colours.
+void BeforeUpload(int live) {
+    if (live < 0 || live > 2) return;
+    uintptr_t st = 0;
+    __try { st = *reinterpret_cast<uintptr_t*>(kStatePtr); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (st) ApplyPalettes(st, live == g_cinst ? g_assign : g_cpark[live].assign, live);
+}
+
 void SetInstance(int k) {
     if (k < 0 || k > 2 || k == g_cinst) return;
     using std::swap;

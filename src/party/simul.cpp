@@ -1891,6 +1891,7 @@ void RequestSelectSplit(int matches) {
     g_selSplitReq = matches < 2 ? 0 : matches > kMaxMatches ? kMaxMatches : matches;
 }
 bool SelectSplit() { return g_on && g_selSplit; }
+bool SelectCopyPending() { return g_on && g_selSplit && g_baseWait >= 0; }
 void SetFollowUpHook(bool (*followUp)(const int*, const int*, int)) { g_followUpFn = followUp; }
 bool CellHeroes(int cell, CellHero out[6]) {
     if (cell < 0 || cell >= g_count || cell >= kMaxMatches) return false;

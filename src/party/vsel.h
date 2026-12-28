@@ -96,6 +96,12 @@ bool PresetRunning();   // the current select is a preset one
 // The next preset select skips MvC2's select screen: its picks are written straight into the select
 // state at the start of the select's player stage (rematch with the same characters).
 void SetPresetSkip(bool on);
+// Simultaneous "Yes - same characters" (2026-12-26): every cell's picks (characters, colours, assist types, game speed) are
+// kept as its select ends; ReplaySplit makes the next select split enter them again and skip the select screens, on
+// the same stage. False = not every one of the `cells` cells has complete picks of `size` heroes per player.
+bool ReplaySplit(int cells, int size);
+void ForgetSplit(bool replay);   // drop the kept picks (a new split starts); replay = also a replay not used yet
+bool AnyInSelect();              // any instance's select is running
 // Game speed for a skipped select (mode +0x89 of the replayed match: 0 normal, 1 / 2 turbo; -1 = leave).
 void SetPresetSpeed(int speed);
 // The character / colour slot owner `owner` locked in the current instance's last select (kept after
@@ -137,6 +143,7 @@ PanelView Panel(int side);
 struct StageView {
     bool open;
     bool waiting;     // Simultaneous cell 2 / 3: its teams are done, waiting for cell 1's stage choice
+    int waitStep = 0;   // what cell 1 is at while this one waits: 0 stage, 1 music, 2 Danger Room settings
     int tab;          // music game id: 0 MVC2 (the game's stages), 1 X-MEN .. 6 PUNISHER, 7 CUSTOM (custom stages)
     int csel;         // a custom stage tab: index into TabStages(tab)
     int msel;         // MVC2 / FAVORITES tab: -1 = on the game's own stages (sel), else a custom stage (TabStages(tab) index)
@@ -148,6 +155,8 @@ struct StageView {
     int floorSel, floorTab, floorIdx, floorFrames;
 };
 StageView Stage();
+// The custom stage under the cursor (or in the open floor panel) has "platformsAlways": Y / PLATFORMS doesn't count there.
+bool PlatformsAlwaysHere();
 // The stages this select offers (each stage's "plays" setting vs Hero Clash / not): MvC2 grid cells into out
 // (0 = RANDOM, then 1 + stages::kList index; room for stages::kCount + 1) -> count; the CUSTOM tab's list.
 // StageView::csel indexes TabStages(StageView::tab).

@@ -442,7 +442,7 @@ bool PlanFrame(const uint8_t* buf, int bytes, int count, const Snap& s, Plan& pl
                     if (k < nMat) matCnt[k]++;
                 }
             } else if (kind == 0x2003 && phase == 2 && (tex & 0xFFFF) == 0xC67 && model &&
-                       model[5] > 0.5f && model[5] < 1.5f && fabsf(model[13]) < 200.f) {   // (was 60: round shadows at ty 60..110 - a jumping fighter's, the camera up - stayed vanilla, TheSplitScreenGuy 2026-12-10)
+                       model[5] > 0.5f && model[5] < 1.5f && fabsf(model[13]) < (pl.nRecv ? 200.f : 1500.f)) {   // (was 60: round shadows at ty 60..110 - a jumping fighter's, the camera up - stayed vanilla, TheSplitScreenGuy 2026-12-10)
                 pl.hide[i] = 1;   // a round ground shadow (y scale 1, at ground height)
                 if (!shadowProj && lastProj) { memcpy(pl.proj, lastProj, sizeof(pl.proj)); shadowProj = true; }
             } else if (kind == 0x2003 && phase == 2 && (tex & 0xFFFF) == 0xC67) {
@@ -1605,6 +1605,38 @@ int Build3D(const uint8_t* buf, const Snap& s, const Plan& pl, int& tris) {
     return entries;
 }
 
+// A stage on which nothing takes our shadows, without a light of its own: the game's round shadows stay, but they all lie on the
+// ground floor. Each one goes up to the floor its hero is over (Marrowgate Museum, four storeys, 2026-12-27). False = nothing to move.
+bool RaiseRound(uint8_t* out, const Snap& s, const Plan& pl) {
+    bool any = false, moved = false;
+    for (int f = 0; f < s.n; f++) if (s.f[f].floor > 1.f) any = true;
+    if (!any) return false;
+    __try {
+        const float* m = nullptr;
+        for (int i = 0; i < pl.count; i++) {
+            auto* h = reinterpret_cast<uint32_t*>(out + pl.off[i]);
+            if (h[0] == 7 && h[1] == 0x40) { m = reinterpret_cast<const float*>(out + pl.off[i] + 0x18); continue; }
+            if (!pl.hide[i] || !m || !h[2] || h[1] % h[2]) continue;
+            float bx, by, best = 1e9f;
+            if (!Project(pl.proj, m[12], m[13], m[14], &bx, &by)) continue;
+            int who = -1;
+            for (int f = 0; f < s.n; f++) {
+                float fx, fy;
+                if (Project(pl.proj, s.f[f].x, 0.f, 0.f, &fx, &fy) && fabsf(fx - bx) < best) { best = fabsf(fx - bx); who = f; }
+            }
+            static int logs = 0;
+            if (logs < 12) { logs++; Logf("shadow: round one at %.0f, %.0f, %.0f (ndc %.3f) -> rec%d x %.0f floor %.0f (off by %.3f)", m[12], m[13], m[14], bx, who < 0 ? -1 : s.f[who].rec, who < 0 ? 0.f : s.f[who].x, who < 0 ? 0.f : s.f[who].floor, best); }
+            if (who < 0 || best > 0.05f || s.f[who].floor <= 1.f) continue;
+            const uint32_t stride = h[1] / h[2];
+            for (uint32_t v = 0; v < h[2]; v++) reinterpret_cast<float*>(out + pl.off[i] + 0x18 + v * stride)[1] += s.f[who].floor / m[5];
+            moved = true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return moved;
+}
+
 // Copies the frame with the round shadows collapsed and blk inserted before entry `at`.
 bool Build3DSafe(const uint8_t* buf, const Snap& s, const Plan& pl, int& tris, int& be) {
     __try {
@@ -1973,7 +2005,9 @@ bool RewriteShadows(const uint8_t* buf, int bytes, int count, int slot, std::vec
         // Frames whose fighter sprites aren't drawn at all (the airship's lightning: the tiles come under the 3D
         // projection, which draws nothing - TheSplitScreenGuy saw the vanilla round shadows flash): no fighters to shape our
         // shadows from, so just hide the round ones (PlanFrame marked them) for those few frames.
-        if (pl.haveProj && pl.nTiles == 0 && pl.count == count) {
+        // Also a custom stage with nothing that takes shadows (a floating stage without a floor, 2026-12-26): the round ones lay
+        // on the missing floor, far under the heroes.
+        if (pl.haveProj && (pl.nTiles == 0 || (g_csOn && pl.nRecv == 0)) && pl.count == count) {
             int nh = 0;
             for (int i = 0; i < count; i++) nh += pl.hide[i];
             if (nh) {
@@ -1992,9 +2026,14 @@ bool RewriteShadows(const uint8_t* buf, int bytes, int count, int slot, std::vec
                 outBytes = bytes;
                 outCount = count;
                 static int s_hideLogs = 0;
-                if (slot == kLive && s_hideLogs < 5) { s_hideLogs++; Logf("shadow: no fighter tiles this frame - %d round shadows hidden", nh); }
+                if (slot == kLive && s_hideLogs < 5) { s_hideLogs++; Logf("shadow: %s this frame - %d round shadows hidden", pl.nTiles ? "nothing to cast on" : "no fighter tiles", nh); }
                 return true;
             }
+        }
+        if (pl.haveProj && !g_csOn && pl.nRecv == 0 && pl.count == count) {
+            if (out.size() < size_t(bytes)) out.resize(size_t(bytes));
+            memcpy(out.data(), buf, size_t(bytes));
+            if (RaiseRound(out.data(), s, pl)) { outBytes = bytes; outCount = count; return true; }
         }
         return failed("plan");
     }

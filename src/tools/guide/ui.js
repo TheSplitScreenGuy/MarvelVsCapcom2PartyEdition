@@ -161,7 +161,7 @@ function guideOpen() {
   d.querySelector(".gSearch").focus();
 }
 // F1: the guide, at the article about the page you are on (QoL review 2026-12-19)
-const GUIDE_FOR_PAGE = { sprite: "skins", moves: "hit boxes", sounds: "sounds", art: "character art", presets: "presets", music: "music", lights: "stage lights", danger: "danger room", stages: "stage editor", game: "game settings" };
+const GUIDE_FOR_PAGE = { sprite: "skins", moves: "hit boxes", sounds: "sounds", art: "character art", presets: "presets", music: "music", danger: "danger room", stages: "stage editor", game: "game settings" };
 document.addEventListener("keydown", e => {
   if (e.key !== "F1") return;
   e.preventDefault();

@@ -515,7 +515,7 @@ void Draw() {
 }
 
 // ---- Buttons page: one controller's own layout (future-work item 19) -----------------------------------
-// Opened with Select (pressed and let go alone) on the Controllers screen or while the pause menu is open, so
+// Opened with Select (pressed and let go alone) on the Controllers screen or (players 3-6) while the pause menu is open, so
 // players 3-6 set their own controls too. Saved per pad (input::SetOwnLayout, party.ini [buttons]).
 struct ButtonsPage {
     bool open = false, fromPause = false, own = false;
@@ -657,8 +657,8 @@ void ButtonsUpdate() {
     DrawButtons();
 }
 
-// Pause menu (selgame's hook, every frame it's open): Select pressed and let go alone on any seated controller
-// opens its Buttons page; after the page closes, the menu waits until that pad's buttons are all let go (so the
+// Pause menu (selgame's hook, every frame it's open): Select pressed and let go alone on the controller of a
+// player 3-6 opens its Buttons page (not 1 / 2, who pause with that button; TheSplitScreenGuy 2026-12-27); after the page closes, the menu waits until that pad's buttons are all let go (so the
 // Start / B that closed the page doesn't also act on the menu). true = the menu must not run this frame.
 std::string g_queued;   // OpenButtonsInPause: opened by the next pause-menu frame
 void OpenButtonsInPause(const char* key) { g_queued = key ? key : ""; }
@@ -666,6 +666,10 @@ void OpenButtonsInPause(const char* key) { g_queued = key ? key : ""; }
 bool PauseButtonsWatch() {
     static std::vector<std::pair<std::string, std::pair<uint32_t, bool>>> st;   // key -> (last word, Select armed)
     static std::string holdKey;
+    static DWORD seenAt = 0;
+    const DWORD now = GetTickCount();
+    if (now - seenAt > 200) st.clear();   // the menu just opened: a button still held from pausing isn't a new press
+    seenAt = now;
     if (g_bp.open) { holdKey = g_bp.key; return true; }
     input::PadInfo pads[24];
     int n = input::Pads(pads, 24);
@@ -681,7 +685,7 @@ bool PauseButtonsWatch() {
     }
     for (int i = 0; i < n; i++) {
         const input::PadInfo& p = pads[i];
-        if (p.kind == input::kPadKeyboard || p.player < 0) continue;
+        if (p.kind == input::kPadKeyboard || p.player < 2) continue;
         auto it = std::find_if(st.begin(), st.end(), [&](const auto& s) { return s.first == p.key; });
         if (it == st.end()) { st.push_back({p.key, {p.pad, false}}); continue; }
         uint32_t prev = it->second.first, down = p.pad & ~prev;

@@ -6,14 +6,17 @@
 #include <cstdio>
 #include <cstring>
 #include "game.h"
+#include "input.h"
 #include "selgame.h"
 #include "skins.h"
 
 namespace hyperbg {
 namespace {
 
-volatile LONG g_parts = kAllParts, g_clashParts = kAllParts;   // hyper effect pieces on (Part bits)
+volatile LONG g_parts = kAllParts, g_clashParts = kAllParts, g_teamParts = kAllParts;   // hyper effect pieces on (Part bits)
 volatile LONG g_mode = kParty, g_clashMode = kNone;   // Hero Clash default: No effect (TheSplitScreenGuy 2026-12-17: so the stages' own hyper effects show)
+volatile LONG g_soloMode = kGame;   // a regular match, Arcade or Training with one person playing (user 2026-12-26: the original blue)
+volatile LONG g_teamMode = kNone;   // Team Play and Arcade's Team Brawl (user 2026-12-26: Hero Clash with teams, so the same default)
 uint32_t (*g_colorFn)(int) = nullptr;
 void (*g_log)(const char*) = nullptr;
 
@@ -27,13 +30,33 @@ void Logf(const char* fmt, ...) {
     g_log(buf);
 }
 
+// Only one person is playing: one controller (or the keyboard) on a seat that this game has. Looked up twice a second.
+bool OnePerson() {
+    static DWORD at = 0;
+    static bool one = false;
+    const DWORD now = GetTickCount();
+    if (at && now - at < 500) return one;
+    at = now ? now : 1;
+    input::PadInfo pads[24];
+    const int n = input::Pads(pads, 24), mode = selgame::VersusMode();
+    unsigned seats = 0;
+    for (int i = 0; i < n; i++) {
+        const int p = pads[i].player;
+        if (p < 0 || p > 5) continue;
+        if (selgame::ArcadeLaunch() ? (p & 1) || p / 2 >= selgame::ArcadePlayers() : mode >= 0 && p / 2 >= selgame::VersusSize(mode, p & 1)) continue;
+        seats |= 1u << p;
+    }
+    one = seats && !(seats & (seats - 1));
+    return one;
+}
+
 constexpr int kSlots = 4;
 constexpr size_t kHyperFlag = 0x3D50;   // S+0x3D50: 01 / 11 while a hyper background replaces the stage
 constexpr size_t kSuperFreeze = 0x310;  // record +0x310: set on the fighter whose hyper froze the others
 
 // What the draw thread needs for one slot (written on the game thread).
 struct Snap {
-    bool valid = false, up = false;
+    bool valid = false, up = false, black = false;   // black = the game's black screen (BlackScreenNow)
     int mode = kGame;        // effective: kGame / kParty (tint = rgb) / kNone
     uint32_t rgb = 0x0000FF;
     int parts = kAllParts;
@@ -77,8 +100,15 @@ uint32_t TintArgb(uint32_t c, uint32_t rgb) {
 // d[9] = 0 too: a zoomed perspective projection can have d[0] near 1 (Hero Clash: the whole stage then read as flat HUD and the base stage drew through, TheSplitScreenGuy 2026-12-05)
 bool FlatProj(const float* d) { return d[0] > 0.99f && d[0] < 1.01f && fabsf(d[9]) < 1e-3f; }
 
+// How far in front of the fighters a 3D camera stands (projection, view): the match camera ~812, the hit sparks' own one ~81.
+float EyeZ(const float* cam) {
+    const float* V = cam + 16;
+    return -(V[12] * V[2] + V[13] * V[6] + V[14] * V[10]);
+}
+bool StageCam(const float* cam) { return std::fabs(EyeZ(cam)) > 400.f; }
+
 // Per slot (draw thread): the stage block of the last frame without a hyper background.
-struct Cache { std::vector<uint8_t> bytes; int count = 0; float cam[32] = {}; bool haveCam = false; };
+struct Cache { std::vector<uint8_t> bytes; int count = 0; float cam[32] = {}, last[32] = {}; bool haveCam = false; };   // (last: the newest match camera seen)
 Cache g_cache[kSlots];
 
 // Byte offset / entry count of the frame's first 3D block (up to the first flat projection).
@@ -98,7 +128,7 @@ void SplitFrame(const uint8_t* buf, int bytes, int count, int* splitBytes, int* 
 bool SafeSplit(const uint8_t* buf, int bytes, int count, int* splitBytes, int* splitCount, const float** firstCam) {
     __try { SplitFrame(buf, bytes, count, splitBytes, splitCount, firstCam); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-// The first 3D camera anywhere in the frame (under a hyper the stage block may be empty: then the
+// The first match camera anywhere in the frame, never the hit sparks' close one (under a hyper the stage block may be empty: then the
 // fighters' shadows' camera after the HUD block).
 const float* FirstCam(const uint8_t* buf, int bytes, int count) {
     int off = 0;
@@ -106,7 +136,7 @@ const float* FirstCam(const uint8_t* buf, int bytes, int count) {
         auto* h = reinterpret_cast<const uint32_t*>(buf + off);
         if (h[0] == 4 && h[1] == 0x80 && off + 0x18 + 0x80 <= bytes) {
             auto* d = reinterpret_cast<const float*>(buf + off + 0x18);
-            if (!FlatProj(d)) return d;
+            if (!FlatProj(d) && StageCam(d)) return d;
         }
         off += int(h[1]) + 0x18;
     }
@@ -115,6 +145,25 @@ const float* FirstCam(const uint8_t* buf, int bytes, int count) {
 
 }  // namespace
 
+// The game's screen effect (S+0x6CE4 what the draw does now, +0x6CE8 kind, +0x6CEC ticks left, +0x6CF0 colour; set by
+// FUN_140619B50, counted by FUN_140619970, drawn by FUN_140620960): draw 1 + kind 0 + colour 0 = black, no stage and no
+// fighters. Akuma's Raging Demon holds it from the moment it connects (FUN_1406DD190 / 1406DD200) until the damage; the
+// same kind of move of Rogue (14068E270), Hayato (1406B11C0) and Sakura (1406EDF50) uses it too. White flashes are kinds 1..6, the K.O. ones 7..9.
+bool BlackScreenNow() {
+    __try {
+        const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
+        if (!st) return false;
+        auto* e = reinterpret_cast<const int32_t*>(st + 0x6CE4);
+        return e[0] == 1 && e[1] == 0 && e[3] == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool BlackScreen(int slot) {
+    if (slot < 0 || slot >= kSlots) return false;
+    AcquireSRWLockShared(&g_lock);
+    const bool b = g_snap[slot].valid && g_snap[slot].black;
+    ReleaseSRWLockShared(&g_lock);
+    return b;
+}
 void SetMode(int mode) {
     mode = mode < kGame || mode > kNone ? kParty : mode;
     if (mode != g_mode) Logf("hyperbg: hyper background = %d (0 game, 1 player colour, 2 none)", mode);
@@ -127,6 +176,20 @@ void SetClashMode(int mode) {
 }
 void SetParts(int mask) { mask &= kAllParts; if (mask != g_parts) Logf("hyperbg: hyper effect pieces = %X", mask); InterlockedExchange(&g_parts, mask); }
 void SetClashParts(int mask) { mask &= kAllParts; if (mask != g_clashParts) Logf("hyperbg: Hero Clash hyper effect pieces = %X", mask); InterlockedExchange(&g_clashParts, mask); }
+void SetTeamMode(int mode) {
+    mode = mode < kGame || mode > kNone ? kNone : mode;
+    if (mode != g_teamMode) Logf("hyperbg: Team Play hyper background = %d (0 game, 1 player colour, 2 none)", mode);
+    InterlockedExchange(&g_teamMode, mode);
+}
+void SetTeamParts(int mask) { mask &= kAllParts; if (mask != g_teamParts) Logf("hyperbg: Team Play hyper effect pieces = %X", mask); InterlockedExchange(&g_teamParts, mask); }
+void SetSoloMode(int mode) {
+    mode = mode < kGame || mode > kNone ? kGame : mode;
+    if (mode != g_soloMode) Logf("hyperbg: one-player hyper background = %d (0 game, 1 player colour, 2 none)", mode);
+    InterlockedExchange(&g_soloMode, mode);
+}
+int SoloModeSetting() { return int(g_soloMode); }
+int TeamModeSetting() { return int(g_teamMode); }
+int TeamPartsSetting() { return int(g_teamParts); }
 int PartsSetting() { return int(g_parts); }
 int ClashPartsSetting() { return int(g_clashParts); }
 int ModeSetting() { return int(g_mode); }
@@ -142,6 +205,10 @@ void TakeSnapshot(int slot, bool valid) {
     __try { st = *reinterpret_cast<uintptr_t*>(game::kStatePtr); } __except (EXCEPTION_EXECUTE_HANDLER) { st = 0; }
     if (valid && st) {
         s.up = ReadU8(st + kHyperFlag) != 0;
+        s.black = BlackScreenNow();
+        static bool wasBlack[kSlots] = {};
+        if (s.black != wasBlack[slot]) Logf("hyperbg: slot %d black screen %s", slot, s.black ? "up (Raging Demon)" : "gone");
+        wasBlack[slot] = s.black;
         int rising = -1, anySet = -1;
         for (int r = 0; r < 6; r++) {
             uint8_t f = ReadU8(st + game::kCharRecBase + size_t(r) * game::kSideBlockStride + kSuperFreeze);
@@ -152,9 +219,11 @@ void TakeSnapshot(int slot, bool valid) {
         if (rising >= 0) g_owner[slot] = rising;
         else if (s.up && !g_prevHyper[slot] && g_owner[slot] < 0) g_owner[slot] = anySet;
         if (!s.up && anySet < 0) g_owner[slot] = -1;
-        const bool clash = selgame::HeroClash() && selgame::VersusMode() >= 0;
-        s.mode = clash ? int(g_clashMode) : int(g_mode);
-        s.parts = clash ? int(g_clashParts) : int(g_parts);
+        const bool versus = selgame::VersusMode() >= 0, clash = selgame::HeroClash() && versus;
+        const bool team = selgame::TeamPlay() && (versus || selgame::ArcadeBrawlLive());   // (both run as a Hero Clash fight too)
+        const bool solo = !team && !clash && OnePerson();
+        s.mode = team ? int(g_teamMode) : clash ? int(g_clashMode) : solo ? int(g_soloMode) : int(g_mode);
+        s.parts = team ? int(g_teamParts) : clash ? int(g_clashParts) : int(g_parts);
         int owner = g_owner[slot];
         if (owner >= 0) {
             s.rgb = g_colorFn ? g_colorFn(owner) & 0xFFFFFF : 0x0000FF;
@@ -171,8 +240,8 @@ void TakeSnapshot(int slot, bool valid) {
             s.mode = kGame;   // nobody known: the game's own blue
         }
         if (s.up != g_prevHyper[slot])
-            Logf("hyperbg: slot %d hyper background %s (owner record %d, mode %d, colour %06X)", slot,
-                 s.up ? "up" : "gone", owner, s.mode, s.rgb);
+            Logf("hyperbg: slot %d hyper background %s (owner record %d, mode %d%s, colour %06X)", slot,
+                 s.up ? "up" : "gone", owner, s.mode, team ? " Team Play" : clash ? " Hero Clash" : solo ? " one player" : "", s.rgb);
         g_prevHyper[slot] = s.up;
     }
     g_lastHidden = s.valid && s.up && s.mode != kNone;
@@ -200,10 +269,11 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
     Cache& c = g_cache[slot];
     if (!s.up) {
         // Remember the stage block (a real one: with a 3D camera) for "no effect".
-        if (cam && splitN > 2 && splitB < bytes) {
+        if (cam && StageCam(cam) && splitN > 2 && splitB < bytes) {
             c.bytes.assign(buf, buf + splitB);
             c.count = splitN;
             memcpy(c.cam, cam, sizeof(c.cam));
+            memcpy(c.last, cam, sizeof(c.last));
             c.haveCam = true;
         }
         return false;
@@ -288,7 +358,15 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
     // No effect: the cached stage block instead of this frame's (hyper background) block, aimed with the
     // live camera (its projections equal to the cached frame's camera get this frame's); the beams dropped.
     if (c.bytes.empty() || !c.haveCam) return false;
-    const float* now = cam ? cam : FirstCam(buf, bytes, count);
+    // (A hyper that starts while another one's background is up: frames with no match camera at all, only the hit sparks' close one -
+    // the stage was drawn ten times as big for the whole freeze, Marrowgate Museum 2026-12-27. The last match camera then.)
+    const float* now = cam && StageCam(cam) ? cam : FirstCam(buf, bytes, count);
+    if (now) memcpy(c.last, now, sizeof(c.last));
+    else {
+        now = c.last;
+        static int kept = 0;
+        if (kept < 6) { kept++; Logf("hyperbg: no match camera in this frame (first 3D camera at %.0f): the last one kept", cam ? EyeZ(cam) : 0.f); }
+    }
     out.clear();
     out.reserve(c.bytes.size() + size_t(bytes - splitB));
     out.insert(out.end(), c.bytes.begin(), c.bytes.end());

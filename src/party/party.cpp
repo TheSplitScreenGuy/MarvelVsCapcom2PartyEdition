@@ -315,6 +315,9 @@ void StartInput() {
         hyperbg::SetClashMode((int)GetPrivateProfileIntW(L"gfx", L"hyperBgClash", 2, ini2.c_str()));   // (default No effect, TheSplitScreenGuy 2026-12-17)
         hyperbg::SetParts((int)GetPrivateProfileIntW(L"gfx", L"hyperParts", hyperbg::kAllParts, ini2.c_str()));
         hyperbg::SetClashParts((int)GetPrivateProfileIntW(L"gfx", L"hyperPartsClash", hyperbg::kAllParts, ini2.c_str()));
+        hyperbg::SetTeamMode((int)GetPrivateProfileIntW(L"gfx", L"hyperBgTeam", 2, ini2.c_str()));   // Team Play / Arcade Team Brawl
+        hyperbg::SetSoloMode((int)GetPrivateProfileIntW(L"gfx", L"hyperBgSolo", 0, ini2.c_str()));   // one person playing: the original blue
+        hyperbg::SetTeamParts((int)GetPrivateProfileIntW(L"gfx", L"hyperPartsTeam", hyperbg::kAllParts, ini2.c_str()));
         // custom stages (customstage.h)
         customstage::SetLog(LogLine);
         customstage::SetDir(dir);
@@ -370,12 +373,16 @@ Team ReadTeam(int side) {
 
 // A match is running: BOTH teams' tables are valid with a point character. (One team's table becomes
 // valid as soon as its three picks are in, while the other team may still be selecting.)
-bool ArcadeOn(); bool ArcadeSelectNow();   // (Party Edition Arcade, below)
+bool ArcadeOn(); bool ArcadeSelectNow(); bool ArcadeLoadNow();   // (Party Edition Arcade, below)
 bool InMatch() {
     // Party Edition Arcade (TheSplitScreenGuy 2026-12-19): after a loss, Continue goes back to the character select (02-01-01) with
     // the lost match's teams still in the tables, so this read "a match" and the party select never started (the
     // game's own select showed). The arcade's select mode is never a match.
     if (ArcadeOn() && ArcadeSelectNow()) return false;
+    // The same for the first step after that select (02-01-02-00, the match being loaded): the lost match's teams are still
+    // there for one frame. Team Brawl brought its heroes in on that frame, so the real fight was a plain 1 vs 3
+    // (TheSplitScreenGuy 2026-12-26: lost, pressed Start to continue, picked a new hero).
+    if (ArcadeOn() && ArcadeLoadNow()) return false;
     for (int s = 0; s < 2; s++) {
         Team t = ReadTeam(s);
         if (!t.valid || t.pointSlot < 0 || t.order[t.pointSlot] != 0) return false;
@@ -432,6 +439,9 @@ void KillFillers() {
                 uintptr_t rec = st + game::kCharRecBase + (side + k * 2) * game::kSideBlockStride;
                 *reinterpret_cast<uint16_t*>(rec + game::kCharHealth) = 0;
                 *reinterpret_cast<uint16_t*>(rec + game::kCharRedHealth) = 0;
+                // Arcade: after Abyss the whole team walks in for a victory pose, KO'd heroes too: the fillers stay unseen
+                // (+0x170 = drawn; user 2026-12-26: Cable posed between Ryu and Zangief).
+                if (side == 0 && ArcadeOn()) *reinterpret_cast<uint8_t*>(rec + 0x170) = 0;
             }
         if (!g_fillersLogged) {
             g_fillersLogged = true;
@@ -569,6 +579,16 @@ bool PartyWord(int side, uint32_t* out) {
         w &= ~0x0008u;   // Start only counts in a match (taunt); the collection doesn't pass it on menus either
         if (start) w |= 0x0008u;
     }
+    // Hero Clash / Team Play: no assist buttons before the fight (2026-12-26). MvC2 reads one held while the match loads
+    // as "start with that hero"; the point was then not record 0 / 1, IntroStart never saw the round start and the
+    // six heroes came in up to 18 s late. (Team matches keep that MvC2 feature.)
+    if (selgame::HeroClash() && InMatch()) {
+        __try {
+            uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+            if (st && Read<uint8_t>(st + 0x324E0) < 4) w &= ~static_cast<uint32_t>(game::kA1 | game::kA2);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     // (the attract demo's fights count as a match above: the launch pulse still goes through)
     if (arcade && side == 0 && ArcadePulse()) w |= 0x0008u;
     *out = w;
@@ -680,7 +700,8 @@ void SplitStep(int k) {
 // rematch; the select is preset with every slot's last character + colour (vsel::LastPick, owner = side +
 // 2 x slot; team sizes as the Versus Settings), so the feeder enters them by itself, and a card covers the
 // select screen until the match loads (g_rematchCover). Preset selects use Player Assists rules (default
-// assist types). Without a complete last pick (e.g. Simultaneous) it is a normal rematch.
+// assist types). Without a complete last pick it is a normal rematch. Simultaneous (2026-12-26): every cell replays its
+// own picks (vsel::ReplaySplit) once the select has split; assist types and game speed come with them.
 volatile long g_rematchCover = 0;
 DWORD g_rematchCoverSince = 0;
 float g_rematchHue = 0.6f;   // rematch card bar colour (random per rematch)
@@ -722,9 +743,20 @@ void AssistMemory() {
     wasMatch = m;
 }
 void RematchSameCharacters() {
-    // Simultaneous: the select's first instance holds one match's (or the final's) picks, not everybody's, and a
-    // skipped select would never split: everyone picks again.
-    if (selgame::MatchType() == kMatchSimultaneous) { Log("rematch: Simultaneous -> normal select"); return; }
+    auto cover = [] {
+        g_rematchCoverSince = GetTickCount();
+        // A new bar colour every rematch (TheSplitScreenGuy 2026-11-24): any hue, fairly saturated.
+        g_rematchHue = float((GetTickCount() * 2654435761u) >> 16 & 0xFFFF) / 65536.f;
+        InterlockedExchange(&g_rematchCover, 1);
+    };
+    if (selgame::MatchType() == kMatchSimultaneous) {
+        const int mode = selgame::VersusMode();
+        const int cells = (std::min)(selgame::VersusSize(mode, 0), selgame::VersusSize(mode, 1));
+        if (!vsel::ReplaySplit(cells, selgame::Fighters() + 1)) { Log("rematch: Simultaneous: not every match's picks known -> normal select"); return; }
+        cover();
+        Log("rematch: same characters (Simultaneous, %d matches replayed)", cells);
+        return;
+    }
     int size[2];
     vsel::PresetPick picks[2][3] = {};
     for (int s = 0; s < 2; s++) {
@@ -742,10 +774,7 @@ void RematchSameCharacters() {
     vsel::SetPresetSkip(true);   // straight past the select screen (vsel TrySkipSelect)
     vsel::SetPresetSpeed(g_speedSaved);   // and the same game speed
     if (g_assistValid) InterlockedExchange(&g_assistRestore, 1);
-    g_rematchCoverSince = GetTickCount();
-    // A new bar colour every rematch (TheSplitScreenGuy 2026-11-24): any hue, fairly saturated.
-    g_rematchHue = float((GetTickCount() * 2654435761u) >> 16 & 0xFFFF) / 65536.f;
-    InterlockedExchange(&g_rematchCover, 1);
+    cover();
     Log("rematch: same characters (%d vs %d picks preset)", size[0], size[1]);
 }
 // HSV (h 0..1) -> opaque ARGB.
@@ -779,8 +808,9 @@ void DrawRematchCover() {
     static DWORD exitAt = 0;
     const DWORD now = GetTickCount();
     if (now - g_rematchCoverSince < 100) { sawSelect = false; exitAt = 0; }
-    if (vsel::InSelect()) sawSelect = true;
-    if (!exitAt && ((sawSelect && !vsel::InSelect() && InMatch()) || now - g_rematchCoverSince > 30000))
+    const bool inSelect = vsel::AnyInSelect();   // (Simultaneous: until every cell is past its select)
+    if (inSelect) sawSelect = true;
+    if (!exitAt && ((sawSelect && !inSelect && InMatch()) || now - g_rematchCoverSince > 30000))
         exitAt = now;   // the match is ready: the title leaves first
     if (exitAt && now - exitAt >= kRematchExitMs) {
         sawSelect = false;
@@ -790,37 +820,41 @@ void DrawRematchCover() {
         return;
     }
     const float t = float(now - g_rematchCoverSince);
-    const float y0 = 430.f, y1 = 650.f, bh = y1 - y0;
-    const uint32_t base = HsvArgb(g_rematchHue, 0.70f, 0.72f), dark = HsvArgb(g_rematchHue, 0.80f, 0.36f),
-                   light = HsvArgb(g_rematchHue, 0.35f, 0.98f);
+    // Look (TheSplitScreenGuy 2026-12-26: "slightly redesign our rematch screen to use that font as well"): the winner screen's - its dark
+    // violet, pixel blocks along the bar, "REMATCH" as "nP WINS", the line below in the results table's font.
+    const float y0 = 404.f, y1 = 684.f, bh = y1 - y0;
+    const uint32_t base = HsvArgb(g_rematchHue, 0.72f, 0.62f), dark = HsvArgb(g_rematchHue, 0.85f, 0.24f),
+                   light = HsvArgb(g_rematchHue, 0.45f, 1.00f);
     menuovl::Begin();
-    menuovl::Rect(0, 0, 1920, 1080, 0xFF060816);
-    // Bar: colour gradient, slanted stripes scrolling right, gloss on the top 40%, bright / dark edge lines.
+    menuovl::RectV(0, 0, 1920, 540, 0xFF060412, 0xFF1A0E3C);
+    menuovl::RectV(0, 540, 1920, 1080, 0xFF1A0E3C, 0xFF060412);
     menuovl::RectV(0, y0, 1920, y1, base, dark);
-    {
-        const float period = 90.f, w = 34.f, slant = bh * 0.55f, off = fmodf(t * 0.12f, period);
+    {   // slanted stripes scrolling right
+        const float period = 120.f, w = 48.f, slant = bh * 0.32f, off = fmodf(t * 0.12f, period);
         for (float sx = -period - slant + off; sx < 1920.f + period; sx += period) {
             float q[8] = {sx + slant, y0, sx + slant + w, y0, sx + w, y1, sx, y1};
-            menuovl::Quad(q, 0x14FFFFFF);
+            menuovl::Quad(q, 0x12FFFFFF);
         }
     }
-    menuovl::RectV(0, y0, 1920, y0 + bh * 0.40f, (light & 0x00FFFFFF) | 0x60000000, (light & 0x00FFFFFF) | 0x00000000);
-    menuovl::Rect(0, y0 - 6, 1920, y0, (light & 0x00FFFFFF) | 0xFF000000);
-    menuovl::Rect(0, y0, 1920, y0 + 2, 0xC0FFFFFF);
-    menuovl::Rect(0, y1, 1920, y1 + 6, (dark & 0x00FFFFFF) | 0xFF000000);
-    menuovl::Rect(0, y1 - 2, 1920, y1, 0x80000000);
-    {   // shine sweep: a wide slanted white band every 2 s
-        float ph = fmodf(t, 2000.f) / 900.f;
-        if (ph < 1.f) {
-            const float w = 160.f, slant = bh * 0.6f, sx = -w - slant + (1920.f + 2 * w + 2 * slant) * ph;
-            float q[8] = {sx + slant, y0, sx + slant + w, y0, sx + w, y1, sx, y1};
-            menuovl::Quad(q, 0x30FFFFFF);
+    {   // edges: a bright line, then two rows of blocks thinning out away from the bar, scrolling against each other
+        const float c = 16.f, off = fmodf(t * 0.06f, 4.f * c);
+        const uint32_t rgb = light & 0x00FFFFFF;
+        menuovl::Rect(0, y0 - 6, 1920, y0, light);
+        menuovl::Rect(0, y1, 1920, y1 + 6, light);
+        for (float x = -4.f * c; x < 1920.f + 4.f * c; x += 2.f * c) {
+            menuovl::Rect(x + off, y0 - 6 - c, x + off + c, y0 - 6, 0xB0000000 | rgb);
+            menuovl::Rect(x - off + 2.f * c, y1 + 6, x - off + 3.f * c, y1 + 6 + c, 0xB0000000 | rgb);
+        }
+        for (float x = -4.f * c; x < 1920.f + 4.f * c; x += 4.f * c) {
+            menuovl::Rect(x + off + c, y0 - 6 - 2 * c, x + off + 2 * c, y0 - 6 - c, 0x58000000 | rgb);
+            menuovl::Rect(x - off + 3 * c, y1 + 6 + c, x - off + 4 * c, y1 + 6 + 2 * c, 0x58000000 | rgb);
         }
     }
     // Line motion (title and subtitle, TheSplitScreenGuy 2026-11-24): ease-out in from off-screen left, slow creep
     // (+70 px, easing), ease-in out to the right. delay = ms behind the title (the subtitle trails it); the
     // exit of a delayed line starts that much later but still ends with the cover.
-    auto line = [&](float delay, float y, const char* s, float size, uint32_t rgb, float halfW) {
+    auto line = [&](float delay, float y, const char* s, float px, uint32_t rgb, bool title) {
+        const float halfW = menuovl::TextWidth(s, px) / 2 + (title ? 2.f * px : 0.f), size = 8.f * px;
         const float tt = t - delay, start = -halfW - 60.f, end = 1920.f + halfW + 60.f;
         if (tt <= 0.f) return;
         float x, speed = 0.f;   // speed for the streak: 1 = fastest
@@ -840,12 +874,14 @@ void DrawRematchCover() {
         if (speed > 0.05f)   // motion streak: fading copies trailing on the left (it only moves right)
             for (int k = 3; k >= 1; k--) {
                 uint32_t a = uint32_t(70.f * speed / k);
-                menuovl::FontText(x - k * size * 0.6f * speed, y, s, size, (a << 24) | rgb, 1, false);
+                menuovl::Text(x - k * size * 0.6f * speed, y, s, px, (a << 24) | rgb, 1);
             }
-        menuovl::FontText(x, y, s, size, 0xFF000000u | rgb, 1);
+        if (title) { menuovl::StyledText(x, y, s, px, 0xFFFFFFFF, light, 0xFF06102E, 0xFF14306A, 1); return; }
+        menuovl::Text(x + px, y + px, s, px, 0xC0000000, 1);
+        menuovl::Text(x, y, s, px, 0xFF000000u | rgb, 1);
     };
-    line(0.f, 470, "REMATCH", 96, 0xFFFFFF, menuovl::FontWidth("REMATCH", 96) / 2);
-    line(120.f, 585, "Same characters - get ready", 40, 0xE8EEFF, menuovl::FontWidth("Same characters - get ready", 40) / 2);
+    line(0.f, 440, "REMATCH", 20, 0xFFFFFF, true);
+    line(120.f, 620, "SAME FIGHTERS - GET READY!", 5, 0xFFD040, false);
     menuovl::End();
 }
 
@@ -1169,6 +1205,68 @@ void Enter() {
         Log("clash: enter crashed (caught)");
     }
 }
+// Where a hero may stand when it is put into the fight (2026-12-26). GroundAt: the platform / box top / ramp under a place (a
+// little over it counts too), else the floor. StartX: never in a box, nor cut off from `from` by a wall nobody can jump over.
+bool BoxAt(float x, float y); float GroundAt(uintptr_t rec, float x, float y); float FreeX(float x, float y); float StartX(float x, float y, float from); void Footing(float& x, float& y); float Support(float x, float y);
+// The ground each hero starts on, its floor until the fight begins (2026-12-26: Iron Man, Storm and Magneto move below the deck's
+// height in their intros; the deck was no floor for them any more, they fell through and were out as the fight started).
+float g_introY[6] = {-3000.f, -3000.f, -3000.f, -3000.f, -3000.f, -3000.f};
+float g_spawn[64]; int g_spawnN = 0;   // the stage's spawn points (x, y), read at the round's start
+void Upright(uintptr_t r, int i);   // (below, at ReturnParked)
+uint32_t Rnd() {
+    static uint32_t s = 0;
+    if (!s) { LARGE_INTEGER q; QueryPerformanceCounter(&q); s = static_cast<uint32_t>(q.QuadPart ^ (q.QuadPart >> 32)) | 1u; }
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    return s;
+}
+// Hero Clash: every hero starts at a random one of the stage's spawn points, or of the six usual places (TheSplitScreenGuy 2026-12-26: "make
+// spawns truly random, so i dont spawn in the same place over and over"). Not where it started last time, not on top of
+// each other where there is room, all inside the widest view. Team Play: each team on its own side, which one is random.
+float g_startMid = 0.f;   // the middle of the starting places (CameraOn)
+void RandomStarts(const float (*c)[2], int n, float* sx, float* sy) {
+    static int last[6] = {-1, -1, -1, -1, -1, -1};
+    int seat[6], ns = 0, pick[6] = {}, idx[32];
+    for (int i = 0; i < 6; i++) if ((i >> 1) < vsel::TeamSize(i & 1)) seat[ns++] = i;
+    if (n < 6 || n > 32 || !ns) return;
+    const float mw = customstage::MatchMaxWidth(), view = (mw >= 640.f ? (std::min)(mw, 3200.f) : 1920.f) - 160.f;
+    const bool team = selgame::TeamPlay();
+    for (int k = 0; k < n; k++) idx[k] = k;
+    bool ok = false;
+    for (int t = 0; t < 240 && !ok; t++) {
+        const float gap = t < 80 ? 150.f : t < 160 ? 80.f : 0.f;
+        for (int k = n - 1; k > 0; k--) std::swap(idx[k], idx[Rnd() % (k + 1)]);
+        float lo = 1e9f, hi = -1e9f;
+        int got = 0;
+        for (int k = 0; k < n && got < ns; k++) {
+            const float* p = c[idx[k]];
+            bool fits = team || t >= 200 || idx[k] != last[seat[got]];
+            for (int j = 0; j < got && fits; j++) fits = std::fabs(c[pick[j]][0] - p[0]) >= gap || std::fabs(c[pick[j]][1] - p[1]) >= 120.f;
+            if (!fits) continue;
+            pick[got++] = idx[k];
+            lo = (std::min)(lo, p[0]); hi = (std::max)(hi, p[0]);
+        }
+        ok = got == ns && hi - lo <= view;
+    }
+    if (!ok) return;   // (points too far apart for one view: the first six)
+    if (team) {
+        std::sort(pick, pick + ns, [c](int a, int b) { return c[a][0] < c[b][0]; });
+        const int first = Rnd() & 1;
+        int order[6], m = 0;
+        for (int s : {first, first ^ 1}) for (int q = 0; q < ns; q++) if ((seat[q] & 1) == s) order[m++] = seat[q];
+        int na = 0;
+        for (int q = 0; q < ns; q++) na += (seat[q] & 1) == first;
+        for (int k = na - 1; k > 0; k--) std::swap(pick[k], pick[Rnd() % (k + 1)]);
+        for (int k = ns - 1; k > na; k--) std::swap(pick[k], pick[na + Rnd() % (k - na + 1)]);
+        for (int q = 0; q < ns; q++) seat[q] = order[q];
+    }
+    float lo = 1e9f, hi = -1e9f;
+    for (int q = 0; q < ns; q++) {
+        const int i = seat[q];
+        sx[i] = c[pick[q]][0]; sy[i] = c[pick[q]][1]; last[i] = pick[q];
+        lo = (std::min)(lo, sx[i]); hi = (std::max)(hi, sx[i]);
+    }
+    g_startMid = (lo + hi) * 0.5f;
+}
 // spawn / spawn1: put every living off-screen fighter in the way the round (Training reset, mode handler
 // case 9) puts the points in: +0x00 = 1, u32 +0x04 = 0x100 (spawn) or 1 (spawn1), then the full fighter
 // init FUN_140623680(rec) (clears +0x280.., sets the opponent, character setup), then a position.
@@ -1179,20 +1277,62 @@ void Spawn(uint32_t st4) {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
         if (!st) return;
         int n = 0;
+        // The stage's spawn points, else the usual places, moved clear of the stage's boxes (RandomStarts: who gets which).
+        g_spawnN = selgame::HeroClash() && !selgame::ArcadeLaunch() ? customstage::MatchSpawns(g_spawn, 32) : 0;
+        const float mid = Read<float>(st + 0x6914);
+        float sx[6], sy[6];
+        const float from = FreeX(mid, 0.f);
+        float c[32][2];
+        const int nc = g_spawnN >= 6 ? g_spawnN : 6;
+        for (int i = 0; i < nc; i++) {
+            c[i][1] = g_spawnN ? g_spawn[2 * i + 1] : 0.f;
+            c[i][0] = g_spawnN ? FreeX(g_spawn[2 * i], c[i][1]) : StartX(mid + kX[i], 0.f, from);
+            Footing(c[i][0], c[i][1]);
+        }
+        g_startMid = 0.f;
+        for (int i = 0; i < 6; i++) { sx[i] = c[i][0]; sy[i] = c[i][1]; g_startMid += sx[i] / 6.f; }
+        const bool shuffled = st4 != 1 && selgame::HeroClash() && !selgame::ArcadeLaunch();
+        if (shuffled) RandomStarts(c, nc, sx, sy);
+        for (int i = 0; i < 6; i++) g_introY[i] = GroundAt(Rec(st, i), sx[i], sy[i]);
+        // Everyone looks at the middle: the left point's facing for those left of it, the right one's for the others.
+        const uint8_t look[2] = {Read<uint8_t>(Rec(st, 0) + 0x174), Read<uint8_t>(Rec(st, 1) + 0x174)};
+        const bool turn = shuffled && look[0] != look[1];
+        for (int i = 0; i < 2; i++) {   // the two points are placed by the game: moved over (their intro may walk in from there)
+            const bool flip = turn && (sx[i] < g_startMid ? 0 : 1) != i;
+            if (sx[i] == mid + kX[i] && sy[i] == 0.f && !flip) continue;
+            const uintptr_t r = Rec(st, i);
+            if (flip) {   // (from the other side: the way in is mirrored too)
+                *reinterpret_cast<uint16_t*>(r + 0x174) = look[i ^ 1];
+                *reinterpret_cast<uint8_t*>(r + 0x282) = look[i ^ 1];
+                float& x = *reinterpret_cast<float*>(r + 0x50);
+                x = 2.f * (mid + kX[i]) - x;
+                *reinterpret_cast<float*>(r + 0x78) = -Read<float>(r + 0x78);
+                *reinterpret_cast<float*>(r + 0x84) = -Read<float>(r + 0x84);
+            }
+            const float ox = Read<float>(r + 0x50), oy = Read<float>(r + 0x54);
+            const float g = GroundAt(r, sx[i], sy[i]) - Read<float>(r + 0x574);
+            *reinterpret_cast<float*>(r + 0x50) = ox + sx[i] - (mid + kX[i]);
+            *reinterpret_cast<float*>(r + 0x54) = oy + g;
+            Log("clash: P%d starts at %.0f, %.0f (was %.0f, %.0f)", i + 1, Read<float>(r + 0x50), Read<float>(r + 0x54), ox, oy);
+        }
         for (int i = 2; i < 6; i++) {
             uintptr_t r = Rec(st, i);
             auto* b = reinterpret_cast<uint8_t*>(r);
             if (b[0] || (st4 == 1 && Read<uint16_t>(r + game::kCharHealth) == 0)) continue;
             if ((i >> 1) >= vsel::TeamSize(i & 1)) continue;   // no fighter on this seat (Hero Clash 2..5 fighters)
             uintptr_t pt = Rec(st, b[2]);   // same team's first record (on point at the round start)
-            *reinterpret_cast<uint16_t*>(r + 0x174) = *reinterpret_cast<uint16_t*>(pt + 0x174);
+            *reinterpret_cast<uint16_t*>(r + 0x174) = turn ? look[sx[i] < g_startMid ? 0 : 1] : *reinterpret_cast<uint16_t*>(pt + 0x174);
+            if (turn) b[0x282] = b[0x174];
             b[0] = 1;
             *reinterpret_cast<uint32_t*>(r + 4) = st4 ? st4 : Read<uint32_t>(pt + 4);
             // Intro step (+0x06) at most 1, as with nearly every point: Dr. Doom is at step 2 already here, and a
             // teammate whose intro has only steps 0 and 1 (Strider) jumped through its table's end (crash 14067A2DB, 2026-12-24).
-            if (!st4 && b[6] > 1) { b[6] = 1; b[7] = 0; }
+            // The inner step (+0x07) always from its start: Sakura's intro is at inner step 5 here, and Wolverine's (bone claws)
+            // table is shorter (null call from 140738C2B / 140736E8D, returning to 14064109A; 2026-12-28, 2 of 2 starts).
+            if (!st4) { if (b[6] > 1) b[6] = 1; b[7] = 0; }
             *reinterpret_cast<uint16_t*>(r + game::kCharHealth) = Read<uint16_t>(pt + game::kCharHealth);
             *reinterpret_cast<uint16_t*>(r + game::kCharRedHealth) = Read<uint16_t>(pt + game::kCharRedHealth);
+            Upright(r, i);
             reinterpret_cast<InitFn>(0x140623680)(r);
             // Then the game's own "point is off screen -> bring it in at neutral" (FUN_14061EBE0 top):
             // +0x2A1 = 60, +0x00 = 1, +0x04 = 1, +0x05 = 0, FUN_140635AD0(rec, 0) (action 0 = neutral).
@@ -1206,11 +1346,12 @@ void Spawn(uint32_t st4) {
                 reinterpret_cast<ActFn>(0x140635AD0)(r, 0);
             }
             b[0x170] = 1;   // drawn (the points have 1; teammates stay invisible without it)
-            *reinterpret_cast<float*>(r + 0x50) = Read<float>(st + 0x6914) + kX[i];
+            *reinterpret_cast<float*>(r + 0x50) = sx[i];
             // On the ground (its own floor height +0x574, set at the match start), not the point's y: a point
             // whose intro starts in the air left its teammates hanging mid-air (TheSplitScreenGuy: Felicia, Mega Man, Jill).
-            *reinterpret_cast<float*>(r + 0x54) = Read<float>(r + 0x574);
+            *reinterpret_cast<float*>(r + 0x54) = GroundAt(r, sx[i], sy[i]);
             *reinterpret_cast<float*>(r + 0x58) = Read<float>(pt + 0x58);
+            if (sx[i] != mid + kX[i] || sy[i] != 0.f) Log("clash: P%d starts at %.0f, %.0f", i + 1, sx[i], Read<float>(r + 0x54));
             n++;
         }
         Log("clash: spawn (st4 %X) -> %d fighters (points at intro step %d / %d)", st4, n, Read<uint8_t>(Rec(st, 0) + 6), Read<uint8_t>(Rec(st, 1) + 6));
@@ -1301,19 +1442,423 @@ struct PointSwap {
 //   other team's point (TheSplitScreenGuy 2026-11-22: Rogue's down-forward + LP+HP grab super only on P1 / P2).
 constexpr uintptr_t kHitApply = 0x14063A4A0;
 const uintptr_t kHitApplyCall[1] = {0x1406218EA};
+// Hurt boxes (TheSplitScreenGuy 2026-12-26: "hurtboxes too, to inflict damage on characters and knock them back"), Hero Clash only. A
+// hero touching one is marked as hit the way the game's own hit test does it (FUN_140621C90: +0x22B, +0x248 = the
+// attacking object, +0x250 = its fighter), by a made-up object with an attack of ours (0x1C bytes: +0 damage, +1 reaction
+// (2 = the knockdown flight a K.O. uses), +2 flags (8 = can't be blocked), +5 hit stop, +8 / +9 angle / speed, +0xB spark, +0xE 0x40 =
+// no meter for the attacker, +0x12 0x10 = no combo count). The game's hit resolution, run right after, does the rest:
+// damage, sound, the hit pose, K.O. Its "attacker" is the hero itself, so nobody gets the credit.
+float g_hurt[8 * 64]; int g_hurtN = 0;   // x0, x1, bottom, top, slope, damage %, knockback 1..4, launch height (0 = the hit's own)
+float g_hurtV[64] = {};   // how fast each one moves sideways ("boxesMove"), units a frame
+float g_lift[6] = {}; uint64_t g_liftAt[6] = {};   // a launch height waiting for the flight to start (LiftFly)
+alignas(16) uint8_t g_hurtObj[6][0x800];
+alignas(16) uint8_t g_hurtAtk[6][0x40];
+alignas(16) int16_t g_hurtBoxes[8] = {0, 8, 0, 8, 0, 8, 0, 8};
+uint8_t g_hurtDir[6] = {};
+bool FightPhase();
+void HurtHits(uintptr_t st) {
+    static uint64_t last[6] = {};
+    if (!g_hurtN || !g_ffa || !g_pointFix || !FightPhase()) return;
+    for (int i = 0; i < 6; i++) {
+        const uintptr_t r = Rec(st, i);
+        auto* b = reinterpret_cast<uint8_t*>(r);
+        // not hittable (+0x229 = 0: just back in, getting up ...), already hit in this frame, held in a throw, hurt a second ago
+        if (!b[0] || Read<uint16_t>(r + game::kCharHealth) == 0 || !b[0x229] || b[0x22B] || b[5] == 2 || g_frame - last[i] < 60) continue;
+        const float x = Read<float>(r + 0x50), y = Read<float>(r + 0x54);
+        for (int k = 0; k < g_hurtN; k++) {
+            const float* q = g_hurt + 8 * k;
+            if (x < q[0] - 30.f || x > q[1] + 30.f) continue;
+            const float mid = (q[0] + q[1]) * 0.5f, up = q[4] * ((x < q[0] ? q[0] : x > q[1] ? q[1] : x) - mid);
+            if (y >= q[3] + up || y + 100.f <= q[2] + up) continue;
+            last[i] = g_frame;
+            const int push = q[6] < 1.5f ? 0 : q[6] < 2.5f ? 1 : q[6] < 3.5f ? 2 : 3;
+            static const uint8_t kSpeed[4] = {5, 9, 14, 20};   // (13 threw a hero 860 units, over a 440 high tower)
+            uint8_t* a = g_hurtAtk[i];
+            memset(a, 0, sizeof(g_hurtAtk[i]));
+            const float dmg = q[5] * 1.44f + 0.5f;
+            a[0] = static_cast<uint8_t>(dmg < 1.f ? 1.f : dmg > 200.f ? 200.f : dmg);
+            a[1] = 2; a[2] = 8; a[5] = 8;   // (+3 = 3 gave the electric shock look)
+            a[8] = 0x1E; a[9] = kSpeed[push]; a[0xB] = 1; a[0xE] = 0x41; a[0x12] = 0x10;
+            uint8_t* o = g_hurtObj[i];
+            memset(o, 0, sizeof(g_hurtObj[i]));
+            o[0] = 1; o[3] = 1; o[0x228] = 2; o[0x230] = static_cast<uint8_t>(i);
+            *reinterpret_cast<float*>(o + 0x50) = x; *reinterpret_cast<float*>(o + 0x54) = y + 60.f; *reinterpret_cast<float*>(o + 0x58) = Read<float>(r + 0x58);
+            *reinterpret_cast<float*>(o + 0x6C) = *reinterpret_cast<float*>(o + 0x70) = 1.f;
+            *reinterpret_cast<uintptr_t*>(o + 0x1D0) = reinterpret_cast<uintptr_t>(g_hurtBoxes);
+            *reinterpret_cast<uintptr_t*>(o + 0x1D8) = reinterpret_cast<uintptr_t>(a);
+            *reinterpret_cast<uintptr_t*>(o + 0x240) = r;
+            *reinterpret_cast<uintptr_t*>(o + 0x258) = reinterpret_cast<uintptr_t>(a);   // (an armoured hero looks at its flags there: Colossus 0x140722C20, Sakura 0x1406EBC80, Captain America 0x140693F80; it was null: crash 2026-12-28, Colossus in the serpent's jaws)
+            g_lift[i] = q[7]; g_liftAt[i] = g_frame;
+            const uintptr_t part = Read<uintptr_t>(r + 0x260);
+            *reinterpret_cast<uintptr_t*>(r + 0x248) = reinterpret_cast<uintptr_t>(o);
+            *reinterpret_cast<uintptr_t*>(r + 0x250) = r;
+            *reinterpret_cast<uintptr_t*>(r + 0x258) = reinterpret_cast<uintptr_t>(a);
+            *reinterpret_cast<uint16_t*>(r + 0x236) = part ? Read<uint16_t>(part + 4) & 0x1FFF : 0;
+            b[0x22C] = a[5]; b[0x22E] = 0; b[0x22B] = 1;
+            // away from the box: from its middle, or over a wide one back where it came from
+            const float vx = Read<float>(r + 0x78);
+            g_hurtDir[i] = std::fabs(g_hurtV[k]) > 3.f ? g_hurtV[k] > 0.f   // (a moving one: the way it goes)
+                : x < q[0] + 40.f ? 0 : x > q[1] - 40.f ? 1 : std::fabs(vx) > 0.5f ? (vx < 0.f) : x > mid;
+            Log("clash: rec%d (ch %02X) touches hurt box %d (x %.0f..%.0f, y %.0f..%.0f, moving %.1f) at %.0f, %.0f: health %d, thrown %s", i, b[1], k + 1, q[0], q[1], q[2], q[3], g_hurtV[k], x, y, Read<uint16_t>(r + game::kCharHealth), g_hurtDir[i] ? "right" : "left");
+            break;
+        }
+    }
+}
+// Snapback ("knock a hero out, tag in the next one"): the attacking object's +0x22F names the partner to bring in; the reaction
+// 0x1406387D0 then marks the victim (+0x367, +0x2F3 = 0xC) and it leaves the view hidden. With all heroes on the field nobody comes in,
+// so it hung there until ReturnParked freed it (Dr. Doom on Marrow, 2026-12-27; only records 0 / 1, order 0). Without the partner
+// number the game's own "nobody left" branch runs: a plain knockdown flight. PinStart makes the pinball of it.
+void PinStart(int i, uintptr_t r);
+bool SnapbackHit(uintptr_t victim, uintptr_t att) {
+    const uintptr_t list = Read<uintptr_t>(att + 0x1D8);
+    if (!list || !Read<uint8_t>(att + 0x22F)) return false;
+    const uint8_t kind = Read<uint8_t>(list + (Read<uint8_t>(victim + 0x22E) & 0x7F) * 0x1C + 1) & 0x1F;
+    return kind < 0x16 && Read<uintptr_t>(0x140A75860 + kind * 8) == 0x1406387D0;
+}
 void HitApply(uintptr_t victim, uintptr_t att) {
+    for (int i = 0; i < 6; i++)
+        if (att == reinterpret_cast<uintptr_t>(g_hurtObj[i])) {   // (which way the "attacker" faces = where the hero flies)
+            *reinterpret_cast<uint8_t*>(victim + 0x232) = g_hurtDir[i];
+            reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(kHitApply)(victim, att);
+            Log("clash: rec%d hurt: health %d, state %d/%d, speed %.1f, %.1f", i, Read<uint16_t>(victim + game::kCharHealth), Read<uint8_t>(victim + 5), Read<uint8_t>(victim + 0x280), Read<float>(victim + 0x78), Read<float>(victim + 0x7C));
+            return;
+        }
     PointSwap ps;
     if (g_ffa && g_pointFix) ps.Apply(Read<uintptr_t>(victim + 0x250), victim);
+    const uint8_t partner = g_ffa && SnapbackHit(victim, att) ? Read<uint8_t>(att + 0x22F) : 0;
+    if (partner) *reinterpret_cast<uint8_t*>(att + 0x22F) = 0;
     reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(kHitApply)(victim, att);
+    if (partner) *reinterpret_cast<uint8_t*>(att + 0x22F) = partner;
     ps.Restore();
+    if (partner && Read<uint8_t>(victim + 5) == 3 && Read<uint8_t>(victim + 0x2F3) == 2)   // (not blocked)
+        for (int i = 0; i < 6; i++) if (Rec(Read<uintptr_t>(game::kStatePtr), i) == victim) PinStart(i, victim);
 }
 // Hero Clash: the hero's current target (+0x2C0, another team's hero) is also made its team's point during
 // this hero's frame: order +0x569 = 0 and team-table point slot T+0x20+side*0x18 = it, both put back after.
 // Grab supers only complete on the other team's point (TheSplitScreenGuy 2026-11-22: Rogue's down-forward + LP+HP grab
 // super broke off on anyone but P1 / P2). The point slot of the hero's own team is the hero (it runs as
 // the point anyway).
+// Heights in move code (TheSplitScreenGuy 2026-12-27: on Splitkeel Yard "the fist comes from the bottom of the screen" in Jin's Blodia
+// hyper). Nearly every effect starts from its hero or its hero's floor (+0x574). A few count from the camera instead: S+0x69B0 (the
+// ground under the regular camera, 0: Chun-Li, Cammy, Marrow, ...) and Jin's Blodia pieces (object handler 0x1407E0980) from the
+// screen's edges, which Hero Clash widens to the whole arena; the sideways fist (0x1407E2A50) never gets a height at all (0). During a hero's own update, and that of each object it owns (+0x28 =
+// its record), 69B0 is that hero's floor; Jin's pieces see a regular 640 x 480 screen on his floor, between him and his target.
+extern bool g_ffa;
+float g_fxFloor[6] = {}, g_fxMid[6] = {};
+uint64_t g_fxSeen[6] = {}, g_fxDown[6] = {};
+bool g_fxEdge[6] = {};   // Jin's Blodia: down held, so it comes from the screen's edge (TheSplitScreenGuy 2026-12-27)
+constexpr uint64_t kFxDownGrace = 12;   // (let go this many frames before it starts still counts)
+float FxFloor(uintptr_t rec, int i) {   // its floor; over a hole (kPit, -3000) the last one it had
+    const float fl = Read<float>(rec + 0x574);
+    if (fl > -2000.f) g_fxFloor[i] = fl;
+    return g_fxFloor[i];
+}
+struct FxView {
+    static constexpr int kN = 9;
+    static constexpr uint32_t kOff[kN] = {0x69B0, 0x6918, 0x6998, 0x699C, 0x6990, 0x6994, 0x6914, 0x695C, 0x6960};
+    uintptr_t st = 0; int n = 0; float old[kN], v0 = 0.f;   // v0: the floor given
+    void Set(uintptr_t s, int count, const float* v) {
+        st = s; n = count; v0 = v[0];
+        for (int k = 0; k < n; k++) { float& f = *reinterpret_cast<float*>(st + kOff[k]); old[k] = f; f = v[k]; }
+    }
+    void Restore() { for (int k = 0; k < n; k++) *reinterpret_cast<float*>(st + kOff[k]) = old[k]; n = 0; }
+};
+constexpr uintptr_t kObjRun = 0x14061E520, kBlodia = 0x1407E0980, kBlodiaFist = 0x1407E2A50;   // kObjRun(layer): runs every effect / projectile of a layer
+constexpr uint8_t kObjRunPrologue[24] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x1D, 0x33, 0x10, 0x8C, 0x02, 0x0F, 0xB6, 0xC1, 0x48, 0x8B, 0x9C, 0xC3, 0xE8, 0xED, 0x02, 0x00};
+// Jin's cockpit pieces (0x1407E11F0 - 0x1407E15C0) sit 320 from the screen's left side, the middle of a 640 screen only.
+// The handler picks its function through tables: 0x140AAB810 by +0x34 (the kind), that stub's by +4, the piece's own by +5.
+// A kind is a cockpit piece when its first own function is one of those (looked up once).
+uintptr_t BlodiaTable(uintptr_t f) {   // the table of "lea r8, table ... jmp [r8 + rax * 8]" near the function's start, 0 = none
+    if (f < 0x1407E0000 || f >= 0x1407E4000) return 0;
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(f);
+    for (int k = 0; k < 0x40; k++) {
+        if (b[k] != 0x4C || b[k + 1] != 0x8D || b[k + 2] != 0x05) continue;
+        for (int j = k + 7; j < k + 24; j++)
+            if (b[j] == 0x49 && b[j + 1] == 0xFF && b[j + 2] == 0x24 && b[j + 3] == 0xC0) return f + k + 7 + *reinterpret_cast<const int32_t*>(b + k + 3);
+    }
+    return 0;
+}
+bool BlodiaCockpit(uintptr_t o) {
+    static uint32_t kinds = 0; static bool looked = false;
+    if (!looked) {
+        looked = true;
+        for (int kind = 0; kind < 10; kind++) {
+            const uintptr_t steps = BlodiaTable(Read<uintptr_t>(0x140AAB810 + kind * 8ull));
+            for (int k = 0; steps && k < 2; k++) {
+                const uintptr_t own = BlodiaTable(Read<uintptr_t>(steps + k * 8ull)), f = own ? Read<uintptr_t>(own) : 0;
+                if (f >= 0x1407E11F0 && f < 0x1407E15C0) kinds |= 1u << kind;
+            }
+        }
+        Log("clash: Blodia cockpit pieces: kinds %03X", kinds);
+    }
+    const uint8_t kind = Read<uint8_t>(o + 0x34);
+    return kind < 10 && (kinds >> kind & 1);
+}
+// The missiles from the screen's edge: the hits are unseen shells that fly in from the robot's side (init 0x1407E1D70), the
+// explosions are drawn apart, anywhere in the 640 beside the left side (init 0x1407E1B70). TheSplitScreenGuy 2026-12-27: they
+// have to match, so an explosion goes where a shell stopped (a hero or the floor), else where the lowest one will land.
+struct BlodiaShells { float stop[8]; uint64_t at[8]; int n; float flyX, flyH; uint64_t flyAt; float lastX; uint64_t lastAt; } g_fxShell[6] = {};
+int BlodiaKind(uintptr_t o) {   // 1 = shell, 2 = explosion, 0 = another piece
+    const uint8_t kind = Read<uint8_t>(o + 0x34);
+    const uintptr_t steps = kind < 10 ? BlodiaTable(Read<uintptr_t>(0x140AAB810 + kind * 8ull)) : 0, init = steps ? Read<uintptr_t>(steps) : 0;
+    return init == 0x1407E1D70 ? 1 : init == 0x1407E1B70 ? 2 : 0;
+}
+void BlodiaAfter(uintptr_t st, uintptr_t o, int i, int kind, uint8_t step, uint8_t own, float fl) {   // after the piece ran; step / own: its +4 / +5 before
+    BlodiaShells& s = g_fxShell[i];
+    float* x = reinterpret_cast<float*>(o + 0x50);
+    static int logged = 0;
+    if (kind == 1 && own == 0) {
+        const float h = Read<float>(o + 0x54) - fl, vx = Read<float>(o + 0x78), vy = Read<float>(o + 0x7C);
+        if (Read<uint8_t>(o + 5) != 0) {
+            s.stop[s.n & 7] = *x; s.at[s.n & 7] = g_frame; s.n++; s.lastX = *x; s.lastAt = g_frame;
+            if (logged++ < 400) Log("clash: rec%d Blodia shell stops at x %.0f, %.0f above the floor", i, *x, h);
+        } else if (vy < 0.f && (s.flyAt != g_frame || h < s.flyH)) {
+            s.flyAt = g_frame; s.flyH = h; s.flyX = *x + vx * (h > 0.f ? h / -vy : 0.f); s.lastX = s.flyX; s.lastAt = g_frame;
+        }
+    } else if (kind == 2 && step == 0) {
+        const float was = *x; const char* how = "as it was";
+        int best = -1;
+        for (int k = 0; k < 8; k++) if (s.at[k] && g_frame - s.at[k] <= 20 && (best < 0 || s.at[k] > s.at[best])) best = k;
+        if (best >= 0) { *x = s.stop[best]; s.at[best] = 0; how = "a shell's stop"; }
+        else if (s.flyAt && g_frame - s.flyAt <= 1) { *x = s.flyX + static_cast<float>(Rnd() % 361) - 180.f; how = "a shell's landing"; }
+        else if (s.lastAt && g_frame - s.lastAt <= 90) { *x = s.lastX + static_cast<float>(Rnd() % 481) - 240.f; how = "around the last shell"; }   // (a few shells, some 60 explosions a hyper)
+        else {   // none about: somewhere the shells reach (~1600 from the robot's side)
+            const float l = Read<float>(st + 0x6990), r = Read<float>(st + 0x6994), u = (std::min)(r - l, 1600.f) * static_cast<float>(Rnd() % 1000) / 1000.f;
+            *x = Read<uint16_t>(o + 0x174) == 0 ? r - u : l + u; how = "in reach";
+        }
+        *x = (std::max)(Read<float>(st + 0x6990) + 20.f, (std::min)(Read<float>(st + 0x6994) - 20.f, *x));
+        if (logged++ < 400) Log("clash: rec%d Blodia explosion at x %.0f (%s, was %.0f)", i, *x, how, was);
+    }
+}
+// Other hypers' pieces that count from a regular screen's middle (S+0x6914) or sail in from its side: Jill's zombie and dogs, Ruby
+// Heart's ship (TheSplitScreenGuy 2026-12-28: "the giant zombie didn't spawn"). In the clash view they start far away and give up before
+// they arrive, so they see a regular screen around their hero and his target, like Jin's pieces. Found by which code reads
+// those fields; `kinds` = the object's +0x34 values it is for (bit n), 0 = all.
+constexpr uintptr_t kTronServbot = 0x14065C080;   // the Servbot at Tron's side (her King Servbot hyper is him); its code is apart from the others
+struct FxPiece { uint32_t fn, kinds; };
+constexpr FxPiece kFxRegular[] = {
+    {0x760410, 0}, {0x761EF0, 0}, {0x763090, 1u << 2}, {0x7638B0, 1u << 2}, {0x763A80, 0}, {0x767860, 0}, {0x77D7C0, 0}, {0x77D9C0, 0},
+    {0x77F950, 0}, {0x780050, 0}, {0x782290, 0}, {0x792B20, 0}, {0x79C420, 1u}, {0x7A0DD0, 3u << 9}, {0x7ADA80, 0}, {0x7AFAB0, 0},
+    {0x7B01D0, 0}, {0x7B4B50, 0}, {0x7B8160, 0}, {0x7BA920, 0},
+    {0x7894C0, 0x1Fu << 16},   // Ruby Heart's ship, its cannons and shots (not her ghosts)
+};
+bool FxRegular(uintptr_t fn, uint8_t kind) {
+    for (const FxPiece& p : kFxRegular) if (fn == 0x140000000ull + p.fn) return !p.kinds || (kind < 32 && (p.kinds >> kind & 1));
+    return false;
+}
+void FxTell(uintptr_t fn, uint8_t kind, uint8_t hero) {   // each sort of piece once, for the tests
+    static uint64_t seen[256] = {}; static int n = 0;
+    const uint64_t key = fn << 8 | kind;
+    for (int k = 0; k < n; k++) if (seen[k] == key) return;
+    if (n >= 256) return;
+    seen[n++] = key;
+    Log("clash: piece %llX kind %02X of hero %d%s", static_cast<unsigned long long>(fn), kind, hero, FxRegular(fn, kind) ? ", regular screen" : "");
+}
+void ObjRun(uint8_t layer) {   // (replaces the game's own 53-byte loop, in every mode)
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    const bool clash = g_ffa && selgame::HeroClash();
+    for (int i = 0; clash && st && i < 6; i++) {   // who holds down (players only)
+        const int pl = TeamPlayer(i & 1, i >> 1);
+        if (Read<uint8_t>(Rec(st, i) + 0x6B1) == 0 && input::Connected(pl) && (input::Word(pl) & game::kDown)) g_fxDown[i] = g_frame;
+    }
+    for (uintptr_t o = Read<uintptr_t>(st + 0x2EDE8 + layer * 8ull); o; o = Read<uintptr_t>(o + 0x10)) {
+        const uintptr_t fn = Read<uintptr_t>(o + 0x18);
+        FxView view; int shell = 0, hero = -1; uint8_t step = 0, own5 = 0;
+        // A hero's own pieces (code 0x140750000 - 0x140800000) leave when their hero is not the team's point (+0x569 != 0), like
+        // after a tag. In a clash every hero is one, also while his pieces run: Jill's kneeling hyper lost its helper as the
+        // second / third of a team and she waited for it, kneeling, for the rest of the match (2026-12-27).
+        // And their team's point in the team table too, with their target as the other team's (PointSwap, as in the hero's own
+        // frame): the helpers of 3P - 6P looked for 1P and 2P there (2026-12-28: Jill's monster only came for 1P).
+        uint8_t* ordAt = nullptr; uint8_t ord = 0; PointSwap ps;
+        if (clash) {
+            const uintptr_t own = Read<uintptr_t>(o + 0x28), first = Rec(st, 0);
+            const int i = own >= first && own < first + 6 * game::kSideBlockStride && (own - first) % game::kSideBlockStride == 0 ? int((own - first) / game::kSideBlockStride) : -1;
+            if (i >= 0) {
+                const bool piece = (fn >= 0x140750000 && fn < 0x140800000) || fn == kTronServbot;
+                if (g_pointFix && piece) {
+                    const uintptr_t foe = Read<uintptr_t>(own + 0x2C0);
+                    if (foe >= first && foe < first + 6 * game::kSideBlockStride && (foe - first) % game::kSideBlockStride == 0) ps.Apply(own, foe);
+                }
+                if (g_pointFix && !ps.on && piece && (ord = Read<uint8_t>(own + 0x569)) != 0) { ordAt = reinterpret_cast<uint8_t*>(own + 0x569); *ordAt = 0; }
+                const float fl = FxFloor(own, i);
+                if (fn == kBlodiaFist) *reinterpret_cast<float*>(o + 0x54) = fl;
+                const bool regular = fn >= 0x140750000 && fn < 0x140800000 && FxRegular(fn, Read<uint8_t>(o + 0x34));
+                if (fn >= 0x140750000 && fn < 0x140800000) FxTell(fn, Read<uint8_t>(o + 0x34), Read<uint8_t>(own + 1));
+                if (fn == kBlodia || fn == kBlodiaFist || regular) {
+                    if (g_frame - g_fxSeen[i] > 90) {   // a new hyper: where the screen's middle would be (kept until its last piece is gone)
+                        const float x = Read<float>(own + 0x50);
+                        uintptr_t foe = Read<uintptr_t>(own + 0x2C0);
+                        float d = foe >= first && foe < first + 6 * game::kSideBlockStride ? (Read<float>(foe + 0x50) - x) * 0.5f : 0.f;
+                        d = d < -200.f ? -200.f : d > 200.f ? 200.f : d;
+                        g_fxMid[i] = x + d;
+                        g_fxEdge[i] = !regular && g_fxDown[i] && g_frame - g_fxDown[i] <= kFxDownGrace;
+                        static int told = 0;
+                        if (!regular && told++ < 40) Log("clash: rec%d Blodia comes from %s (down last held %lld frames before)", i, g_fxEdge[i] ? "the screen's edge" : "nearby", g_fxDown[i] ? static_cast<long long>(g_frame - g_fxDown[i]) : -1LL);
+                        static int logged = 0;
+                        if (logged++ < 20) Log("clash: rec%d %s: a regular screen around x %.0f on floor %.0f (edges were %.0f..%.0f, %.0f..%.0f, ground %.0f)", i, regular ? "hyper pieces" : "Blodia", g_fxMid[i], fl,
+                                               Read<float>(st + 0x6990), Read<float>(st + 0x6994), Read<float>(st + 0x699C), Read<float>(st + 0x6998), Read<float>(st + 0x69B0));
+                    }
+                    g_fxSeen[i] = g_frame;
+                    const float m = g_fxMid[i];
+                    float v[FxView::kN] = {fl, fl + 95.f, fl + 335.f, fl - 145.f, m - 320.f, m + 320.f, m, m, fl + 95.f};
+                    if (g_fxEdge[i]) { v[4] = Read<float>(st + 0x6990); v[5] = Read<float>(st + 0x6994); v[6] = v[7] = (v[4] + v[5]) * 0.5f; if (fn == kBlodia && BlodiaCockpit(o)) v[4] = v[6] - 320.f; else if (fn == kBlodia && (shell = BlodiaKind(o)) != 0) { hero = i; step = Read<uint8_t>(o + 4); own5 = Read<uint8_t>(o + 5); } }   // the real screen's sides and middle (0x6914 is 320 from the left side), his floor's height
+                    view.Set(st, FxView::kN, v);
+                } else {
+                    view.Set(st, 1, &fl);
+                }
+            }
+        }
+        reinterpret_cast<void (*)(uintptr_t)>(fn)(o);
+        ps.Restore();
+        if (ordAt && *ordAt == 0) *ordAt = ord;
+        if (shell && Read<uintptr_t>(o + 0x18) == fn) BlodiaAfter(st, o, hero, shell, step, own5, view.v0);
+        if (view.n && view.v0 > 1.f && Read<uintptr_t>(o + 0x18) == fn && Read<float>(o + 0x54) == 0.f && Read<float>(o + 0x50) != 0.f) {   // a find for tests: other effects left at height 0
+            static uintptr_t seen[24] = {}; static int ns = 0; bool had = ns >= 24;
+            for (int k = 0; k < ns; k++) had |= seen[k] == fn;
+            if (!had) { seen[ns++] = fn; Log("clash: effect %llX (hero %d) stays at height 0, floor %.0f", static_cast<unsigned long long>(fn), Read<uint8_t>(Read<uintptr_t>(o + 0x28) + 1), view.v0); }
+        }
+        view.Restore();
+    }
+}
+bool InstallObjRun() {
+    auto* fn = reinterpret_cast<uint8_t*>(kObjRun);
+    if (memcmp(fn, kObjRunPrologue, sizeof(kObjRunPrologue)) != 0) return false;
+    uint8_t patch[14] = {0xFF, 0x25, 0, 0, 0, 0};
+    const uintptr_t to = reinterpret_cast<uintptr_t>(&ObjRun);
+    memcpy(patch + 6, &to, 8);
+    DWORD old;
+    if (!VirtualProtect(fn, sizeof(patch), PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(fn, patch, sizeof(patch));
+    VirtualProtect(fn, sizeof(patch), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, sizeof(patch));
+    return true;
+}
+// Spider-Man's Maximum Spider (action 0x1D, +0x299 = 4): from the wall he dives at his target, then from each screen edge back at whoever
+// he hit, 5 hits in all. A dive gets 30 frames (+0x30, about 1150 units): enough for a regular screen, not for the clash view, so
+// it ended after the first hit (TheSplitScreenGuy 2026-12-28). In a clash the first dive goes on until it meets an edge or the floor, and
+// after a hit he turns at edges a regular screen apart, around the hero he hit. His data d = record + 0x36C: +0x19 hit, +0x1B edges
+// met now (1 right, 2 left, 4 floor, 8 top), +0x1D the ones before, +0x20 the hero he hit. Slots: his steps "dive" and "at the edge".
+constexpr uintptr_t kSpiderDive = 0x140699A90, kSpiderEdge = 0x140699C80, kSpiderSlots = 0x140A83A50;
+struct SpiderRun { float lo, hi, top; bool set; uint8_t at; int first; } g_spider[6] = {};
+void SpiderStep(uintptr_t rec, uintptr_t d, uintptr_t fn) {
+    using Fn = void (*)(uintptr_t, uintptr_t);
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    int i = -1;
+    for (int k = 0; st && k < 6; k++) if (Rec(st, k) == rec) i = k;
+    if (i < 0 || !g_ffa || !g_pointFix || !selgame::HeroClash()) { reinterpret_cast<Fn>(fn)(rec, d); return; }
+    SpiderRun& s = g_spider[i];
+    auto& lo = *reinterpret_cast<float*>(st + 0x6990); auto& hi = *reinterpret_cast<float*>(st + 0x6994); auto& top = *reinterpret_cast<float*>(st + 0x6998);
+    auto& edge = *reinterpret_cast<uint8_t*>(rec + 0x2AD); auto& left = *reinterpret_cast<uint16_t*>(rec + 0x30);
+    const float was[3] = {lo, hi, top}, x = Read<float>(rec + 0x50), y = Read<float>(rec + 0x54), vx = Read<float>(rec + 0x78);
+    const bool dive = fn == kSpiderDive, hit = Read<uint8_t>(d + 0x19) != 0 || (Read<uint8_t>(rec + 0x22A) != 0);
+    if (dive && left == 30 && !Read<uint8_t>(d + 0x19)) { s.first = 0; s.set = false; }
+    if (dive && !hit && left <= 2 && s.first++ < 90) left = 2;
+    if (dive && hit && (!s.set || left == 30)) {   // a new pair of edges at the first hit and at each dive after it
+        uintptr_t v = Read<uint8_t>(d + 0x19) ? Read<uintptr_t>(d + 0x20) : Read<uintptr_t>(rec + 0x240);
+        const uintptr_t a = Rec(st, 0);
+        if (v < a || v >= a + 6 * game::kSideBlockStride) v = rec;
+        const float vx0 = Read<float>(v + 0x50), vy0 = Read<float>(v + 0x54), m = (std::max)(lo + 320.f, (std::min)(hi - 320.f, vx0));
+        s.lo = (std::max)(lo, m - 320.f); s.hi = (std::min)(hi, m + 320.f);
+        s.top = (std::min)(top, (std::max)(vy0 + 260.f, y + 160.f)); s.at = 0;
+        if (!s.set) left = (std::max)(left, static_cast<uint16_t>(24));   // (the rest of the first dive: to the edge)
+        s.set = true;
+        static int logged = 0;
+        if (logged++ < 60) Log("clash: rec%d Maximum Spider turns at %.0f..%.0f, top %.0f (view %.0f..%.0f, he is at %.0f)", i, s.lo, s.hi, s.top, lo, hi, x);
+    }
+    if (s.set && hit) {
+        if (dive) s.at = vx > 0.f && x + vx >= s.hi - 32.f ? 1 : vx < 0.f && x + vx <= s.lo + 32.f ? 2 : 0;
+        if (s.at) edge = s.at;
+        lo = s.lo + 32.f; hi = s.hi - 32.f; top = s.top;
+    }
+    reinterpret_cast<Fn>(fn)(rec, d);
+    lo = was[0]; hi = was[1]; top = was[2];
+}
+void SpiderDive(uintptr_t rec, uintptr_t d) { SpiderStep(rec, d, kSpiderDive); }
+void SpiderEdge(uintptr_t rec, uintptr_t d) { SpiderStep(rec, d, kSpiderEdge); }
+void InstallSpider() {
+    auto* slot = reinterpret_cast<uintptr_t*>(kSpiderSlots);
+    if (slot[0] != kSpiderDive || slot[1] != kSpiderEdge) { Log("clash: Maximum Spider's steps unexpected, left alone"); return; }
+    DWORD old;
+    if (!VirtualProtect(slot, 16, PAGE_READWRITE, &old)) return;
+    slot[0] = reinterpret_cast<uintptr_t>(&SpiderDive); slot[1] = reinterpret_cast<uintptr_t>(&SpiderEdge);
+    VirtualProtect(slot, 16, old, &old);
+}
+// Gambit's jump to the wall: Cajun Explosion (step 0x140704EB0, frames left in +0x30) and Cajun Escape (0x140705ED0, 0x1407061A0,
+// +0x32). He grabs the wall when his frames are up and he is at the edge (+0x2AD: 1 right, 2 left), else he lands and nothing happens.
+// A regular screen's edge is always in reach; the clash view's edges are the stage's ends, so the explosion failed (2026-12-28).
+// In a clash he flies about a regular screen, over his target if that is on his way, and the wall is there.
+constexpr uintptr_t kGambitFly[3] = {0x140704EB0, 0x140705ED0, 0x1407061A0}, kGambitSlot[3] = {0x140A90050, 0x140A8FFD0, 0x140A90020};
+constexpr uint32_t kGambitTimer[3] = {0x30, 0x32, 0x32};
+struct GambitFly { int last = -1; float to = 0.f; } g_gambit[6];
+void GambitStep(uintptr_t rec, uintptr_t d, int w) {
+    using Fn = void (*)(uintptr_t, uintptr_t);
+    const Fn own = reinterpret_cast<Fn>(kGambitFly[w]);
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    int i = -1;
+    for (int k = 0; st && k < 6; k++) if (Rec(st, k) == rec) i = k;
+    if (i < 0 || !g_ffa || !g_pointFix || !selgame::HeroClash()) { own(rec, d); return; }
+    GambitFly& s = g_gambit[i];
+    const int left = Read<int16_t>(rec + kGambitTimer[w]);
+    if (left < 0) { s.last = -1; own(rec, d); return; }
+    auto& x = *reinterpret_cast<float*>(rec + 0x50); auto& vx = *reinterpret_cast<float*>(rec + 0x78);
+    auto& edge = *reinterpret_cast<uint8_t*>(rec + 0x2AD);
+    const bool right = Read<uint8_t>(rec + 0x282) != 0;
+    if (left > s.last) {   // a new jump
+        const uintptr_t t = Read<uintptr_t>(rec + 0x2C0), a = Rec(st, 0);
+        const float ahead = t >= a && t < a + 6 * game::kSideBlockStride ? (Read<float>(t + 0x50) - x) * (right ? 1.f : -1.f) : 0.f;
+        float reach = ahead > 0.f ? (std::max)(420.f, (std::min)(950.f, ahead + 300.f)) : (std::max)(120.f, 420.f + ahead);
+        reach = (std::min)(reach, 30.f * static_cast<float>(left + 1));
+        const float lo = Read<float>(st + 0x6990) + 32.f, hi = Read<float>(st + 0x6994) - 32.f;
+        s.to = (std::max)(lo, (std::min)(hi, x + (right ? reach : -reach)));
+        static int logged = 0;
+        if (logged++ < 60) Log("clash: rec%d Gambit's wall at %.0f (he is at %.0f, target %.0f ahead, %d frames)", i, s.to, x, ahead, left);
+    }
+    s.last = left ? left : -1;
+    vx = (s.to - x) / static_cast<float>(left + 1);
+    const uint8_t was = edge;
+    if (left == 0) edge = right ? 1 : 2;
+    own(rec, d);
+    if (left == 0) edge = was;
+}
+void GambitFly0(uintptr_t rec, uintptr_t d) { GambitStep(rec, d, 0); }
+void GambitFly1(uintptr_t rec, uintptr_t d) { GambitStep(rec, d, 1); }
+void GambitFly2(uintptr_t rec, uintptr_t d) { GambitStep(rec, d, 2); }
+void InstallGambit() {
+    void (*const to[3])(uintptr_t, uintptr_t) = {&GambitFly0, &GambitFly1, &GambitFly2};
+    for (int k = 0; k < 3; k++) if (*reinterpret_cast<uintptr_t*>(kGambitSlot[k]) != kGambitFly[k]) { Log("clash: Gambit's wall steps unexpected, left alone"); return; }
+    for (int k = 0; k < 3; k++) {
+        auto* slot = reinterpret_cast<uintptr_t*>(kGambitSlot[k]);
+        DWORD old;
+        if (!VirtualProtect(slot, 8, PAGE_READWRITE, &old)) return;
+        *slot = reinterpret_cast<uintptr_t>(to[k]);
+        VirtualProtect(slot, 8, old, &old);
+    }
+}
+// Zangief's Ultra Final Atomic Buster (hyper number 17): two leaps with the one he holds (+0x06 = 3, +0x07 = 2 / 3 forward, 7 / 8 back),
+// so fast that only the screen's edge stops them: 270 and 470 units in a normal match, the whole stage in the clash view
+// (TheSplitScreenGuy 2026-12-28: "flying to the right edge and then the left edge"). In a clash they end where a regular screen would.
+struct GiefLeap { int step = 0; float from = 0.f; } g_gief[6];
+float GiefSpeed(uintptr_t rec, int i) {   // before his frame: the speed he had if it was cut for this frame, else NaN
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
+    GiefLeap& s = g_gief[i];
+    const int step = b[1] == 1 && b[5] == 0 && b[6] == 3 && b[0x280] == 0x1D && b[0x299] == 17 ? (b[7] == 2 || b[7] == 3 ? 1 : b[7] == 7 || b[7] == 8 ? 2 : 0) : 0;
+    const float x = Read<float>(rec + 0x50);
+    if (step != s.step) { s.step = step; s.from = x; }
+    if (!step) return NAN;
+    auto& vx = *reinterpret_cast<float*>(rec + 0x78);
+    const float was = vx, reach = step == 1 ? 270.f : 470.f, left = (std::max)(0.f, reach - std::fabs(x - s.from));
+    if (std::fabs(was) <= left) return NAN;
+    vx = was < 0.f ? -left : left;
+    return was;
+}
 void FighterFrameInner(uintptr_t rec) {
     using Fn = void (*)(uintptr_t);
+    float giefWas = NAN;
+    FxView view;
+    if (g_ffa && selgame::HeroClash()) {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        for (int i = 0; st && i < 6; i++) if (Rec(st, i) == rec) { const float fl = FxFloor(rec, i); view.Set(st, 1, &fl); if (g_pointFix) giefWas = GiefSpeed(rec, i); }
+    }
     uint8_t* b = reinterpret_cast<uint8_t*>(rec);
     PointSwap ps;
     if (g_pointFix && g_ffa) ps.Apply(rec, Read<uintptr_t>(rec + 0x2C0));
@@ -1325,6 +1870,8 @@ void FighterFrameInner(uintptr_t rec) {
         reinterpret_cast<Fn>(kFighterFrame)(rec);
         if (b[0x569] == 0) b[0x569] = ord;
     }
+    if (giefWas == giefWas && b[6] == 3 && (b[7] == 2 || b[7] == 3 || b[7] == 7 || b[7] == 8)) *reinterpret_cast<float*>(rec + 0x78) = giefWas + Read<float>(rec + 0x84);   // (still flying: the game's own speed goes on)
+    view.Restore();
     ps.Restore();
 }
 extern bool g_ffa;
@@ -1386,8 +1933,23 @@ void FreezeAll(uintptr_t st) {
             auto* b = reinterpret_cast<uint8_t*>(r);
             if (!b[0]) continue;
             uintptr_t bank = st + 0x1040 + uintptr_t(intptr_t(*reinterpret_cast<int16_t*>(r + 0x172))) * 0x38;
+            // e154: state 2 lasts one frame (FUN_140613390 copies the halved colours to the working palette, S+0x2C40 + slot
+            // * 0x20, and clears the state), so what is on screen counts: a working entry that is exactly the darkened source.
+            const int slot = *reinterpret_cast<int16_t*>(r + 0x172);
+            if (slot < 0 || slot > 0x78) continue;
             bool dark = false;
-            for (int k = 0; k < 8 && !dark; k++) dark = Read<uint32_t>(bank + 8 + k * 0x38) == 2;
+            for (int k = 0; k < 8 && !dark; k++) {
+                const uint32_t state = Read<uint32_t>(bank + 8 + k * 0x38);
+                if (state) { dark = state == 2; continue; }
+                const auto* src = reinterpret_cast<const uint16_t*>(bank + 0x18 + k * 0x38);
+                const auto* on = reinterpret_cast<const uint16_t*>(st + 0x2C40 + uintptr_t(slot + k) * 0x20);
+                bool same = true, differs = false;
+                for (int c = 0; c < 16 && same; c++) {
+                    same = on[c] == uint16_t((src[c] >> 1 & 0x777) | (src[c] & 0xF000));
+                    differs |= on[c] != src[c];
+                }
+                dark = same && differs;
+            }
             if (!dark) continue;
             reinterpret_cast<void (*)(uintptr_t, int)>(kPalMode)(r, 10);
             static int logged = 0;
@@ -1416,12 +1978,61 @@ void FreezeRelease(uintptr_t rec) {
 // and lands on the way down. Walking off the end puts the floor back and the game makes it fall; a player's double tap
 // down (a CPU fighter's crouch, anim group 3 at +0x1A1) on a platform drops through it (that platform is skipped until
 // the fighter is below it or off its span).
-float g_plat[3 * 16]; int g_platN = 0;   // (x0, x1, surface y); customstage RunTriggers (game thread)
+constexpr float kStep = 24.f;            // solid boxes: a step this low is walked up and down
+float g_plat[3 * 81]; int g_platN = 0;   // (x0, x1, surface y); customstage RunTriggers (game thread)
+uint8_t g_platSticky[81] = {}, g_killSticky[64] = {};   // bit 0 "stickyEdges", bit 1 (platforms) "noDrop"
+bool g_sticky = false;
+float g_platD[2 * 81] = {};              // "boxesMove": how far each went since the last frame (dx, dy), in g_plat's order
+float g_carry[2 * 6] = {};               // ... and took each hero along
+float g_platSl[81] = {};                 // a ramp's slope (a tilted solid box); the surface y is the one at its middle
+float PlatY(int p, float x) {
+    const float* q = g_plat + 3 * p;
+    return q[2] + g_platSl[p] * ((x < q[0] ? q[0] : x > q[1] ? q[1] : x) - (q[0] + q[1]) * 0.5f);
+}
+// Kill boxes and "no floor" (TheSplitScreenGuy 2026-12-26: "a kill box, like a void"), Hero Clash only: x0, x1, bottom, top, slope as
+// g_box. One that reaches under the floor is also a hole in it: the hero's floor there is kPit.
+constexpr float kPit = -3000.f, kVoidY = -200.f;   // (kVoidY: without a floor, K.O. this far under floor level - out of sight behind the panel)
+float g_kill[5 * 64]; int g_killN = 0; bool g_noFloor = false;
+// The Danger Room's hologram floor (TheSplitScreenGuy 2026-12-27: "I like the idea for the flickering hologram floor"): when the
+// room switches to a stage with gaps, a floor of light lies over them for a few seconds and nothing kills or hurts. On a
+// floating stage it comes up from under the heroes and lifts them to the deck. It is the last platform of g_plat (g_holoP),
+// put there every frame by PartyHoloApply. Its clock stands still in pauses and hyper freezes (not on the way up).
+constexpr double kHoloRise = 450.0, kHoloAll = 4000.0;   // ms: the way up; until it is gone (the switch's own veil covers the first second)
+double g_holoT = -1.0, g_holoLast = 0.0;                 // ms since the switch, -1 = none
+float g_holoFrom = 0.f, g_holoTo = 0.f, g_holoY = 0.f;
+int g_holoP = -1; bool g_holoReal = false, g_holoSettle = false;
+float g_holoSpan[2 * 32]; int g_holoSpans = 0;           // where it is needed (x0, x1)
+uint8_t g_platGo[81] = {}; bool g_anyGo = false;   // floors that switch off within the next seconds (PartySetLeaving, e172), in g_plat's order: no ground to stay on either
+struct RealGround { bool was = g_holoReal; RealGround() { g_holoReal = true; } ~RealGround() { g_holoReal = was; } };   // Support / KillAt as if it were gone already
+bool HoleAt(float x) {
+    if (g_noFloor) return true;
+    for (int k = 0; k < g_killN; k++) { const float* q = g_kill + 5 * k; if (q[2] < -1.f && x >= q[0] && x <= q[1]) return true; }
+    return false;
+}
+bool KillAt(float x, float y) {   // a hero standing at x, y touches one
+    if (g_holoT >= 0.0 && !g_holoReal) return false;
+    if (g_noFloor && y < kVoidY) return true;
+    for (int k = 0; k < g_killN; k++) {
+        const float* q = g_kill + 5 * k;
+        if (x < q[0] || x > q[1]) continue;
+        const float up = q[4] * (x - (q[0] + q[1]) * 0.5f);
+        if (y < q[3] + up && y + 90.f > q[2] + up) return true;
+    }
+    return false;
+}
 bool g_platOwn[6] = {};                  // its floor is ours (put back to g_platBase when no platform holds it)
 float g_platBase[6] = {};
 int g_platDrop[6] = {-1, -1, -1, -1, -1, -1};
+bool g_platLand[6] = {}; float g_platLandY[6] = {};   // came down through its floor in the last step: lands in this one (FighterFrame)
+constexpr float kLandSink = 0.5f;
+// An air punch / kick that hasn't hit yet (action 0x14, +0x22A = 0) goes on until 42.86 under the floor before it lands
+// (FUN_140636F70, DAT_14097EE60). On a platform the hero was put back on top each frame instead and shook there until the
+// attack was over (TheSplitScreenGuy 2026-12-26). While g_airSink is set it may be that far under its platform.
+constexpr float kAirSink = 43.5f;
+bool g_airSink[6] = {};
+int g_platDropN = 0;                      // the first this many can be dropped through; the rest are solid boxes' tops
 void PlatformFloor(uintptr_t rec) {
-    if (!g_platN && !(g_platOwn[0] | g_platOwn[1] | g_platOwn[2] | g_platOwn[3] | g_platOwn[4] | g_platOwn[5])) return;
+    if (!g_platN && !g_killN && !g_noFloor && !(g_platOwn[0] | g_platOwn[1] | g_platOwn[2] | g_platOwn[3] | g_platOwn[4] | g_platOwn[5])) return;
     __try {
         const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
         if (!st) return;
@@ -1436,13 +2047,19 @@ void PlatformFloor(uintptr_t rec) {
         }
         if (!g_platOwn[i]) g_platBase[i] = fl;
         const float x = Read<float>(rec + 0x50), y = Read<float>(rec + 0x54);
+        const bool hole = (g_killN || g_noFloor) && HoleAt(x);
+        const float base = hole ? kPit : g_platBase[i];
         int& drop = g_platDrop[i];
-        if (drop >= g_platN || (drop >= 0 && (y < g_plat[3 * drop + 2] - 2.f || x < g_plat[3 * drop] || x > g_plat[3 * drop + 1]))) drop = -1;
+        if (drop >= g_platN || (drop >= 0 && (y < g_plat[3 * drop + 2] - 2.f - (std::max)(0.f, g_platD[2 * drop + 1]) || x < g_plat[3 * drop] || x > g_plat[3 * drop + 1]))) drop = -1;
         int best = -1;
+        if (Read<uint8_t>(st + 0x324E0) >= 4) g_introY[i] = kPit;
+        const float intro = g_introY[i], from = (std::max)(y, intro);   // (intro: held up to where the hero started)
+        if (!g_platOwn[i]) g_airSink[i] = false;
         for (int p = 0; p < g_platN; p++) {
             const float* q = g_plat + 3 * p;
-            if (p == drop || x < q[0] || x > q[1] || y < q[2] - 1.f || q[2] <= g_platBase[i]) continue;
-            if (best < 0 || q[2] > g_plat[3 * best + 2]) best = p;
+            const float under = p == g_holoP ? 900.f : g_airSink[i] && std::fabs(PlatY(p, x) - fl) < kStep ? kAirSink : 1.f + (Read<float>(rec + 0x7C) <= 0.f ? (std::max)(0.f, g_platD[2 * p + 1]) : 0.f);   // (a rising platform meets a falling hero)
+            if (p == drop || x < q[0] || x > q[1] || from < PlatY(p, x) - under || PlatY(p, x) <= base) continue;
+            if (best < 0 || PlatY(p, x) > PlatY(best, x)) best = p;
         }
         // Dropping through (TheSplitScreenGuy 2026-12-18: a crouch dropped players off, so down-then-up super jumps were impossible
         // from a platform): players double tap down - a second down press within kPlatTapFrames of the first (the pad
@@ -1467,14 +2084,24 @@ void PlatformFloor(uintptr_t rec) {
             wasDown[i] = false; firstTap[i] = tapAt[i] = 0;
         }
         const bool onIt = best >= 0 && y < g_plat[3 * best + 2] + 1.f && Read<uint8_t>(rec + 6) == 0;
-        if (onIt && (human ? doubleTap : Read<uint8_t>(rec + 0x1A1) == 3)) {
+        if (onIt && best < g_platDropN && !(g_platSticky[best] & 2) && (human ? doubleTap : Read<uint8_t>(rec + 0x1A1) == 3)) {
             drop = best;
             tapAt[i] = 0;
             static int logged = 0;
             if (logged++ < 20) Log("clash: rec%d (%s) on platform %d: drops through (%s)", i, human ? "player" : "CPU", best + 1, human ? "double tap down" : "crouch");
             best = -1;
         }
-        if (best >= 0) { fl = g_plat[3 * best + 2]; g_platOwn[i] = true; }
+        // Down a low step of a solid box while standing / walking: straight onto the next one, no little fall (2026-12-26, stairs)
+        if (g_platN > g_platDropN && g_platOwn[i] && Read<float>(rec + 0x7C) <= 0.f && Read<uint8_t>(rec + 5) != 3 && std::fabs(y - fl) < 1.f) {
+            const float to = best >= 0 ? PlatY(best, x) : base;
+            if (y - to > 1.f && y - to <= kStep + 0.5f) *reinterpret_cast<float*>(rec + 0x54) = to;
+        }
+        if (g_platLand[i]) {
+            g_platLand[i] = false;
+            if (best >= 0 && std::fabs(PlatY(best, x) - g_platLandY[i]) < kStep) *reinterpret_cast<float*>(rec + 0x54) = PlatY(best, x) - kLandSink;
+        }
+        if (best >= 0) { fl = PlatY(best, x); g_platOwn[i] = true; }
+        else if (hole) { fl = intro; g_platOwn[i] = true; }   // (intro = kPit once the fight is on)
         else if (g_platOwn[i]) { fl = g_platBase[i]; g_platOwn[i] = false; }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -1497,7 +2124,54 @@ void FighterFrame(uintptr_t rec) {
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
+    const uintptr_t lst = Read<uintptr_t>(game::kStatePtr);
+    const int li = lst ? static_cast<int>((rec - (lst + game::kCharRecBase)) / game::kSideBlockStride) : -1;
+    const bool lOwn = li >= 0 && li < 6 && rec == Rec(lst, li) && g_platOwn[li];
+    const float lFl = lOwn ? Read<float>(rec + 0x574) : kPit, lY = Read<float>(rec + 0x54);
+    // +0x31D = how the hero got into its hyper. 3, 5, 7 and 8 = brought in by a partner: FUN_140625110 (hyper start) then takes no
+    // meter and shows no flash, and 8 even outlasts the hyper. Nobody is brought in in Hero Clash, so a hero left with one
+    // had free hypers for as long as it lasted (2026-12-26): back to 0, the hero's own hyper.
+    if (g_ffa && li >= 0 && li < 6) {
+        uint8_t& kind = *reinterpret_cast<uint8_t*>(rec + 0x31D);
+        if (kind == 3 || kind == 5 || kind == 7 || kind == 8) {
+            static int logged = 0;
+            if (logged++ < 20) Log("clash: rec%d (ch %02X) had hyper kind %d (free hypers) -> 0 (state %d, action %02X)", li, Read<uint8_t>(rec + 1), kind, Read<uint8_t>(rec + 5), Read<uint8_t>(rec + 0x280));
+            kind = 0;
+        }
+    }
+    const bool watch = g_ffa && g_meterOn && li >= 0 && li < 6;
+    const uint8_t frozeWas = watch ? Read<uint8_t>(rec + 0x310) : 0, lvWas = watch ? g_meter[li].lv : 0;
     FighterFrameInner(rec);
+    // A hyper that took no meter is logged with what the game knew about it (the team hyper pays a moment after its start).
+    if (watch) {
+        static int since[6] = {}, logged = 0;
+        static uint8_t from[6] = {};
+        if (!frozeWas && Read<uint8_t>(rec + 0x310)) { since[li] = 1; from[li] = lvWas; }
+        else if (since[li] && ++since[li] > 10) {
+            since[li] = 0;
+            if (g_meter[li].lv >= from[li] && logged++ < 40)
+                Log("clash: FREE HYPER by rec%d (ch %02X): level %d -> %d, kind %d, pending %d, partners %d, action %02X move %02X, cpu %d", li, Read<uint8_t>(rec + 1), from[li], g_meter[li].lv,
+                    Read<uint8_t>(rec + 0x31D), Read<uint8_t>(rec + 0x31C), Read<uint8_t>(rec + 0x321), Read<uint8_t>(rec + 0x280), Read<uint8_t>(rec + 0x299), Read<uint8_t>(rec + 0x6B1));
+        }
+    }
+    // Some moves (Guile's flying hypers, actions 15 and 1D) only land when a step STARTS under the floor: this step ends under
+    // it, the next one lands. Put back on top in between (HoldSolids), they never landed: 43 s in one move, drawn sliding along
+    // under the island (2026-12-26). So the floor stays, and PlatformFloor starts the next step a little under it.
+    if (li >= 0 && li < 6) {
+        float& y = *reinterpret_cast<float*>(rec + 0x54);
+        const auto* lb = reinterpret_cast<const uint8_t*>(rec);
+        const bool wasSink = g_airSink[li];
+        g_airSink[li] = lOwn && lFl > kPit && (lY >= lFl - 0.01f || wasSink) && y < lFl - 0.01f && y > lFl - kAirSink && lb[0x280] == 0x14 && lb[0x22A] == 0 && lb[5] == 0 &&
+                        Read<float>(rec + 0x574) == lFl;
+        const bool sunk = !g_airSink[li] && lOwn && lFl > kPit && (lY >= lFl - 0.01f || wasSink) && y < lFl - 0.01f && Read<float>(rec + 0x574) == lFl && Read<uint8_t>(rec + 5) != 2;
+        g_platLand[li] = sunk;
+        if (sunk) { g_platLandY[li] = lFl; y = lFl - kLandSink; }
+        else if (lOwn && g_introY[li] > kPit && lFl > kPit && y < lFl - kLandSink) {
+            static int logged = 0;
+            if (logged++ < 30) Log("clash: rec%d (ch %02X) under its ground in its intro: %.0f -> %.0f", li, Read<uint8_t>(rec + 1), y, lFl);
+            y = lFl - kLandSink;
+        }
+    }
     if (g_ffa && *reinterpret_cast<uint8_t*>(rec + 0x364)) {
         static int logged = 0;
         if (logged++ < 10) Log("clash: tag hand-over request from ch %02X dropped", Read<uint8_t>(rec + 1));
@@ -1567,12 +2241,16 @@ uint64_t TagRequest(uintptr_t rec, uint8_t kind) { return g_ffa ? 0 : g_tagReque
 //   +0x538 = 0x10FF, moved onto the caller. In Hero Clash nobody joins anyone; with the caller's teammates
 //   KO'd the slots pointed back at the caller itself, which then hung in its hyper (TheSplitScreenGuy 2026-11-23: Captain
 //   Commando stuck in a hyper, the game re-asking every 8 frames; earlier the same with Gambit). The slot is
-//   replaced: skipped while g_ffa.
-constexpr uintptr_t kPartnersJoinSlot = 0x140A6E828, kPartnersJoin = 0x14061FD20;
+//   replaced: skipped while g_ffa. FUN_14061FD20 is also the only place that charges a team hyper (both assist buttons):
+//   1 level for the caller + 1 for each partner. Skipping it made the team hyper free (TheSplitScreenGuy 2026-12-26: a player
+//   spamming B.B. Hood's hypers without using meter), so the caller pays its own level here, as with no partner left.
+constexpr uintptr_t kPartnersJoinSlot = 0x140A6E828, kPartnersJoin = 0x14061FD20, kSpendMeter = 0x14063C030;
 void PartnersJoin(uintptr_t rec) {
     if (g_ffa) {
         static int logged = 0;
-        if (logged++ < 10) Log("clash: partner join-in (team hyper) from ch %02X skipped", Read<uint8_t>(rec + 1));
+        *reinterpret_cast<uint8_t*>(rec + 0x321) = 1;   // heroes in the team hyper: this one
+        reinterpret_cast<void (*)(uintptr_t, char)>(kSpendMeter)(rec, 1);
+        if (logged++ < 10) Log("clash: partner join-in (team hyper) from ch %02X skipped, 1 level paid", Read<uint8_t>(rec + 1));
         return;
     }
     reinterpret_cast<void (*)(uintptr_t)>(kPartnersJoin)(rec);
@@ -1606,6 +2284,19 @@ int ZoomedOnScreen(uintptr_t obj, bool checkY) {
             return 0;
     }
     return 1;
+}
+// Four more routines ask FUN_14060FB90 themselves where something is on the unzoomed screen, for its top / bottom edge:
+// FUN_140763F70 (every piece of Cyclops's optic blasts: fired from ~500 up, 200 over a floating deck, it ended at once;
+// TheSplitScreenGuy 2026-12-26: "optic blast in midair sometimes gets cut off prematurely") and the shared checks FUN_14060FCD0,
+// FUN_14060FEE0 and FUN_14060FF40 (23 callers). Their calls come here: the place in the picture as Hero Clash draws it.
+extern float g_shiftY;
+constexpr uintptr_t kEdgeCheckFns[4][2] = {{0x14060FCD0, 86}, {0x14060FEE0, 81}, {0x14060FF40, 133}, {0x140763F70, 583}};   // (start, size)
+void WorldToZoomedScreen(uintptr_t pos, float* s) {
+    reinterpret_cast<void (*)(uintptr_t, float*)>(kWorldToScreen)(pos, s);
+    if (!g_ffa || !g_dynCam || g_zoom <= 1.001f) return;
+    const float w = Read<float>(0x14097D5E8) * 0.5f, h = Read<float>(0x14097D5E4) * 0.5f;
+    s[0] = (s[0] - w) / g_zoom + w;
+    s[1] = (s[1] - h) / g_zoom + h - g_shiftY * h;
 }
 uint64_t OnScreenX(uintptr_t obj) {
     uint64_t r = g_onScreenXOrig(obj);
@@ -1712,9 +2403,531 @@ void SimulCpu() {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+// Party Versus team matches (2026-12-26): the game's own copy marks a side as CPU unless the COLLECTION has a controller
+// joined for it (machine +0x818 + side * 4 < 0 = none; "Opponent" +0x814 = 0 Human). The Controllers screen seats players
+// from the mod's own pads, so a seated team the collection knows no second controller for was played by the CPU, and so
+// was a team whose controller had dropped out and come back. A side with a seated, connected player is theirs; an empty
+// one keeps the game's value (the CPU helps while the controllers are away). "Opponent" set to CPU by hand is kept.
+bool SeatedSides() {
+    if (g_mode != Mode::Party || g_ffa || g_followUp || simul::Active() || ArcadeOn() || !InMatch()) return false;
+    return selgame::VersusMode() >= 0 && !selgame::TrainingLaunch() && !selgame::HeroClash();   // (Hero Clash / Team Play: HeroInput, per hero)
+}
+void SeatedSidesHuman() {
+    if (!SeatedSides()) return;
+    __try {
+        uintptr_t st = Read<uintptr_t>(game::kStatePtr), mach = Read<uintptr_t>(0x140ACD3A0);
+        if (!st || !mach || Read<int>(mach + 0x814) != 0) return;
+        for (int side = 0; side < 2; side++)
+            if (SideHasPlayers(side))
+                for (int k = 0; k < 3; k++)
+                    *reinterpret_cast<uint8_t*>(st + game::kCharRecBase + (side + k * 2) * game::kSideBlockStride + 0x6B1) = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Solid boxes (custom stage "colliders", TheSplitScreenGuy 2026-12-26: "walls that prevent characters from moving", "also making
+// ceilings collidable"), Hero Clash only. The top is a floor (PlatformFloor, no dropping through), the sides are walls
+// and the bottom is a ceiling. Each hero stays on the side it was on: walking, dashing, teleporting or being knocked
+// through ends at the face; a hero flying from a hit bounces off a wall as off the view's edge (KeepInView). A hero found
+// inside one (just appeared, or the box was switched on around it) slides out. Low steps (kStep) are walked up.
+// A CPU hero pushing against a wall jumps over it if it can (WallHop): the game's CPU knows no walls and would walk
+// against it for ever.
+constexpr float kBody = 36.f, kHead = 120.f, kWallJump = 210.f, kWallSuper = 620.f;
+constexpr float kSteep = 1.2f;   // a ramp steeper than this (50 degrees) can't be walked up
+float g_box[5 * 64]; int g_boxN = 0;   // (x0, x1, bottom y, top y at its middle, slope); customstage PublishPlatforms (game thread)
+bool FightPhase();
+int g_wallPush[6] = {}, g_wallDir[6] = {}, g_hop[6] = {}; bool g_hopSuper[6] = {};
+// Pinball (TheSplitScreenGuy 2026-12-27, Hero Clash): a snapback sends its victim flat across the view, off one wall and into the other,
+// then it drops. PinStart (from HitApply) starts it, PinFly steers it, KeepInView / HoldSolids call PinWall at a wall.
+struct Pin { int walls = 0; float dir = 0.f, speed = 0.f, y = 0.f, lift = 0.f, x0 = 0.f, len = 1.f, full = 1.f; bool flying = false; uint64_t at = 0; };   // walls = still to hit, 0 = none
+Pin g_pin[6];
+bool PinWall(int i, uintptr_t r) {   // true = it was a pinball: its speeds are set
+    Pin& p = g_pin[i];
+    if (!p.walls || !p.flying) return false;
+    p.dir = -p.dir;
+    p.walls--;
+    p.x0 = Read<float>(r + 0x50);
+    p.y = Read<float>(r + 0x54);
+    p.len = p.full;
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    *reinterpret_cast<uint8_t*>(st + 0x690D) = 3;   // the game's own wall slam: shake, spark, sound
+    *reinterpret_cast<uint8_t*>(st + 0x690E) = 1;
+    reinterpret_cast<void (*)(uintptr_t, uintptr_t, int, int)>(0x1407491D0)(r, r + 0x50, 1, 8);
+    reinterpret_cast<void (*)(uintptr_t)>(0x14060A180)(r);
+    *reinterpret_cast<float*>(r + 0x78) = p.walls ? p.dir * p.speed : p.dir * 9.f;
+    *reinterpret_cast<float*>(r + 0x84) = 0.f;
+    *reinterpret_cast<float*>(r + 0x7C) = p.walls ? 0.5f : 9.f;
+    Log("clash: rec%d pinball: wall at %.0f, %d to go (%d frames)", i, Read<float>(r + 0x50), p.walls, int(g_frame - p.at));
+    return true;
+}
+void HoldSolids() {
+    static float px[6] = {}, py[6] = {};
+    static bool had[6] = {};
+    static uint64_t bounced[6] = {};
+    if (!g_boxN || !g_ffa || !g_pointFix || !FightPhase() || !selgame::HeroClash()) {
+        for (int i = 0; i < 6; i++) { had[i] = false; g_wallPush[i] = g_hop[i] = 0; }
+        return;
+    }
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        if (!st) return;
+        for (int i = 0; i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            const auto* b = reinterpret_cast<uint8_t*>(r);
+            if (!b[0]) { had[i] = false; g_wallPush[i] = g_hop[i] = 0; continue; }
+            float& x = *reinterpret_cast<float*>(r + 0x50);
+            float& y = *reinterpret_cast<float*>(r + 0x54);
+            float& vx = *reinterpret_cast<float*>(r + 0x78);
+            float& ax = *reinterpret_cast<float*>(r + 0x84);
+            float& vy = *reinterpret_cast<float*>(r + 0x7C);
+            const float x0 = x, y0 = y;
+            const float sinkTo = g_airSink[i] && y < Read<float>(r + 0x574) ? Read<float>(r + 0x574) : kPit;   // (an air attack on its way under the floor counts as on top)
+            if (sinkTo > kPit) y = sinkTo;
+            bool pushed = false;
+            const bool onFloor = b[5] != 3 && vy <= 0.f && std::fabs(y - Read<float>(r + 0x574)) < 1.f;   // (+6 is 0 only while standing, not while walking)
+            // Ramps (tilted boxes, TheSplitScreenGuy 2026-12-26: "take a collider box and rotate it"): their top / bottom at a place
+            const auto off = [](const float* t, float at) { return t[4] * ((at < t[0] ? t[0] : at > t[1] ? t[1] : at) - (t[0] + t[1]) * 0.5f); };
+            const float* ramp = nullptr;   // the ramp it stands on (as of the frame before)
+            for (int w = 0; w < g_boxN && had[i]; w++) {
+                const float* t = g_box + 5 * w;
+                const float* m = g_platD + 2 * (g_platDropN + w);
+                if (t[4] != 0.f && px[i] + m[0] >= t[0] && px[i] + m[0] <= t[1] && std::fabs(py[i] + m[1] - t[3] - off(t, px[i] + m[0])) < 3.f) ramp = t;
+            }
+            for (int w = 0; w < g_boxN; w++) {
+                const float* t = g_box + 5 * w;
+                // a moving box ("boxesMove"): the hero's last place as seen from the box = where it would be now had it gone along
+                const float* m = g_platD + 2 * (g_platDropN + w);
+                const float bx = px[i] + m[0], by = py[i] + m[1];
+                const float now = off(t, x), was = off(t, bx);
+                const float q[4] = {t[0], t[1], t[2] + now, t[3] + now};   // (this box where the hero is)
+                const float lo = q[0] - kBody, hi = q[1] + kBody;
+                const bool over = x > q[0] && x < q[1];   // its middle is over / under the box itself
+                const bool wasAbove = had[i] && by >= t[3] + was - 2.f, wasUnder = had[i] && by + kHead <= t[2] + was + 2.f;
+                // through the ceiling or the top in one go: back to where it came from
+                // (not when the game itself put it on top: a hero past the edge is at the pit's floor for a frame, then back on the
+                // deck; held under the box it stayed there. The Paper Tempest's bow, 2026-12-28. No jump is that fast.)
+                if (over && wasUnder && y + kHead > q[2] && !(y >= q[3] - 2.f && y - by > 150.f)) {
+                    if (t[4] != 0.f && q[2] - kHead < Read<float>(r + 0x574) - 1.f) { x = px[i]; continue; }   // under a ramp: no room further in
+                    if (m[1] < 0.f && q[2] - kHead < Read<float>(r + 0x574) - 1.f) { x = x - lo < hi - x ? (std::max)(x - 14.f, lo) : (std::min)(x + 14.f, hi); continue; }   // it comes down on a standing hero: out sideways
+                    y = q[2] - kHead;
+                    if (vy > 0.f) vy = 0.f;
+                    continue;
+                }
+                if (over && wasAbove && t[4] != 0.f) {   // on a ramp: along its surface
+                    const bool on = t == ramp && vy <= 0.f;
+                    if (on && onFloor && std::fabs(t[4]) > kSteep && now > was) { x = px[i]; y = t[3] + was; continue; }   // too steep
+                    if (y < q[3] || (on && (onFloor || vy == 0.f) && y - q[3] <= kStep + 8.f)) y = q[3];
+                    continue;
+                }
+                if (over && wasAbove && y < q[3] - 2.f) { y = q[3]; continue; }
+                int side = 0;   // -1 = belongs left of it, 1 = right
+                if (had[i] && !wasAbove && !wasUnder) side = bx <= lo + 1.f ? -1 : bx >= hi - 1.f ? 1 : 0;
+                if (y >= q[3] - 2.f || y + kHead <= q[2] + 2.f) continue;   // above it / under it
+                if (side < 0 ? x <= lo : side > 0 ? x >= hi : x <= lo || x >= hi) continue;
+                // the ramp under it leads up to this one's top: no wall
+                if (ramp && t != ramp && q[3] <= ramp[3] + std::fabs(ramp[4]) * (ramp[1] - ramp[0]) * 0.5f + kStep && (ramp[4] > 0.f ? std::fabs(q[0] - ramp[1]) : std::fabs(q[1] - ramp[0])) < 2.f * kBody) {
+                    if (over && q[3] - y <= kStep + 8.f) y = q[3];
+                    continue;
+                }
+                const bool grounded = onFloor;
+                if (grounded && q[3] - y <= kStep) { if (over) y = q[3]; continue; }   // a low step: no wall; up onto it once the middle is over it (its floor starts there)
+                // A move that carries it along just over the ground (hurricane kick) goes up low steps too, a jump passes a low edge
+                if (b[5] != 3 && vy > -3.f && q[3] - y <= kStep) { if (over && vy <= 0.f) y = q[3]; continue; }
+                if (side) {
+                    const bool flying = b[5] == 3 && (y > 1.f || b[0x280] == 0x20);
+                    if (flying && (side < 0 ? vx > 0.5f : vx < -0.5f) && g_frame - bounced[i] > 20) {
+                        if (!PinWall(i, r)) {
+                            vx = -vx * 0.8f; ax = -ax;
+                            if (vy < 6.f) vy = 6.f;
+                        }
+                        bounced[i] = g_frame;
+                        static int logged = 0;
+                        if (logged++ < 20) Log("clash: rec%d (ch %02X) bounced off solid %d", i, b[1], w + 1);
+                    }
+                    x = side < 0 ? lo : hi;
+                    if (grounded && q[3] - y <= kWallSuper) { pushed = true; g_wallDir[i] = -side; g_hopSuper[i] = q[3] - y > kWallJump; }
+                } else if (over && q[3] - y < 40.f) {
+                    y = q[3];
+                } else {
+                    const float step = 14.f;   // out of the nearer face
+                    if (x - lo < hi - x) x = x - step > lo ? x - step : lo;
+                    else x = x + step < hi ? x + step : hi;
+                }
+            }
+            g_wallPush[i] = pushed ? g_wallPush[i] + 1 : g_wallPush[i] > 0 ? g_wallPush[i] - 1 : 0;
+            if (x != x0 || (y != y0 && y != sinkTo)) {
+                static int logged = 0;
+                if (logged++ < 40) Log("clash: rec%d (ch %02X) held by a solid box: %.0f, %.0f -> %.0f, %.0f", i, b[1], x0, y0, x, y);
+            }
+            px[i] = x; py[i] = y; had[i] = true;
+            if (sinkTo > kPit && y == sinkTo) y = y0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+bool BoxAt(float x, float y) {
+    for (int w = 0; w < g_boxN; w++) {
+        const float* t = g_box + 5 * w;
+        if (x <= t[0] - kBody || x >= t[1] + kBody) continue;
+        const float up = t[4] * ((x < t[0] ? t[0] : x > t[1] ? t[1] : x) - (t[0] + t[1]) * 0.5f);
+        if (t[3] + up > y + kStep && t[2] + up < y + kHead) return true;
+    }
+    return false;
+}
+float FreeX(float x, float y) {
+    if (!BoxAt(x, y)) return x;
+    for (float d = 4.f; d < 2000.f; d += 4.f) {
+        if (!BoxAt(x - d, y)) return x - d;
+        if (!BoxAt(x + d, y)) return x + d;
+    }
+    return x;
+}
+float StartX(float x, float y, float from) {
+    for (int w = 0; w < g_boxN; w++) {
+        const float* t = g_box + 5 * w;
+        if (t[3] <= y + kWallSuper || t[2] >= y + kHead) continue;
+        const float lo = t[0] - kBody, hi = t[1] + kBody;
+        if (from <= lo && x > lo) x = lo; else if (from >= hi && x < hi) x = hi;
+    }
+    if (!BoxAt(x, y)) return x;
+    for (float d = 4.f; d < 2000.f; d += 4.f) {   // towards the middle first
+        const float in = x < from ? x + d : x - d;
+        if ((x < from ? in <= from : in >= from) && !BoxAt(in, y)) return in;
+    }
+    return FreeX(x, y);
+}
+float GroundAt(uintptr_t rec, float x, float y) {
+    float g = g_platOwn[0] || g_platOwn[1] ? 0.f : Read<float>(rec + 0x574);
+    if (g > 1.f || g < -1.f) g = 0.f;
+    if (HoleAt(x)) g = kPit;
+    for (int p = 0; p < g_platN; p++) {
+        const float* q = g_plat + 3 * p;
+        const float t = PlatY(p, x);
+        if (x >= q[0] && x <= q[1] && t <= y + kStep && t > g) g = t;
+    }
+    return g;
+}
+// Something to stand on at x, no higher than y (a step more): its height, kPit = nothing (or a kill box on it).
+float Support(float x, float y) {
+    float g = HoleAt(x) ? kPit : 0.f;
+    for (int p = 0; p < g_platN; p++) {
+        if (g_holoReal && (p == g_holoP || (g_anyGo && g_platGo[p]))) continue;
+        const float* q = g_plat + 3 * p;
+        const float t = PlatY(p, x);
+        if (x >= q[0] && x <= q[1] && t <= y + kStep && t > g) g = t;
+    }
+    return g > kPit && KillAt(x, g + 1.f) ? kPit : g;
+}
+// Moves a place to the nearest one a hero can stand on, when there is a pit (2026-12-26): straight up onto what is there, else
+// beside it, a little in from the edge.
+void Footing(float& x, float& y) {
+    if (!g_killN && !g_noFloor) return;
+    const RealGround real;
+    if (const float g = Support(x, y); g > kPit) { y = g; return; }
+    auto at = [](float px, float* out) {
+        float low = 1e9f;
+        if (!HoleAt(px) && !KillAt(px, 1.f) && !BoxAt(px, 0.f)) low = 0.f;
+        for (int p = 0; p < g_platN; p++) {
+            const float t = PlatY(p, px);
+            if (p != g_holoP && px >= g_plat[3 * p] && px <= g_plat[3 * p + 1] && t < low && !KillAt(px, t + 1.f) && !BoxAt(px, t)) low = t;
+        }
+        *out = low;
+        return low < 1e8f;
+    };
+    for (float d = 0.f; d < 4000.f; d += 8.f) for (const float s : {-1.f, 1.f}) {
+        const float px = x + s * d;
+        float h, e;
+        if (!at(px, &h) || (d > 0.f && !at(px + s * 60.f, &e))) continue;
+        x = px; y = h;
+        return;
+    }
+}
+// "Sticky edges" (TheSplitScreenGuy 2026-12-26: "so that players can't just walk off an edge, they either have to jump off it or get
+// hit off it"): a hero standing on such a platform / box, or on the floor beside such a pit, is held at the last place it stood
+// on when a step, dash, push or ground move takes it past the edge. In the air, hit or thrown: free. Steps up to kStep are walked.
+// Many dashes (action 0A forward, 0B back) are a low hop, never over 42: held too, a jump out of the dash is not.
+void StickyEdges() {
+    static float px[6] = {}, py[6] = {}; static bool had[6] = {}, told[6] = {};
+    if (!g_sticky || !g_ffa || !g_pointFix || !FightPhase() || !selgame::HeroClash()) { for (bool& h : had) h = false; return; }
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        for (int i = 0; i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            const auto* b = reinterpret_cast<const uint8_t*>(r);
+            float& x = *reinterpret_cast<float*>(r + 0x50);
+            float& y = *reinterpret_cast<float*>(r + 0x54);
+            if (!b[0] || b[5] == 2 || b[5] == 3 || Read<uint16_t>(r + game::kCharHealth) == 0) { had[i] = false; continue; }
+            px[i] += g_carry[2 * i]; py[i] += g_carry[2 * i + 1];
+            if (had[i] && x != px[i] && std::fabs(x - px[i]) < 200.f) {
+                const float s = Support(px[i], py[i]);   // what it stood on
+                const bool hop = b[5] == 0 && (b[0x280] == 0x0A || b[0x280] == 0x0B) && py[i] > s - 1.5f && py[i] < s + 60.f && y < s + 60.f;
+                if ((hop || (std::fabs(py[i] - s) < 1.5f && y < s + 1.5f)) && Support(x, s) < s - kStep) {
+                    bool hold = false;
+                    for (int p = 0; p < g_platN && !hold; p++)
+                        hold = (g_platSticky[p] & 1) && p != g_platDrop[i] && px[i] >= g_plat[3 * p] && px[i] <= g_plat[3 * p + 1] && std::fabs(PlatY(p, px[i]) - s) < 1.f;
+                    if (!hold && std::fabs(s) < 1.f)
+                        for (int k = 0; k < g_killN && !hold; k++) hold = g_killSticky[k] && g_kill[5 * k + 2] < -1.f && x >= g_kill[5 * k] && x <= g_kill[5 * k + 1];
+                    if (hold) {
+                        static int logged = 0;
+                        if (!told[i] && logged++ < 40) Log("clash: rec%d (ch %02X) held at a sticky edge: %.0f, %.0f", i, b[1], px[i], s);
+                        told[i] = true;
+                        x = px[i];
+                        if (!hop || y < s) y = s;
+                        *reinterpret_cast<float*>(r + 0x78) = 0.f;
+                        if (Read<float>(r + 0x7C) < 0.f) *reinterpret_cast<float*>(r + 0x7C) = 0.f;
+                    } else told[i] = false;
+                } else told[i] = false;
+            }
+            px[i] = x; py[i] = y; had[i] = true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Every frame: whoever touches a kill box is K.O.'d and leaves the field at once (Lives() brings it back). In a pit the floor beside
+// it is a wall. Nobody left to fight, or the round is over: put back on its feet instead, the winner never falls.
+bool g_ownKo[6];   // the last drop to 0 health was no hit (a kill box, a fall, a test command): +0x250 says nothing about it (Stats)
+// Nobody is under the hologram floor; up on the deck, nobody is left inside a box.
+void HoloCarry() {
+    if (g_holoT < 0.0 || !g_ffa || !g_pointFix || !FightPhase()) return;
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        for (int i = 0; st && i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            if (!Read<uint8_t>(r)) continue;
+            float& x = *reinterpret_cast<float*>(r + 0x50);
+            float& y = *reinterpret_cast<float*>(r + 0x54);
+            if (y < g_holoY && (g_noFloor || HoleAt(x))) y = g_holoY;
+            if (g_holoSettle && BoxAt(x, y)) {
+                const float x0 = x, y0 = y;
+                x = FreeX(x, y);
+                Log("clash: rec%d was inside a box of the new stage: %.0f, %.0f -> %.0f", i, x0, y0, x);
+            }
+        }
+        g_holoSettle = false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+void KillPits() {
+    static float px[6] = {}, py[6] = {}, drop[6] = {}, qx[6] = {}, qy[6] = {}, sx[6] = {}, sy[6] = {}; static bool had[6] = {}; static uint64_t at = 0;
+    static int stood[6] = {}, level[6] = {};
+    if (g_frame != at) {   // the speeds of the last frame it moved in (x and y may move in different passes, and some frames move nothing:
+        at = g_frame;      // a jump then looked like level flight and was let over the gap, Loftstone Reach 2026-12-27)
+        for (int i = 0; i < 6; i++) {
+            const float dx = px[i] - qx[i], dy = py[i] - qy[i];
+            if (dx != 0.f || dy != 0.f) { sx[i] = dx; sy[i] = dy; stood[i] = 0; level[i] = std::fabs(dy) < 0.3f ? level[i] + 1 : 0; }
+            else if (++stood[i] > 3) { sx[i] = sy[i] = 0.f; level[i] = 0; }
+            qx[i] = px[i]; qy[i] = py[i];
+        }
+    }
+    if ((!g_killN && !g_noFloor) || !g_ffa || !g_pointFix || !InMatch() || !selgame::HeroClash()) { for (bool& h : had) h = false; return; }
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        const int ph = st ? Read<uint8_t>(st + 0x324E0) : 0;
+        if (ph < 4) { for (bool& h : had) h = false; return; }
+        for (int i = 0; i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            auto* b = reinterpret_cast<uint8_t*>(r);
+            if (!b[0]) { had[i] = false; continue; }
+            float& x = *reinterpret_cast<float*>(r + 0x50);
+            float& y = *reinterpret_cast<float*>(r + 0x54);
+            if (had[i] && y < -2.f && !HoleAt(x) && HoleAt(px[i])) { x = px[i]; *reinterpret_cast<float*>(r + 0x78) = 0.f; }
+            // Moves done on the ground snap to the floor height, or go down 400 units a frame (Guile's walking hyper): past the edge
+            // the hero was gone at once. It falls. (Real falls are 73 a frame at most, being thrown 109.)
+            // This runs more than once a frame: a pass in which nothing moved keeps the speed (2026-12-26: Guile hung there for 5 s).
+            if (had[i] && ph == 4 && py[i] > kVoidY && (y <= kPit + 1.f || (b[5] != 2 && py[i] - y > 90.f))) {
+                if (const float g = Support(x, py[i]); g > kPit) { if (y < g) y = g; drop[i] = 0.f; }   // through the ground's edge: on it
+                else { drop[i] = (std::min)(drop[i] + 1.1f, 26.f); y = py[i] - drop[i]; }
+            } else if (!had[i] || ph != 4 || y != py[i] || Support(x, y) > kPit) drop[i] = 0.f;
+            // A CPU hero's own jumps and rushing moves end at the edge (first test: half of all falls were specials straight off
+            // the island); a hit still knocks it over, and it may cross a gap that has something to land on. Players: as they like.
+            if (had[i] && ph == 4 && b[5] != 3 && b[5] != 2 && !input::Connected(TeamPlayer(i & 1, i >> 1)) && std::fabs(x - px[i]) < 200.f &&
+                Support(x, y) <= kPit && Support(px[i], y) > kPit) {
+                const float d = x > px[i] ? 1.f : -1.f;
+                bool land = false;
+                // It has to get there as it flies now: a normal jump can't be steered (Loftstone Reach, 2026-12-27: half of all falls were
+                // jumps that came down short of the next piece). Flying level is let through.
+                const float v = (std::max)(std::fabs(sx[i]), std::fabs(x - px[i]) < 40.f ? std::fabs(x - px[i]) : 0.f), up = sy[i];
+                for (float g = 40.f; g <= 620.f && !land; g += 20.f) {
+                    const float s = Support(px[i] + d * g, y + 150.f);
+                    if (s <= kPit || Support(px[i] + d * (g + 60.f), y + 150.f) <= kPit) continue;
+                    const float q = up * up + 2.2f * (y - s);   // (gravity ~1.1 a frame)
+                    land = (level[i] >= 2 && y - s > 60.f) || (q > 0.f && (up > 0.f || y > s) && g <= v * (up + std::sqrt(q)) / 1.1f);
+                    break;
+                }
+                static int logged = 0;
+                if (logged < 40) { logged++; Log("clash: rec%d (CPU) at an edge %.0f, %.0f, speed %.1f, %.1f: %s", i, x, y, v, up, land ? "gets across" : "held"); }
+                if (!land) {   // back onto the edge, on top of it: 1.1 under it was no ground, the move never landed (Guile stood there 14 s)
+                    x = px[i]; drop[i] = 0.f;
+                    if (const float g = Support(x, y); y < g) { y = g; if (Read<float>(r + 0x7C) < 0.f) *reinterpret_cast<float*>(r + 0x7C) = 0.f; }
+                }
+            }
+            px[i] = x; py[i] = y; had[i] = true;
+            if (!KillAt(x, y) || (Read<uint16_t>(r + game::kCharHealth) == 0 && ph != 4)) continue;
+            bool foe = false;   // somebody else is still in it
+            for (int j = 0; j < 6; j++)
+                if (j != i && (!selgame::TeamPlay() || ((i ^ j) & 1)) && selgame::ClashSeat(j) && (Read<uint16_t>(Rec(st, j) + game::kCharHealth) > 0 || selgame::ClashLivesLeft(j) > 0)) foe = true;
+            const bool alive = Read<uint16_t>(r + game::kCharHealth) > 0;
+            if (alive && (ph != 4 || !foe)) {
+                float nx = x, ny = 0.f;
+                Footing(nx, ny);
+                Log("clash: rec%d fell with nobody left to fight: back at %.0f, %.0f", i, nx, ny);
+                x = px[i] = nx; y = py[i] = ny;
+                *reinterpret_cast<float*>(r + 0x78) = *reinterpret_cast<float*>(r + 0x7C) = 0.f;
+                continue;
+            }
+            Log("clash: rec%d (ch %02X%s) in a kill box at %.0f, %.0f%s", i, b[1], b[0x6B1] ? ", CPU" : "", x, y, alive ? ": K.O." : " (already K.O.'d)");
+            *reinterpret_cast<uint16_t*>(r + game::kCharHealth) = 0;
+            *reinterpret_cast<uint16_t*>(r + game::kCharRedHealth) = 0;
+            if (alive) g_ownKo[i] = true;
+            reinterpret_cast<void (*)(uintptr_t)>(0x140624BE0)(r);   // off the field (as ClearKoed)
+            had[i] = false;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Guile's rushing hyper (action 15, "in the air" at floor height) only ends when it hits somebody or runs out of screen. Held in
+// place - a CPU Guile at a pit's edge (KillPits), a solid box, another Guile rushing at him - it never did: he stood there with
+// his arms up for half a minute (2026-12-26, six Guiles on Underspire). Half a second in one place: back to neutral, where he is.
+void EndHeldRush() {
+    static float px[6] = {}; static int still[6] = {}; static uint64_t at = 0;
+    if (!g_ffa || !g_pointFix || !FightPhase() || !selgame::HeroClash()) { for (int& n : still) n = 0; return; }
+    if (g_frame == at) return;   // (Force runs more than once a frame)
+    at = g_frame;
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        if (!st || Read<uint8_t>(st + 0x324E6) != 0) return;   // a hyper's freeze: nobody moves
+        for (int i = 0; i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            auto* b = reinterpret_cast<uint8_t*>(r);
+            const float x = Read<float>(r + 0x50), y0 = Read<float>(r + 0x54);
+            const float y = Support(x, y0);   // (not +0x574: during this move it is "no floor" every 5th frame)
+            const bool rush = b[0] && b[1] == 0x02 && b[5] == 0 && b[6] == 2 && b[0x280] == 0x15 && !b[0x310] && Read<uint16_t>(r + game::kCharHealth) > 0 &&
+                              std::fabs(y0 - y) < 2.f;
+            still[i] = rush && std::fabs(x - px[i]) < 0.5f ? still[i] + 1 : 0;
+            px[i] = x;
+            if (still[i] < 30) continue;
+            still[i] = 0;
+            *reinterpret_cast<uint32_t*>(r + 4) = 1;   // the neutral entry, as ReturnParked
+            reinterpret_cast<void (*)(uintptr_t)>(0x140623680)(r);
+            b[0] = 1; b[4] = 1; b[5] = 0;
+            reinterpret_cast<void (*)(uintptr_t, uint8_t)>(0x140635AD0)(r, 0);
+            b[0x170] = 1;
+            *reinterpret_cast<float*>(r + 0x50) = x;
+            *reinterpret_cast<float*>(r + 0x54) = y;
+            static int logged = 0;
+            if (logged++ < 40) Log("clash: rec%d (ch 02) held in his rush at %.0f, %.0f: ended", i, x, y);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// The CPU knows no pits either: at an edge it jumps over a gap it can clear, else turns back; in the air it steers for
+// the nearest thing to stand on. Its pad word, 0 = the game's CPU plays on.
+uint32_t PitGuard(uintptr_t r, int i) {
+    static float lastX[6] = {}, lastY[6] = {};
+    static int hold[6] = {}, dir[6] = {}, air[6] = {}; static bool super[6] = {};
+    const auto* b = reinterpret_cast<const uint8_t*>(r);
+    const float x = Read<float>(r + 0x50), y = Read<float>(r + 0x54), dx = x - lastX[i], dy = y - lastY[i];
+    lastX[i] = x; lastY[i] = y;
+    if ((!g_killN && !g_noFloor) || !FightPhase() || !selgame::HeroClash() || !b[0] || b[5] == 3 || b[5] == 2 || Read<uint16_t>(r + game::kCharHealth) == 0) { hold[i] = air[i] = 0; return 0; }
+    auto word = [](int d) { return uint32_t(d > 0 ? game::kRight : game::kLeft); };
+    const RealGround real;   // (the Danger Room's hologram floor is no ground to stay on)
+    const bool ground = std::fabs(y - Read<float>(r + 0x574)) < 1.f;
+    if (air[i] > 0) {   // the jump over the gap: crouch / let go, up, then steer
+        const int t = 34 - air[i]--;
+        if (t < 3) return super[i] ? uint32_t(game::kDown) : 0x80000000u;
+        if (t < 10) return game::kUp | word(dir[i]);
+        if (!ground) return word(dir[i]);
+        air[i] = 0;
+    }
+    if (!ground) {
+        // (2026-12-27, Loftstone Reach: they braked 88 ahead of an edge, a hero at full speed needs some 106 to stop in the air, and
+        // turned back over a gap they would have cleared)
+        const float v = std::fabs(dx) < 40.f ? std::fabs(dx) : 0.f;
+        const int go = v < 0.5f ? 0 : dx > 0.f ? 1 : -1;
+        if (Support(x, y) > kPit && Support(x + float(go) * (2.f * v * v + 20.f), y) > kPit) return 0;
+        if (v > 2.f && std::fabs(dy) < 60.f) {   // does it get across as it flies now? (gravity in a super jump: ~1.0 a frame)
+            bool gap = Support(x, y) <= kPit;
+            for (float g = 20.f; g <= 620.f; g += 20.f) {
+                const float s = Support(x + float(go) * g, y + 40.f);
+                if (s <= kPit) { gap = true; continue; }
+                if (!gap || Support(x + float(go) * (g + 40.f), y + 40.f) <= kPit) continue;
+                const float fall = y - s;
+                if (fall > 0.f && g + 20.f <= v * (dy + std::sqrt(dy * dy + 2.2f * fall)) / 1.1f) return word(go);
+                break;
+            }
+        }
+        for (float d = 0.f; d < 1500.f; d += 20.f) for (const int s : {-1, 1})
+            if (Support(x + s * d, y + 40.f) > kPit && Support(x + s * (d + 40.f), y + 40.f) > kPit) return word(d < 20.f ? (dx > 0.f ? -1 : 1) : s);
+        return 0;
+    }
+    if (g_anyGo && Support(x, y) <= kPit) {
+        static int logged = 0; static uint64_t at[6] = {};
+        if (g_frame - at[i] > 300 && logged < 24) { logged++; Log("clash: rec%d (CPU) leaves a floor that is about to go, %.0f", i, x); }
+        at[i] = g_frame;
+    }
+    if ((g_holoT >= 0.0 || g_anyGo) && Support(x, y) <= kPit)
+        for (float d = 20.f; d < 1500.f; d += 20.f) for (const int s : {-1, 1})
+            if (Support(x + s * d, y + 40.f) > kPit && Support(x + s * (d + 60.f), y + 40.f) > kPit) {
+                if (!g_anyGo || d < 160.f || b[5] != 0) return word(s);
+                dir[i] = s; air[i] = 34; super[i] = d > 320.f;   // (far off: walking takes too long, some 200 units a second)
+                return super[i] ? uint32_t(game::kDown) : 0x80000000u;
+            }
+    if (hold[i] > 0) { hold[i]--; if (Support(x + dir[i] * 90.f, y) > kPit) return word(dir[i]); hold[i] = 0; }
+    if (std::fabs(dx) < 0.5f || std::fabs(dx) > 40.f) return 0;
+    const int d = dx > 0.f ? 1 : -1;
+    const float ahead = 50.f + std::fabs(dx) * 8.f;
+    if (Support(x + d * ahead * 0.5f, y) > kPit && Support(x + d * ahead, y) > kPit) return 0;
+    for (float g = ahead; g <= 620.f; g += 20.f)
+        if (Support(x + d * g, y + 150.f) > kPit && Support(x + d * (g + 60.f), y + 150.f) > kPit) {
+            dir[i] = d; air[i] = 34; super[i] = g > 240.f;
+            static int logged = 0;
+            if (logged++ < 20) Log("clash: rec%d (CPU) %s over a pit", i, super[i] ? "super jumps" : "jumps");
+            return super[i] ? uint32_t(game::kDown) : 0x80000000u;
+        }
+    dir[i] = -d; hold[i] = 18;
+    static int logged = 0;
+    if (logged++ < 20) Log("clash: rec%d (CPU) turns back at an edge, %.0f", i, x);
+    return word(-d);
+}
+// Where a hero may come back into the fight (floor level): not behind a wall nobody can jump over, seen from the living hero
+// nearest to that place, and not inside a box (2026-12-26: two came back outside a closed gate).
+float ReentryX(uintptr_t st, int i, float want) {
+    if (!g_boxN || !selgame::HeroClash()) return want;
+    float from = want, best = 1e9f;
+    for (int j = 0; j < 6; j++) {
+        if (j == i || !Read<uint8_t>(Rec(st, j)) || Read<uint16_t>(Rec(st, j) + game::kCharHealth) == 0) continue;
+        const float jx = Read<float>(Rec(st, j) + 0x50);
+        if (std::fabs(jx - want) < best) { best = std::fabs(jx - want); from = jx; }
+    }
+    float x = want;
+    for (int pass = 0; pass < 4; pass++) for (int w = 0; w < g_boxN; w++) {
+        const float* t = g_box + 5 * w;
+        const float rise = std::fabs(t[4]) * (t[1] - t[0]) * 0.5f, q[4] = {t[0], t[1], t[2] - rise, t[3] + rise};   // (a ramp: its lowest and highest point)
+        if (q[2] >= kHead || q[3] <= kStep) continue;   // room under it / a low step
+        const float lo = q[0] - kBody, hi = q[1] + kBody;
+        const bool inside = x > lo && x < hi, high = q[3] > kWallSuper;
+        if (from <= (lo + hi) * 0.5f) { if (inside || (high && x >= hi)) x = lo; }
+        else if (inside || (high && x <= lo)) x = hi;
+    }
+    if (x != want) Log("clash: rec%d comes back at %.0f, not %.0f (solid boxes)", i, x, want);
+    return x;
+}
+// The CPU hero's pad word for a hop over the wall in front of it (as pad bits), 0 = the game's CPU plays on.
+uint32_t WallHop(int i) {
+    if (!g_hop[i]) {
+        if (g_wallPush[i] < 25) return 0;
+        g_wallPush[i] = 0; g_hop[i] = 34;
+        static int logged = 0;
+        if (logged++ < 20) Log("clash: rec%d (CPU) %s over a wall", i, g_hopSuper[i] ? "super jumps" : "jumps");
+    }
+    const int t = 34 - g_hop[i]--;
+    const uint32_t to = g_wallDir[i] > 0 ? game::kRight : game::kLeft;
+    if (t < 3) return g_hopSuper[i] ? uint32_t(game::kDown) : 0x80000000u;   // (0x80000000: no button, but ours)
+    return t < 10 ? game::kUp | to : to;
+}
 void HeroInput() {
     reinterpret_cast<void (*)()>(kRecInput)();
     SimulCpu();
+    SeatedSidesHuman();
     if (!g_ffa || !g_pointFix || !InMatch()) return;
     static uint16_t prev[6] = {};
     __try {
@@ -1726,6 +2939,19 @@ void HeroInput() {
             if (!input::Connected(pl)) {
                 // Debug "idle": heroes without a pad stand still (no CPU, no input) instead of playing as bots.
                 *reinterpret_cast<uint8_t*>(r + 0x6B1) = g_idleBots ? 0 : 1;
+                const uint32_t wall = g_idleBots ? 0 : WallHop(i);
+                if (const uint32_t hop = g_idleBots ? 0 : wall ? wall : PitGuard(r, i)) {   // over the wall in its way (the same words as a pad's, below)
+                    const auto* tb = reinterpret_cast<const uint32_t*>(0x140A4F780);
+                    uint32_t cv = 0;
+                    for (int k = 0; k < 12; k++) if (hop & 0xFFFF & tb[k * 2]) cv |= tb[k * 2 + 1];
+                    const uint16_t c = static_cast<uint16_t>(cv);
+                    const uint16_t w[4] = {c, prev[i], static_cast<uint16_t>(c & ~prev[i]), static_cast<uint16_t>(prev[i] & ~c)};
+                    memcpy(reinterpret_cast<void*>(r + 0x668), w, sizeof(w));
+                    memcpy(reinterpret_cast<void*>(r + 0x67C), w, sizeof(w));
+                    *reinterpret_cast<uint8_t*>(r + 0x6B1) = 0;
+                    prev[i] = c;
+                    continue;
+                }
                 if (g_idleBots) memset(reinterpret_cast<void*>(r + 0x668), 0, 8);
                 prev[i] = 0;
                 continue;
@@ -1809,6 +3035,7 @@ void HitPass(int side) {
     __try {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
         if (st) HitPassFfa(st);
+        if (st && selgame::HeroClash()) HurtHits(st);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -1820,8 +3047,11 @@ void HitPass(int side) {
 constexpr uintptr_t kJudge = 0x140626FE0, kJudgeSlot = 0x140A6FA30;
 // Lives (future-work item 21, settings row "Lives" 2..5): a hero with lives left is still in the game while it
 // waits to come back, so the judge sees scores instead of health during its call: out = 0, in the game = 1, the
-// best one (most lives x 144 + health) = 1000. No team can be wiped while 2+ heroes are in, and at time over the
-// best hero's team wins. With 1 hero left the real health values go to the game's own ending.
+// best one (most lives x 144 + health) = 1000. At time over the best hero's team wins. With 1 hero left the real
+// health values go to the game's own ending.
+// 2026-12-27 (TheSplitScreenGuy: the match ended with 3P and 5P still in): all heroes left can be on the same hidden side (1P 3P 5P /
+// 2P 4P 6P); the other side is then wiped although nobody has won. In a free-for-all one of its heroes counts 1 too. The
+// last hero left can also be waiting to come back (health 0): the round goes on until it stands again, else it is a draw.
 bool JudgeLives(uintptr_t st, uintptr_t tbl) {
     if (!st || selgame::ClashLives() <= 1) return false;
     uint16_t hp[6];
@@ -1834,10 +3064,16 @@ bool JudgeLives(uintptr_t st, uintptr_t tbl) {
         const int score = left * 144 + hp[i];
         if (score > bestScore) { bestScore = score; best = i; }
     }
-    if (in < 2) return false;
+    const bool teams = selgame::TeamPlay();   // (Team Play: a wiped team loses)
+    if (in < 1 || (in < 2 && (teams || hp[best] > 0))) return false;
+    bool side[2] = {};
+    for (int i = 0; i < 6; i++) if (hp[i] > 0 || selgame::ClashLivesLeft(i) > 0) side[i & 1] = true;
+    const int stand = teams || (side[0] && side[1]) ? -1 : side[0] ? 1 : 0;   // the wiped side's first record
+    static uint64_t logged = 0;
+    if (stand >= 0 && (!logged || g_frame - logged > 3600)) { logged = g_frame; Log("clash: %d heroes left, all on hidden side %d: the round goes on", in, 1 - stand); }
     for (int i = 0; i < 6; i++) {
         const bool inGame = hp[i] > 0 || selgame::ClashLivesLeft(i) > 0;
-        *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = !inGame ? 0 : i == best ? 1000 : 1;
+        *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = i == best ? 1000 : inGame || i == stand ? 1 : 0;
     }
     reinterpret_cast<void (*)(uintptr_t)>(kJudge)(tbl);
     for (int i = 0; i < 6; i++) *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = hp[i];
@@ -1902,6 +3138,19 @@ bool CheckCalls(const uintptr_t* sites, int n, uintptr_t target, uint8_t op = 0x
         }
     }
     return true;
+}
+// Bodies keep apart: the game's pair routine FUN_140622B60 runs for the 9 pairs of one team's hero and the other's (calls at 0x140622E44 ..
+// 0x140622F14), so in a clash 1P / 3P / 5P went through each other, and so did 2P / 4P / 6P: Rogue's hyper slid past its victim and the
+// rest of her combo missed (TheSplitScreenGuy 2026-12-28). After the last pair a clash gets the 6 others. Team Play: teammates stay as they were.
+constexpr uintptr_t kBodyPair = 0x140622B60;
+const uintptr_t kBodyPairLast[1] = {0x140622F14};
+void BodyPairLast(uintptr_t a, uintptr_t b) {
+    using Fn = void (*)(uintptr_t, uintptr_t);
+    const Fn pair = reinterpret_cast<Fn>(kBodyPair);
+    pair(a, b);
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    if (!st || !g_ffa || !selgame::HeroClash() || selgame::TeamPlay()) return;
+    for (int s = 0; s < 2; s++) { pair(Rec(st, s), Rec(st, s + 2)); pair(Rec(st, s), Rec(st, s + 4)); pair(Rec(st, s + 2), Rec(st, s + 4)); }
 }
 void RedirectCalls(const uintptr_t* sites, int n, uint8_t* stub, void* to) {
     uint8_t code[14] = {0xFF, 0x25, 0, 0, 0, 0};
@@ -1975,6 +3224,10 @@ bool PatchFighterCalls() {
     if (!g_inputHooked) { RedirectCalls(kRecInputCall, 1, page + 64, reinterpret_cast<void*>(&HeroInput)); g_inputHooked = true; }
     if (CheckCalls(kHitApplyCall, 1, kHitApply)) RedirectCalls(kHitApplyCall, 1, page + 80, reinterpret_cast<void*>(&HitApply));
     else Log("clash: hit-apply call site 1406218EA unexpected, not hooked");
+    if (CheckCalls(kBodyPairLast, 1, kBodyPair)) RedirectCalls(kBodyPairLast, 1, page + 112, reinterpret_cast<void*>(&BodyPairLast));
+    else Log("clash: body pair call 140622F14 unexpected, 1P / 3P / 5P walk through each other");
+    if (!InstallObjRun()) Log("clash: effect loop 14061E520 unexpected, effects keep the screen's heights");
+    InstallSpider(); InstallGambit();
     if (!InstallCpuTagGuard()) Log("clash: CPU tag decision 14074C370 unexpected, not guarded");
     g_tagRequestOrig = reinterpret_cast<TagRequestFn>(EntryDetour(kTagRequest, kTagRequestPrologue, sizeof(kTagRequestPrologue),
                                                                   reinterpret_cast<void*>(&TagRequest)));
@@ -1984,6 +3237,16 @@ bool PatchFighterCalls() {
     g_onScreenXYOrig = reinterpret_cast<OnScreenFn>(EntryDetour(kOnScreenXY, kOnScreenPrologue, sizeof(kOnScreenPrologue),
                                                                 reinterpret_cast<void*>(&OnScreenXY)));
     if (!g_onScreenXOrig || !g_onScreenXYOrig) Log("clash: on-screen checks unexpected, not hooked");
+    int edges = 0;
+    for (const auto& fn : kEdgeCheckFns)
+        for (uintptr_t a = fn[0]; a + 5 <= fn[0] + fn[1]; a++) {
+            const uintptr_t site[1] = {a};
+            if (Read<uint8_t>(a) != 0xE8 || a + 5 + Read<int32_t>(a + 1) != kWorldToScreen) continue;
+            RedirectCalls(site, 1, page + 96, reinterpret_cast<void*>(&WorldToZoomedScreen));
+            edges++;
+            break;
+        }
+    Log("clash: %d of 4 screen top / bottom checks follow the zoom", edges);
     {
         auto* slot = reinterpret_cast<uintptr_t*>(kPartnersJoinSlot);
         if (*slot == kPartnersJoin) {
@@ -2155,6 +3418,21 @@ alignas(16) uint8_t g_faceDummy[6][0x738];
 // Setting (editor Game settings, selgame::ClashFacing): right stick only / automatic (as bots) / both =
 // automatic, and a flick turns the hero that way for kFaceHold frames before the automatic facing returns.
 uint64_t g_faceUntil[6] = {};
+// A player's motion in progress (TheSplitScreenGuy 2026-12-28: "some of the inputs might be affected by the auto turning"): the frame of
+// the last change of the held directions. Any direction counts, not only Down (half circles and Dragon Punches start with
+// another one); a direction just held doesn't, so a crouching blocker still turns to a nearer hero. Raging Demon style
+// inputs start with buttons: for the heroes who have one, a button press counts too.
+uint64_t g_motionAt[6] = {};
+constexpr uint64_t kMotionHold = 15;
+bool InMotion(int i) { return g_motionAt[i] && g_frame - g_motionAt[i] < kMotionHold; }
+void WatchMotion(int i, uint8_t ch) {
+    static uint32_t was[6] = {};
+    if (!input::Connected(i)) { was[i] = 0; g_motionAt[i] = 0; return; }
+    const uint32_t w = input::Word(i), dirs = game::kUp | game::kDown | game::kLeft | game::kRight, now = w & dirs;
+    const bool demon = ch == 0x04 || ch == 0x12 || ch == 0x1E || ch == 0x22 || ch == 0x23;   // Anakaris, Hayato, Akuma, Sakura, Dan
+    if ((now && now != (was[i] & dirs)) || (demon && (w & ~was[i] & ~dirs))) g_motionAt[i] = g_frame;
+    was[i] = w;
+}
 constexpr uint64_t kFaceHold = 90;   // 1.5 s
 bool HumanFacing(uintptr_t st, int i, const bool* alive, const float* x) {
     if (!input::Connected(i)) return false;
@@ -2169,6 +3447,7 @@ bool HumanFacing(uintptr_t st, int i, const bool* alive, const float* x) {
     if (mode == selgame::kFaceBoth) {
         if (flick) { g_face[i] = sx; g_faceUntil[i] = g_frame + kFaceHold; }
         if (g_frame >= g_faceUntil[i]) return false;   // automatic again
+        if (InMotion(i)) g_faceUntil[i] = (std::max)(g_faceUntil[i], g_frame + 2);   // (not in the middle of a motion)
     } else {
         if (!g_face[i]) g_face[i] = b[0x282] ? 1 : -1;   // +0x282 set = facing right (sprites are stored facing left)
         if (flick) g_face[i] = sx;
@@ -2251,10 +3530,11 @@ void Retarget() {
                     if (dd < bestD) { bestD = dd; best = j; }
                 }
             int c = cur[i];
-            // A player in the middle of a motion keeps their target (and so their facing): QCF / QCB / DP all
-            // start with Down, and a turn half-way made them backwards (TheSplitScreenGuy 2026-11-22: Jin's QCF + K+K hyper
-            // hard to do; test: 16 turns in 30 s in Hero Clash, 0-5 in 1 vs 1). Down held or released within
-            // the last 15 frames (pad bit 0x40).
+            // A player in the middle of a motion keeps their target (and so their facing): a turn half-way made it
+            // backwards (TheSplitScreenGuy 2026-11-22: Jin's QCF + K+K hyper hard to do; test: 16 turns in 30 s in Hero Clash,
+            // 0-5 in 1 vs 1). See InMotion.
+            WatchMotion(i, Read<uint8_t>(Rec(st, i) + 1));
+            const bool motion = InMotion(i);
             // A hero keeps the one it is hitting / grabbing as its target while that hero is still in the hit or
             // thrown state from it (victim +0x250 = attacking fighter, set by the hit registration FUN_140621C90;
             // attacker +0x240 = victim). Grab supers play on the target (+0x2C0): with the nearest hero there
@@ -2263,7 +3543,9 @@ void Retarget() {
                 uintptr_t me = Rec(st, i), vic = Read<uintptr_t>(me + 0x240);
                 int v = -1;
                 for (int j = 0; j < 6; j++) if (j != i && Rec(st, j) == vic) v = j;
-                if (v >= 0 && alive[v] && Read<uintptr_t>(vic + 0x250) == me) {
+                // (not for a hero standing free in the middle of a motion: a shot of theirs that hits somebody behind them)
+                const bool busy = motion && Read<uint8_t>(me + 0x280) == 0 && c >= 0 && c != i && c != v && alive[c];
+                if (v >= 0 && !busy && alive[v] && Read<uintptr_t>(vic + 0x250) == me) {
                     uint8_t vs = Read<uint8_t>(vic + 5);
                     if (vs == 2 || vs == 3) {
                         cur[i] = v; since[i] = g_frame;
@@ -2272,9 +3554,6 @@ void Retarget() {
                     }
                 }
             }
-            static uint64_t lastDown[6] = {};
-            if (input::Connected(i) && (input::Word(i) & game::kDown)) lastDown[i] = g_frame;
-            bool motion = input::Connected(i) && g_frame - lastDown[i] < 15;
             bool keep = c >= 0 && c != i && alive[c] && !frozenTgt[c] &&
                         (motion || g_frame - since[i] < 60 || best < 0 || bestD > dist(i, c) * 0.49f);   // 0.7^2
             if (!keep && best >= 0 && best != c) { cur[i] = best; since[i] = g_frame; }
@@ -2545,9 +3824,11 @@ void KeepInView() {
             bool flying = b[5] == 3 && (Read<float>(r + 0x54) > 1.f || b[0x280] == 0x20);
             bool atLeft = x <= cam - lim + 2.f && vx < -0.5f, atRight = x >= cam + lim - 2.f && vx > 0.5f;
             if (flying && (atLeft || atRight) && g_frame - lastBounce[i] > 20) {
-                vx = -vx * 0.8f;
-                ax = -ax;
-                if (vy < 6.f) vy = 6.f;
+                if (!PinWall(i, r)) {
+                    vx = -vx * 0.8f;
+                    ax = -ax;
+                    if (vy < 6.f) vy = 6.f;
+                }
                 lastBounce[i] = g_frame;
                 static int logged = 0;
                 if (logged++ < 20) Log("clash: rec%d (ch %02X) bounced off the %s wall", i, b[1], atLeft ? "left" : "right");
@@ -2557,6 +3838,26 @@ void KeepInView() {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+// The turn of the whole sprite (+0x64, 0x8000 = upside down) and its pivot (+0x68 / +0x6A): the throw code sets them on the
+// one being thrown and clears them when the throw ends. A hero knocked out or freed mid-throw kept them and came back
+// upside down (TheSplitScreenGuy 2026-12-26: Wolverine). Called wherever the mod puts a hero back on the field.
+void Upright(uintptr_t r, int i) {
+    const uint32_t turn = Read<uint32_t>(r + 0x64), pivot = Read<uint32_t>(r + 0x68);
+    if (!turn && !pivot) return;
+    *reinterpret_cast<uint32_t*>(r + 0x64) = 0;
+    *reinterpret_cast<uint32_t*>(r + 0x68) = 0;
+    Log("clash: rec%d was still turned (%X, pivot %X) from a throw: upright again", i, turn, pivot);
+}
+// Its standing picture (animation 0/0), at rest. The neutral entry FUN_140623680 wipes the last action (+0x281), so action 0 looks like "already
+// standing" to the game: a hero back from the void kept the last picture of its fall, head down, until it did something
+// (TheSplitScreenGuy 2026-12-27: Iron Man "upside down for a couple seconds", Thanos "stuck"), and its falling speed.
+void StandPicture(uintptr_t r, int i) {
+    if (vsel::IsBoss(Read<uint8_t>(r + 1)) || !Read<uintptr_t>(r + 0x1C0)) return;
+    const int group = Read<uint8_t>(r + 0x1A1), anim = Read<uint8_t>(r + 0x1A0);
+    if (group || anim) Log("clash: rec%d comes back: picture %d/%d (speed %.1f) -> standing", i, group, anim, Read<float>(r + 0x7C));
+    for (const int o : {0x78, 0x7C, 0x84, 0x88}) *reinterpret_cast<float*>(r + o) = 0.f;
+    reinterpret_cast<void (*)(uintptr_t, uint8_t, uint8_t)>(0x1406120C0)(r, 0, 0);
 }
 // A living hero knocked far enough out of the game's normal view gets parked by the game itself (its
 // "partner leaves the screen" routine: +0x00 = 0, x = wall Â± 107; seen: Ruby at 89% parked at x -1387, so
@@ -2581,10 +3882,22 @@ void ReturnParked() {
             // thrower +0x05 = 1 / action 0x1E, victim +0x05 = 2 / action 0x1F, both darkened, animation frame
             // +0x1A0 frozen; the game's throw code expects the other team). Thrower or victim whose action and
             // frame stay the same for 2 s (no super freeze running) -> the same neutral entry, where it is.
-            static uint32_t lastSig[6] = {};
-            static int still[6] = {};
-            uint32_t sig = (uint32_t(b[0x280]) << 24) | Read<uint16_t>(r + 0x1A0) | (uint32_t(b[5]) << 16);
-            bool throwState = b[0] && (b[5] == 2 || (b[5] == 1 && b[0x280] == 0x1E)) && Read<uint8_t>(st + 0x324E6) == 0;
+            // 2026-12-26 (TheSplitScreenGuy: "some throws might take longer than 2 seconds"): +0x1A0 / +0x1A1 only name the animation, set
+            // when it starts (FUN_1406120C0), and this runs twice a frame: every throw was ended after 1 s, long ones cut short
+            // (Guile, Rogue, Wolverine on the ground: always). What moves is the script pointer +0x198 and the frame's data and
+            // timers +0x184..+0x197. Now: all of that and the place unchanged for 1.25 s (longest stop in a real throw: 37 frames), or 15 s in one throw.
+            constexpr int kThrowStill = 75, kThrowMax = 900, kHitStill = 60;
+            static uint64_t lastSig[6] = {}, seenAt[6] = {};
+            static int still[6] = {}, held[6] = {};
+            uint64_t sig = (uint64_t(b[0x280]) << 24) | (uint64_t(b[5]) << 16) | (uint64_t(b[6]) << 8) | b[7];
+            for (const uint64_t v : {Read<uint64_t>(r + 0x198), Read<uint64_t>(r + 0x184), Read<uint64_t>(r + 0x18C), uint64_t(Read<uint32_t>(r + 0x194)), Read<uint64_t>(r + 0x50), uint64_t(Read<uint16_t>(r + game::kCharHealth))})
+                sig = (sig ^ v) * 0x100000001B3ull;
+            const bool tick = seenAt[i] != g_frame;   // (once a frame)
+            seenAt[i] = g_frame;
+            // Not while a black screen is up (2026-12-26): the Raging Demon holds its victim just over 2 s, so the victim was
+            // set free 4 frames before the final hit: no damage, no K.O. The black screen always ends with the move.
+            bool throwState = b[0] && (b[5] == 2 || (b[5] == 1 && b[0x280] == 0x1E)) && Read<uint8_t>(st + 0x324E6) == 0 &&
+                              !hyperbg::BlackScreenNow();
             // Also (TheSplitScreenGuy 2026-12-12: "one of the guiles is stuck in a hit pose" - a Guile left behind by a teammate
             // throw the code above ended): +0x05 = 3, action 0x20, frame AND position frozen although it has a
             // flying speed (x -10 / y 9.9, gravity -0.8) - its hit reaction no longer runs. A real flying hit always
@@ -2594,38 +3907,35 @@ void ReturnParked() {
             const bool moving = Read<float>(r + 0x78) != 0.f || Read<float>(r + 0x7C) != 0.f;
             bool frozenHit = b[0] && b[5] == 3 && moving && px == lastX[i] && py == lastY[i] && Read<uint8_t>(st + 0x324E6) == 0;
             lastX[i] = px; lastY[i] = py;
-            // A throw between the two teams is a real one, however long (TheSplitScreenGuy 2026-12-21: Rogue's long throw - her
-            // frame and the victim's hold for over 2 s, the check reset Rogue (log: "rec2 (ch 0A) stuck in a throw (+0x05 1,
-            // action 1E)") and the victim walked free, as if it broke out). The stuck throws were between teammates (records of
-            // the same parity: the game's throw code expects the other team and never finishes them). Thrower +0x240 = victim,
-            // victim +0x250 = thrower, both in their throw states: other team -> 10 s before stepping in (a safety net only).
-            int limit = 120;
-            if (throwState) {
-                const uintptr_t other = Read<uintptr_t>(r + (b[5] == 2 ? 0x250 : 0x240));
-                for (int t = 0; t < 6; t++) {
-                    const uintptr_t ro = Rec(st, t);
-                    if (t == i || !other || ro != other || !Read<uint8_t>(ro)) continue;
-                    const bool linked = Read<uintptr_t>(ro + (b[5] == 2 ? 0x240 : 0x250)) == r &&
-                                        Read<uint8_t>(ro + 5) == (b[5] == 2 ? 1 : 2);
-                    if (linked && (t & 1) != (i & 1)) limit = 600;
+            if (tick) {
+                held[i] = throwState ? held[i] + 1 : 0;
+                still[i] = (throwState || frozenHit) && sig == lastSig[i] ? still[i] + 1 : 0;
+                lastSig[i] = sig;
+                if (throwState && b[5] == 2) {   // being held: as long as the thrower's move goes on, it is not stuck
+                    const uintptr_t by = Read<uintptr_t>(r + 0x250);
+                    for (int t = 0; t < 6; t++)
+                        if (t != i && Rec(st, t) == by && Read<uint8_t>(by) && Read<uint8_t>(by + 5) == 1 && Read<uintptr_t>(by + 0x240) == r) still[i] = (std::min)(still[i], still[t]);
+                    // Held by a piece of a hyper that still goes on (+0x270 = what holds it, its +0x28 = whose): not stuck either. Felicia's
+                    // helpers pummel for 80 frames without moving the victim; it was set free 6 frames before the last blow (2026-12-28).
+                    uintptr_t holder = Read<uintptr_t>(r + 0x270);
+                    for (int hop = 0; hop < 2 && holder; hop++) {
+                        for (int t = 0; t < 6; t++)
+                            if (t != i && Rec(st, t) == holder && Read<uint8_t>(holder) && Read<uint8_t>(holder + 0x280) == 0x1D) still[i] = 0;
+                        if (holder >= Rec(st, 0) && holder < Rec(st, 0) + 6 * game::kSideBlockStride) break;
+                        holder = Read<uintptr_t>(holder + 0x28);
+                    }
                 }
             }
-            still[i] = (throwState || frozenHit) && sig == lastSig[i] ? still[i] + 1 : 0;
-            if (throwState && still[i] < limit && still[i] >= 120) still[i] = 119;   // (a real throw: hold below the 2 s mark)
-            static int realHeld[6] = {};
-            realHeld[i] = throwState && limit > 120 && sig == lastSig[i] ? realHeld[i] + 1 : 0;
-            if (realHeld[i] >= limit) still[i] = 120;   // (10 s frozen even so: stuck after all)
-            lastSig[i] = sig;
+            const bool over = throwState ? still[i] >= kThrowStill || held[i] >= kThrowMax : frozenHit && still[i] >= kHitStill;
             bool stuck = false;
             if (b[0]) {
                 // only in that exact hit state (a hidden victim of a throw etc. is left alone)
                 hidden[i] = b[0x170] || b[5] != 3 || b[6] != 4 ? 0 : hidden[i] + 1;
-                if (hidden[i] < 45 && still[i] < 120) continue;
-                if (still[i] >= 120)
-                    Log("clash: rec%d (ch %02X) stuck in a %s (+0x05 %d, action %02X) for 2 s", i, b[1], b[5] == 3 ? "frozen hit" : "throw", b[5], b[0x280]);
+                if (hidden[i] < 45 && !over) continue;
+                if (over)
+                    Log("clash: rec%d (ch %02X) stuck in a %s (+0x05 %d, action %02X): still for %d frames, %d in all", i, b[1], b[5] == 3 ? "frozen hit" : "throw", b[5], b[0x280], still[i], held[i]);
                 stuck = true;
-                still[i] = 0;
-                realHeld[i] = 0;
+                still[i] = held[i] = 0;
             }
             hidden[i] = 0;
             float keepX = Read<float>(r + 0x50);
@@ -2634,17 +3944,94 @@ void ReturnParked() {
             if (g_panHalf > 0.f) side = keepX < g_camX ? -1.f : 1.f;
             b[0] = 1;
             *reinterpret_cast<uint32_t*>(r + 4) = 1;
+            Upright(r, i);
             reinterpret_cast<InitFn>(0x140623680)(r);
             b[0x2A1] = 0x3C;
             b[0] = 1;
             b[4] = 1;
             b[5] = 0;
             reinterpret_cast<ActFn>(0x140635AD0)(r, 0);
+            StandPicture(r, i);
             b[0x170] = 1;
-            *reinterpret_cast<float*>(r + 0x50) = stuck ? keepX : (g_panHalf > 0.f ? g_camX : 0.f) + side * (arena - 120.f);
-            *reinterpret_cast<float*>(r + 0x54) = 0.f;
+            float backX = stuck ? keepX : ReentryX(st, i, (g_panHalf > 0.f ? g_camX : 0.f) + side * (arena - 120.f)), backY = 0.f;
+            Footing(backX, backY);
+            *reinterpret_cast<float*>(r + 0x50) = backX;
+            *reinterpret_cast<float*>(r + 0x54) = backY;
             Log("clash: rec%d (ch %02X) was %s with %d health -> back on the field", i, b[1],
                 stuck ? "stuck invisible" : "parked", Read<uint16_t>(r + game::kCharHealth));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// The pinball (see HoldSolids): about a second for both walls, whatever the zoom. Hero Clash and Team Play only
+// (TheSplitScreenGuy); the arcade's Team Brawl shares this code: a plain knockdown there.
+void PinStart(int i, uintptr_t r) {
+    Pin& p = g_pin[i];
+    p = Pin();
+    if (Read<uint16_t>(r + game::kCharHealth) && g_clampHalf && FightPhase() && selgame::HeroClash() && !selgame::ArcadeLaunch()) {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr), by = Read<uintptr_t>(r + 0x250);
+        const float x = Read<float>(r + 0x50), half = 320.f * g_zoom, mid = g_camX;   // (what the screen shows now, not the arena: a slam nobody sees is none)
+        float from = x;
+        for (int j = 0; j < 6; j++) if (j != i && Rec(st, j) == by) from = Read<float>(by + 0x50);
+        p.walls = 2;
+        p.dir = std::fabs(x - from) > 1.f ? (x > from ? 1.f : -1.f) : Read<uint8_t>(r + 0x174) ? -1.f : 1.f;
+        p.y = Read<float>(r + 0x54);
+        p.x0 = x;
+        p.full = 2.f * half - 120.f;
+        p.len = (std::max)(std::fabs(mid + p.dir * half - x) - 60.f, 60.f);
+        p.lift = (std::max)(155.f, (std::min)(half * 0.43f, 395.f));
+        p.speed = (std::fabs(mid + p.dir * half - x) + 2.f * half) / 60.f;
+        p.speed = (std::max)(20.f, (std::min)(p.speed, 50.f));
+        p.at = g_frame;
+    }
+    Log("clash: rec%d (ch %02X) hit by a snapback: %s at %.0f a frame, stays in the match", i, Read<uint8_t>(r + 1), p.walls ? "pinball" : "knockdown", p.dir * p.speed);
+}
+// Hurt boxes with a launch height (TheSplitScreenGuy 2026-12-27, the highway: cars send heroes flying): once the hit stop is over and the
+// flight has begun, the upward speed that reaches this height with the flight's own gravity. The sideways speed stays.
+void LiftFly() {
+    if (!g_ffa || !FightPhase()) { for (float& l : g_lift) l = 0.f; return; }
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        for (int i = 0; st && i < 6; i++) {
+            if (g_lift[i] <= 0.f) continue;
+            const uintptr_t r = Rec(st, i);
+            const auto* b = reinterpret_cast<uint8_t*>(r);
+            if (!b[0] || g_frame - g_liftAt[i] > 60) { g_lift[i] = 0.f; continue; }
+            const float vy = Read<float>(r + 0x7C), g = std::fabs(Read<float>(r + 0x88));
+            if (b[0x22C] || b[5] != 3 || !b[6] || vy < 0.5f || g < 0.05f) continue;
+            const float up = (std::min)(std::sqrt(2.f * g * g_lift[i]), 60.f);
+            Log("clash: rec%d launched %.0f high: speed %.1f, %.1f -> %.1f (gravity %.2f, frame %d)", i, g_lift[i], Read<float>(r + 0x78), vy, up, g, int(g_frame - g_liftAt[i]));
+            *reinterpret_cast<float*>(r + 0x7C) = up;
+            g_lift[i] = 0.f;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+void PinFly() {
+    if (!g_ffa || !FightPhase() || !selgame::HeroClash()) {
+        for (Pin& p : g_pin) p.walls = 0;
+        return;
+    }
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        for (int i = 0; st && i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            const auto* b = reinterpret_cast<uint8_t*>(r);
+            Pin& p = g_pin[i];
+            if (!p.walls) continue;
+            const bool stop = b[0x22C] != 0;   // hit stop: of this hit (not flying yet), or it was hit again on the way: that hit takes over
+            if (!b[0] || b[5] != 3 || !Read<uint16_t>(r + game::kCharHealth) || (stop && p.flying) || g_frame - p.at > 240) {
+                p.walls = 0;
+            } else if (!stop) {
+                p.flying = true;
+                *reinterpret_cast<float*>(r + 0x78) = p.dir * p.speed;
+                *reinterpret_cast<float*>(r + 0x84) = 0.f;
+                // An arc (TheSplitScreenGuy: "add some vertical lift"): up into the first wall, over the top to the second one, a little lower there
+                const float way = (std::fabs(Read<float>(r + 0x50) - p.x0) + p.speed) / p.len, f = way < 1.f ? way : 1.f;
+                const float to = p.walls == 2 ? p.y + p.lift * std::sin(1.5708f * f) : p.y + p.lift * (0.75f * std::sin(3.1416f * f) - 0.3f * f);
+                *reinterpret_cast<float*>(r + 0x7C) = (std::max)(-30.f, (std::min)(to - Read<float>(r + 0x54), 34.f));
+                if ((Read<float>(r + 0x50) - g_camX) * p.dir >= 320.f * g_zoom - 60.f) PinWall(i, r);   // the edge of the picture (the arena's end or a box may come first)
+            }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -2672,15 +4059,51 @@ void Respawn(uintptr_t st, int i) {
     *reinterpret_cast<uint16_t*>(r + game::kCharRedHealth) = 144;
     b[0] = 1;
     *reinterpret_cast<uint32_t*>(r + 4) = 1;
+    Upright(r, i);
     reinterpret_cast<InitFn>(0x140623680)(r);
     b[0x2A1] = 0x3C;
     b[0] = 1;
     b[4] = 1;
     b[5] = 0;
     reinterpret_cast<ActFn>(0x140635AD0)(r, 0);
+    StandPicture(r, i);
     b[0x170] = 1;
-    *reinterpret_cast<float*>(r + 0x50) = center + side * (arena - 120.f);
-    *reinterpret_cast<float*>(r + 0x54) = Read<float>(r + 0x574);
+    // The stage's spawn points: a random one in view that keeps its distance from the living heroes (300, or most of what the
+    // freest one has), another one than last time where there is a choice (2026-12-26; before: always the freest one).
+    int at = -1;
+    float apart = -1.f, room[32];
+    static int lastAt[6] = {-1, -1, -1, -1, -1, -1};
+    for (float& q : room) q = -1.f;
+    if (g_spawnN) g_spawnN = customstage::MatchSpawns(g_spawn, 32);   // (this floor's)
+    for (int k = 0; k < g_spawnN; k++) {
+        const float sx = g_spawn[2 * k], sy = g_spawn[2 * k + 1];
+        if ((g_killN || g_noFloor) && [&] { const RealGround real; return Support(sx, sy + 40.f) <= kPit; }()) continue;   // (its ground is gone: a switched-off box)
+        if (std::fabs(sx - center) > arena - 60.f || (g_panHalf > 0.f && std::fabs(sx - g_panC) > g_panHalf - 60.f)) continue;
+        float d = 1e9f;
+        for (int j = 0; j < 6; j++) {
+            if (j == i || !Read<uint8_t>(Rec(st, j)) || Read<uint16_t>(Rec(st, j) + game::kCharHealth) == 0) continue;
+            const float dx = Read<float>(Rec(st, j) + 0x50) - sx, dy = Read<float>(Rec(st, j) + 0x54) - sy, dd = std::sqrt(dx * dx + dy * dy);
+            if (dd < d) d = dd;
+        }
+        room[k] = d;
+        if (d > apart) { apart = d; at = k; }
+    }
+    if (at >= 0) {
+        int good[32], ng = 0;
+        for (int k = 0; k < g_spawnN; k++) if (room[k] >= (std::min)(300.f, apart * 0.7f) && k != lastAt[i]) good[ng++] = k;
+        if (ng) at = good[Rnd() % ng];
+        lastAt[i] = at;
+        float x = FreeX(g_spawn[2 * at], g_spawn[2 * at + 1]), y = g_spawn[2 * at + 1];
+        Footing(x, y);
+        *reinterpret_cast<float*>(r + 0x50) = x;
+        *reinterpret_cast<float*>(r + 0x54) = GroundAt(r, x, y);
+        Log("clash: rec%d comes back at spawn point %d: %.0f, %.0f", i, at + 1, x, Read<float>(r + 0x54));
+    } else {
+        float x = ReentryX(st, i, center + side * (arena - 120.f)), y = 0.f;
+        Footing(x, y);
+        *reinterpret_cast<float*>(r + 0x50) = x;
+        *reinterpret_cast<float*>(r + 0x54) = g_killN || g_noFloor ? y : Read<float>(r + 0x574);
+    }
     selgame::SetClashLivesLeft(i, selgame::ClashLivesLeft(i) - 1);
     Log("clash: rec%d (ch %02X) back in with a new life (%d left after this one)", i, b[1], selgame::ClashLivesLeft(i));
 }
@@ -2751,7 +4174,11 @@ void AbyssUnstick() {
 // Hero Clash results (TheSplitScreenGuy 2026-12-20: "placings + stats"): per record, from the fight's start (phase 4) on,
 // damage taken (every health drop, each life counted), lives lost, and when it was out for good (health 0, no life left).
 // The places: still standing by lives + health (as selui WinningRecord), then the out ones, last out first.
-struct Stat { bool seat = false; int dmg = 0, livesLost = 0, outOrder = 0, prevHp = -1, startHp = 0, lives = 0; };   // lives: extra lives left, as last seen in the fight (Lives() refills them after it)
+struct Stat { bool seat = false; int dmg = 0, livesLost = 0, outOrder = 0, prevHp = -1, startHp = 0, lives = 0, kos = 0, by = -1; };   // lives: extra lives left, as last seen in the fight (Lives() refills them after it)
+// K.O.s (TheSplitScreenGuy 2026-12-26: "we should also accurately count kos"). Every damage routine of the game (hits, projectiles,
+// throws, hypers) reads the attacking hero from the victim's +0x250, and the K.O. itself copies it to S+0x324F0: that hero
+// gets the K.O. "by" = who hit it last, kept until it stands on the ground again on its own: knocked off a floating stage or into
+// a kill box, it is that hero's K.O. too. Jumping off by itself, or a hurt box alone: nobody's.
 Stat g_stat[6];
 int g_outCount = 0;
 void Stats() {
@@ -2765,12 +4192,18 @@ void Stats() {
     }
     // (kept after the fight: the winner screen reads them; cleared at the next fight's first frame)
     static bool before = true;
-    if (!st || ph != 4) { if (st && ph < 4) before = true; return; }
+    // (the last K.O. can move the phase on to 5 in the same frame: its first frames are still looked at)
+    static int late = 0, faceAt = 1000;
+    if (ph == 4) late = 10;
+    if (!st || (ph != 4 && (ph != 5 || late <= 0))) { if (st && ph < 4) before = true; return; }
+    if (ph == 5) late--;
     if (before) {
         before = false;
-        for (int i = 0; i < 6; i++) g_stat[i] = Stat();
+        for (int i = 0; i < 6; i++) { g_stat[i] = Stat(); g_ownKo[i] = false; }
         g_outCount = 0;
+        faceAt = 0;
     }
+    if (faceAt < 1000 && ++faceAt >= 120 && faceAt < 150 && faceAt % 5 == 0) { const int f = (faceAt - 120) / 5; if (g_stat[f].seat) selui::KeepFace(f); }   // (one at a time: each is read back from the graphics card)
     __try {
         for (int i = 0; i < 6; i++) {
             Stat& s = g_stat[i];
@@ -2782,13 +4215,22 @@ void Stats() {
                 continue;
             }
             if (!s.seat) continue;
+            const int state = Read<uint8_t>(r + 5);
+            if (state == 2 || state == 3 || (hp < s.prevHp && !g_ownKo[i])) {   // thrown / hit / losing health: by whom
+                const uintptr_t a = Read<uintptr_t>(r + 0x250);
+                for (int j = 0; j < 6; j++) if (j != i && a == Rec(st, j)) s.by = j;
+            } else if (state == 0 && hp > 0 && Read<uint8_t>(r + 0x2A9) != 2) s.by = -1;   // on its feet again
             if (hp < s.prevHp) {
                 s.dmg += s.prevHp - hp;
                 if (hp == 0) {
+                    if (s.by >= 0 && g_stat[s.by].seat) g_stat[s.by].kos++;
+                    Log("clash: K.O. of rec%d %s rec%d%s", i, s.by >= 0 ? "by" : "by nobody,", s.by >= 0 ? s.by : i, g_ownKo[i] ? " (fell / kill box)" : "");
+                    s.by = -1;
                     if (selgame::ClashLivesLeft(i) > 0) s.livesLost++;
                     else if (!s.outOrder) { s.livesLost++; s.outOrder = ++g_outCount; }
                 }
             }
+            g_ownKo[i] = false;
             s.prevHp = hp;
             s.lives = selgame::ClashLivesLeft(i);
         }
@@ -2831,11 +4273,17 @@ void Force() {
     Retarget();
     EndFreezeSafety();
     ClearKoed();
+    LiftFly(); PinFly();
     ReturnParked();
     Lives();
     Stats();
     AbyssUnstick();
     KeepInView();
+    HoloCarry();
+    HoldSolids();
+    StickyEdges();
+    KillPits();
+    EndHeldRush();
     if (!g_hold && !g_order0) return;
     if (!Enabled()) { g_hold = g_order0 = false; return; }
     if (!InMatch()) return;   // never touch the records at the select screen
@@ -2894,6 +4342,13 @@ void RegFallCam() {
 float g_shiftY = 0.5f;    // NDC the world is moved up by (debug "shifty <percent>")
 bool g_dynCam = false;     // Hero Clash: Smash-style camera (zoom + pan follow the heroes)
 float g_camX = 0.f;        // dynamic camera x (pans inside the arena)
+// Floating stages (no floor; TheSplitScreenGuy 2026-12-26, Tidebreak: "the camera usually keeps the bottom part of the platform in
+// view, keeping the upper bound really tight for the fighters"): the view is anchored on height 0, but the deck is ~300 up. The
+// camera rides g_deckCam higher: kDeckUnder of the platform stays in view, lower again while a living hero is under it (a fall, a
+// flight back), and not at all at the widest view (the backgrounds are drawn for that one). As Fall().cam: the ground shift
+// ignores it. The slope kDeckSlope (lift per zoom step) keeps lift <-> zoom from chasing each other (its product with 1 / 314 < 1).
+float g_deckCam = 0.f;
+constexpr float kDeckUnder = 110.f, kDeckSlope = 150.f, kDeckHead = 60.f;
 // Smash-style camera (TheSplitScreenGuy 2026-11-22): the draw zoom eases between kZoomMin (heroes close together on the
 // ground) and kZoomMax (the whole arena), just enough to keep every standing hero in frame with a margin,
 // and the camera x pans to their middle (translation only, never a pivot). The arena itself stays fixed
@@ -2903,6 +4358,22 @@ constexpr float kZoomMax = 3.f, kZoomMin = 1.7f, kGroundNdc = -0.46f;
 // Per stage (TheSplitScreenGuy 2026-12-09): a custom stage's "maxWidth" caps the zoom-out (small converted arcade stages showed
 // their edges at 3x); the arena (g_arenaHalf, from the widest view) follows. Set by CameraOn, kZoomMax otherwise.
 float g_zoomMax = kZoomMax;
+// ... and its "minWidth" how close the camera comes when the heroes stand together (TheSplitScreenGuy 2026-12-26: "i dont want the
+// camera to be zoomed in as much when the fighters are concentrated in one side"). kZoomMin otherwise, never past the widest view.
+float g_zoomMin = kZoomMin;
+float DeckLift(float lowest) {
+    if (!g_noFloor || !g_spawnN) return 0.f;
+    float deck = 1e9f;
+    for (int i = 0; i < g_spawnN; i++) deck = (std::min)(deck, g_spawn[2 * i + 1]);
+    return (std::max)(0.f, (std::min)((std::min)(deck - kDeckUnder, lowest - 40.f), kDeckSlope * (g_zoomMax - g_zoom)));
+}
+// Stages with several storeys (stage.json "cameraRise"; TheSplitScreenGuy 2026-12-27: "make the camera rise with them"): the view goes up
+// so that the floor of the lowest living hero lies near the bottom of the screen. A jump doesn't move it (the floor a hero last
+// stood on counts until he is under it); one hero further down brings it down again. It never shows anything above what the
+// widest view shows from the ground (kViewTop per zoom step), so a stage needs no higher art for it.
+bool g_rise = false;
+constexpr float kRiseUnder = 60.f, kViewTop = 240.f * (1.f - kGroundNdc);
+float RiseWant(float base) { return base > 1e8f ? g_deckCam : (std::max)(0.f, base - (g_noFloor ? kDeckUnder : kRiseUnder)); }
 // (2026-12-23, user: "let a stage's Hero Clash camera go wider than 1920") a "maxWidth" over 1920 zooms out past 3x, up to here
 // (3200). Stages without one, or with exactly 1920, stay at 3x.
 constexpr float kZoomWide = 5.f;
@@ -2925,7 +4396,22 @@ bool ClashView() {
         // 9 = after the win pose, then the victory screen: the fight is still shown while MvC2 mode byte [3]
         // is 3; it turns 4 when the victory screen starts (~40 frames in; the stage stops being drawn).
         uint8_t* mb = Read<uint8_t*>(game::kModePtr);
-        return ph == 9 && mb && mb[3] == 3;
+        // The step that turns it 4 still draws the fight, and that picture stays up while the victory screen loads (~80 ms):
+        // it showed the game's own camera and health bars (2026-12-28), so the view is kept for that one frame.
+        static uint64_t lastFight = 0;
+        const bool fightMode = mb && (!ArcadeOn() || mb[2] == 2);
+        if (fightMode && mb[3] == 3) lastFight = g_frame;
+        else if (fightMode && mb[3] == 4 && lastFight && g_frame - lastFight <= 1) return true;
+        // Arcade: the round end has phases a Versus fight skips (the game's own health bars and camera flashed up after
+        // YOU WIN, 2026-12-26): the brawl's view stays on for the whole fight mode. A Versus fight has them too when a hero on 1P's
+        // side wins (WINS / MAX COMBO / PLAY TIME, over a second of the game's own camera, seen 2026-12-28): same rule.
+        if (ph >= 2 && fightMode && mb[3] == 3) {
+            static int seen = 0;
+            if (ph > 6 && ph != 9 && !(seen & (1 << (ph & 15)))) { seen |= 1 << (ph & 15); Log("clash: round end phase %d: view kept", ph); }
+            return true;
+        }
+        // (Arcade: Start on the Continue screen is 02-01-03-03: no fight there, only the old panel over a white screen)
+        return ph == 9 && mb && mb[3] == 3 && (!ArcadeOn() || mb[2] == 2);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -2940,10 +4426,13 @@ void CamLock() {
         auto F = [st](uintptr_t off) -> float& { return *reinterpret_cast<float*>(st + off); };
         float x = static_cast<float>(g_camLock);
         float lo, hi;
-        if (g_dynCam && g_arenaHalf > 0.f) {
+        if (g_dynCam && g_arenaHalf > 0.f && hyperbg::BlackScreenNow()) {
+            x = g_camX;   // the Raging Demon's black screen: the view stays where it was until the fighters are back
+        } else if (g_dynCam && g_arenaHalf > 0.f) {
             static unsigned limTick = 0;
             if (++limTick % 30 == 0) StageLimits(false);   // (a stage loaded / its widths saved mid-fight)
-            float minX = 1e9f, maxX = -1e9f, maxY = 0.f;
+            float minX = 1e9f, maxX = -1e9f, maxY = 0.f, lowY = 1e9f, baseY = 1e9f, topY = 0.f;
+            static float ownFl[6] = { 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f };   // ("cameraRise": the floor each hero last stood on)
             // A K.O.'d hero stays in the framing (x only) for ~2.5 s (TheSplitScreenGuy 2026-12-12: "the camera jerk a bit when a ko
             // happened"): dropping it at once swung the zoom / pan target right during the game's K.O. slow-down, when
             // this runs only every few frames, so the view moved in steps. Afterwards the camera eases over as usual.
@@ -2951,12 +4440,19 @@ void CamLock() {
             ++camTick;
             for (int i = 0; i < 6; i++) {
                 uintptr_t r = Rec(st, i);
-                if (!Read<uint8_t>(r)) { koTick[i] = 0; continue; }
+                if (!Read<uint8_t>(r)) { koTick[i] = 0; ownFl[i] = 1e9f; continue; }
                 const bool down = Read<uint16_t>(r + game::kCharHealth) == 0;
+                if (down) ownFl[i] = 1e9f;
+                else if (g_rise) {
+                    const float ay = Read<float>(r + 0x54), fl = Read<float>(r + 0x574);
+                    if (std::fabs(ay - fl) < 1.f) ownFl[i] = fl;
+                    const float up = ay - Fall().cam, on = (std::min)(ay, ownFl[i]) - Fall().cam;
+                    if (up > kVoidY) { baseY = (std::min)(baseY, on); topY = (std::max)(topY, up); }
+                }
                 if (!down) koTick[i] = 0;
                 else if (!koTick[i]) koTick[i] = camTick;
                 if (down && camTick - koTick[i] > 150) continue;
-                float hx = Read<float>(r + 0x50), hy = Read<float>(r + 0x54) - Fall().cam;   // (a fall: as seen by the riding camera)
+                float hx = Read<float>(r + 0x50), hy = Read<float>(r + 0x54) - Fall().cam - g_deckCam;   // (a fall, a floating stage: as seen by the riding camera)
                 // (item 37, 2026-12-17: the camjitter probe showed a K.O.'d / hit hero's x shaking +-12 every tick - the
                 // game's hit shake, 1143 / 1118 / 1143 ... - and the framing followed it: zoom and pan targets flipped
                 // each tick. The framing uses the mean of a hero's last two x, which cancels that shake.)
@@ -2967,12 +4463,17 @@ void CamLock() {
                 if (hx < minX) minX = hx;
                 if (hx > maxX) maxX = hx;
                 if (!down && hy > maxY) maxY = hy;
+                if (!down && hy + g_deckCam > kVoidY && hy + g_deckCam < lowY) lowY = hy + g_deckCam;
             }
-            const float zMin = kZoomMin < g_zoomMax ? kZoomMin : g_zoomMax;
+            const float zMin = g_zoomMin < g_zoomMax ? g_zoomMin : g_zoomMax;
             float zt = g_zoomMax, ct = 0.f;
             if (minX < 1e8f) {
                 float needX = ((maxX - minX) * 0.5f + 190.f) / 320.f;          // 190 units margin each side
-                float needY = (maxY + 170.f) / (240.f * (0.85f - kGroundNdc)); // hero top below the timer
+                float needY = (maxY + 170.f + (g_noFloor ? kDeckHead : 0.f)) / (240.f * (0.85f - kGroundNdc)); // hero top below the timer
+                if (g_rise) {   // (as seen from where the view is going, so the two never chase each other; out only while that still lets it rise)
+                    const float up = RiseWant(baseY);
+                    needY = (std::min)((topY + 170.f + (g_noFloor ? kDeckHead : 0.f) - up) / (240.f * (0.85f - kGroundNdc)), (std::max)(0.f, g_zoomMax - up / kViewTop));
+                }
                 zt = needX > needY ? needX : needY;
                 if (zt < zMin) zt = zMin;
                 if (zt > g_zoomMax) zt = g_zoomMax;
@@ -3029,6 +4530,14 @@ void CamLock() {
             g_camX += (ct - g_camX) * 0.06f;
             if (g_camX < pc - clim) g_camX = pc - clim;
             if (g_camX > pc + clim) g_camX = pc + clim;
+            const float cap = g_rise ? kViewTop * (g_zoomMax - g_zoom) : 1e9f;
+            const float dl = g_rise ? (std::min)(RiseWant(baseY), cap) : DeckLift(lowY);
+            g_deckCam += (dl - g_deckCam) * (dl < g_deckCam ? 0.12f : 0.04f);   // down fast, up slowly
+            if (g_rise) {
+                if (g_deckCam > cap) g_deckCam = (std::max)(0.f, cap);
+                static float said = 0.f; static int says = 0;
+                if (std::fabs(dl - g_deckCam) < 4.f && std::fabs(g_deckCam - said) > 90.f && says < 200) { says++; said = g_deckCam; Log("clash: the view is %.0f up (lowest floor %.0f, zoom %.2f)", g_deckCam, baseY, g_zoom); }
+            }
             g_shiftY = GroundShift(g_zoom, g_camY);
             x = g_camX;
             // The game clamps heroes to camera x -/+ *g_clampHalf: widened by the pan so it never cuts into
@@ -3040,7 +4549,7 @@ void CamLock() {
         F(0x695C) = F(0x6A24) = F(0x69C0) = x;
         float zEdge = g_dynCam ? g_zoomMax : g_zoom;   // projectiles live in the whole arena, not the zoomed view
         if (g_camY != 9999.f) {
-            const float cy = g_camY + Fall().cam;
+            const float cy = g_camY + Fall().cam + g_deckCam;
             F(0x6918) = F(0x6A1C) = F(0x69B8) = cy;
             F(0x6960) = F(0x6A28) = F(0x69C4) = cy;
             float hh = 240.f * (zEdge > 1.f ? zEdge : 1.f);   // vertical screen edges (projectiles)
@@ -3123,7 +4632,7 @@ void StageOnlyFrame() {
 }
 void ZoomFrame();
 void PollStageOnly() {   // game thread, every 30 frames
-    if (g_frame % 30) return;
+    if (g_frame % 30 || !input::DevKeys()) return;   // (a test tool)
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(g_self, path, MAX_PATH);
     std::wstring f = path;
@@ -3171,6 +4680,15 @@ void ZoomFrame() {
         int phase = 0;
         float* proj = nullptr;    // phase 2: pending projection entry
         float* model = nullptr;   // phase 3: pending kind-7 placement
+        auto quadW = [](const uint8_t* e) {
+            auto* hh = reinterpret_cast<const uint32_t*>(e);
+            float lo = 1e9f, hi = -1e9f;
+            const uint32_t stride = hh[1] / hh[2];
+            for (uint32_t v = 0; v < hh[2]; v++) { const float x = reinterpret_cast<const float*>(e + 0x18 + v * stride)[0]; lo = (std::min)(lo, x); hi = (std::max)(hi, x); }
+            return hi - lo;
+        };
+        float clearW = 0.f;       // the frame's clear quad (its first command, whatever its texture number): how wide
+        if (n > 0) { auto* h0 = reinterpret_cast<const uint32_t*>(p); if (h0[0] == 0x4000 && h0[2] == 4 && h0[1] % 4 == 0) clearW = quadW(p); }
         // Hero Clash panel layout (g_panel): the world is also moved up by g_shiftY (NDC; ndc_y = -P11 y / z -
         // m[9], so m[9] -= shift; sprites are in NDC-like units, y += shift x g_sprYK) and the game's HUD is
         // hidden except the timer (a hidden draw gets all its vertices collapsed to one point).
@@ -3185,6 +4703,10 @@ void ZoomFrame() {
                 f[0] = f[1] = f[2] = 0.f;
             }
         };
+        // Round-end tally (team phase 8, only when 1P's side wins: WINS / MAX COMBO / PLAY TIME, letters C94 / C95 in phase 1): hidden
+        // with the rest of the old HUD, the results screen has its own table (e171). C94 is otherwise the hyper cut-in, kept below.
+        const uintptr_t tst = Read<uintptr_t>(game::kStatePtr);
+        const bool tally = tst && Read<uint8_t>(tst + 0x324E0) == 8;
         for (int i = 0; i < n; i++) {
             auto* h = reinterpret_cast<uint32_t*>(p);
             uint32_t kind = h[0], size = h[1], count = h[2], tex = h[3] & 0xFFFF;
@@ -3217,7 +4739,9 @@ void ZoomFrame() {
                     // Not the hyper cut-in (TheSplitScreenGuy 2026-12-04: the character art that flashes up at a hyper's start was
                     // missing in Hero Clash): tex C94, 41 pieces under their own kind-7 matrices in the same flat
                     // block as the health bars (C90 / C91 / C99 / C9A..C9F / CA0..CA5 / untextured fills).
-                    if (phase == 1 && tex != 0xC94) hide(p);
+                    // Nor the timer (C91): on a black screen (Raging Demon) the game draws no stage and no sprites, so
+                    // the timer comes in phase 1 there (frame dump 2026-12-26; in every other frame phase 1 has no C91).
+                    if (phase == 1 && (tex != 0xC94 || tally) && tex != 0xC91) hide(p);
                     else if (phase >= 3 && (tex == 0xC90 || tex == 0xC91) && !(model && model[13] > 90.f) &&
                              !(reinterpret_cast<float*>(p + 0x18)[1] > 90.f)) hide(p);
                     else if (phase == 4 && tex == 0xC67) hide(p);   // the "<2P" point marker
@@ -3241,6 +4765,13 @@ void ZoomFrame() {
                 }
             } else if (g_panel && kind == 0x4000 && tex == 0 && phase >= 3) {
                 hide(p);   // "NEW HERO" text
+            } else if (g_panel && phase == 1 && kind == 0x4000 && tex == 0 && count && size % count == 0) {
+                // The same text on an all black or white picture (Raging Demon, the K.O. flash): no stage and no sprites there, so it
+                // comes in phase 1. The picture itself is such a quad too: only what is less than half as wide as the clear quad goes.
+                const float w = quadW(p);
+                static int logged = 0;
+                if (i > 0 && logged < 12) { logged++; Log("clash: untextured quads in phase %d, command %d of %d: %u points, %.3f wide (clear quad %.3f)", phase, i, n, count, w, clearW); }
+                if (i > 0 && clearW > 0.f && w < clearW * 0.5f) hide(p);
             }
             p += size + 0x18;
         }
@@ -3291,12 +4822,16 @@ constexpr float kClashZoom = kZoomMax, kClashCamY = 160.f;
 // The custom stage's camera limits (stage.json maxWidth / stageWidth): at the fight's start from the stage list, then
 // (CamLock, twice a second) from the applied stage, so a stage loaded mid-fight (editor "Load in match", user
 // 2026-12-09) or a saved Max width / Stage width takes effect at once.
-float g_limMw = -1.f, g_limSw = -1.f;
+float g_limMw = -1.f, g_limSw = -1.f, g_limNw = -1.f;
 void StageLimits(bool start) {
-    float mw = 0.f, sw = 0.f, sc = 0.f;   // (0 = no limit / no panning / centred on x 0)
-    if (start || !customstage::LiveLimits(&mw, &sw, &sc)) { mw = customstage::MatchMaxWidth(); sw = customstage::MatchStageWidth(); sc = customstage::MatchStageCenter(); }
-    if (!start && mw == g_limMw && sw == g_limSw && sc == g_panC) return;
-    g_limMw = mw; g_limSw = sw;
+    bool rise = false;
+    float mw = 0.f, sw = 0.f, sc = 0.f, nw = 0.f;   // (0 = no limit / no panning / centred on x 0 / the usual closest view)
+    if (start || !customstage::LiveLimits(&mw, &sw, &sc, &nw, &rise)) { rise = customstage::MatchCameraRise(); mw = customstage::MatchMaxWidth(); nw = customstage::MatchMinWidth(); sw = customstage::MatchStageWidth(); sc = customstage::MatchStageCenter(); }
+    if (rise != g_rise) Log("clash: the camera %s", rise ? "rises with the fighters (cameraRise)" : "stays on the ground");
+    g_rise = rise;
+    if (!start && mw == g_limMw && sw == g_limSw && sc == g_panC && nw == g_limNw) return;
+    g_limMw = mw; g_limSw = sw; g_limNw = nw;
+    g_zoomMin = nw > 640.f * kZoomMin ? nw / 640.f : kZoomMin;
     g_zoomMax = mw < 640.f ? kZoomMax : mw < 640.f * kZoomWide ? mw / 640.f : kZoomWide;
     g_panHalf = sw > 640.f * g_zoomMax + 1.f ? sw * 0.5f : 0.f;
     g_panC = sc;
@@ -3307,7 +4842,7 @@ void StageLimits(bool start) {
         if (g_clampHalf && wall > 320.f && wall < 10000.f) *g_clampHalf = g_arenaHalf = ArenaHalf(g_zoomMax, wall);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
-    Log("clash: stage limits changed mid-fight: widest zoom %.2f, arena +-%.0f%s", g_zoomMax, g_arenaHalf,
+    Log("clash: stage limits changed mid-fight: widest zoom %.2f, closest %.2f, arena +-%.0f%s", g_zoomMax, g_zoomMin, g_arenaHalf,
         g_panHalf > 0.f ? ", the camera pans over the stage width" : "");
 }
 void CameraOn() {
@@ -3319,6 +4854,8 @@ void CameraOn() {
     g_shiftY = GroundShift(g_zoom, kClashCamY);
     g_dynCam = true;
     g_camX = 0.f;
+    g_deckCam = 0.f;
+    if (g_spawnN) g_camX = g_startMid;   // the middle of the starting places
     if (g_panHalf > 0.f) {   // (a shifted stage: start inside its travel, nearest x 0 where the fighters stand)
         float clim = g_panHalf > 320.f * g_zoom ? g_panHalf - 320.f * g_zoom : 0.f;
         if (g_camX < g_panC - clim) g_camX = g_panC - clim;
@@ -3353,7 +4890,7 @@ void CameraOn() {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     bool ok = simul::SetDrawFilter(&ZoomFrame);
-    Log("clash: camera on (zoom %.2f%s, centre, height %.0f, arena +-%.0f%s, draw filter %s)", g_zoom,
+    Log("clash: camera on (zoom %.2f, closest %.2f%s, centre, height %.0f, arena +-%.0f%s, draw filter %s)", g_zoom, g_zoomMin,
         g_zoomMax != kZoomMax ? " - the stage's maxWidth" : "", g_camY, g_arenaHalf,
         g_panHalf > 0.f ? " around the camera, which pans over the stage's stageWidth" : "", ok ? "on" : "NOT installed");
     if (g_panHalf > 0.f) {
@@ -3675,7 +5212,7 @@ void DrawPanelInner() {
         shadowText(x1 - hw - 8 * px2ndcX, y1 + 70 * px2ndcY, hs, 8.f, hcol);
     }
     shadow::SetMeasureTops(teams && selgame::TeamArrows());
-    if (teams && selgame::TeamArrows()) DrawTeamArrows(st);
+    if (teams && selgame::TeamArrows() && !hyperbg::BlackScreenNow()) DrawTeamArrows(st);   // (nobody is drawn on a black screen)
 }
 void DrawPanel() {
     if (!g_panel || !ClashView()) return;
@@ -3790,6 +5327,7 @@ void ClashReset() {
 void DebugKo(int rec) {
     __try {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        g_ownKo[rec] = true;
         if (st) { *reinterpret_cast<uint16_t*>(Rec(st, rec) + game::kCharHealth) = 0; *reinterpret_cast<uint16_t*>(Rec(st, rec) + game::kCharRedHealth) = 0; }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -3801,6 +5339,7 @@ void DebugWin(int keep) {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
         for (int r = 0; r < 6 && st; r++)
             if (r != keep) {
+                g_ownKo[r] = true;
                 uintptr_t rec = st + game::kCharRecBase + r * game::kSideBlockStride;
                 *reinterpret_cast<uint16_t*>(rec + game::kCharHealth) = 0;
                 *reinterpret_cast<uint16_t*>(rec + game::kCharRedHealth) = 0;
@@ -3840,7 +5379,7 @@ void Poll() {
         CameraOn();
     }
     if (g_log && (g_frame % 30) == 0) Dump("tick");
-    if ((g_frame % 15) != 0 || !InMatch()) return;   // commands wait for the fight
+    if ((g_frame % 15) != 0 || !InMatch() || !input::DevKeys()) return;   // commands wait for the fight (a test tool: party.ini [debug] devKeys=1)
     std::wstring p = CmdPath();
     HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
@@ -4038,12 +5577,32 @@ bool ArcadePulse() { return g_arc.pulse; }
 bool ArcadeSelectNow() {
     __try { return ArcadeSelectMode(Read<uint8_t*>(game::kModePtr)); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// The match right after the select is being loaded (02-01-02-00).
+bool ArcadeLoadNow() {
+    __try {
+        const uint8_t* mb = Read<uint8_t*>(game::kModePtr);
+        return mb && mb[0] == 2 && mb[1] == 1 && mb[2] == 2 && mb[3] == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Heroes on the team that the end screens (ranking, Continue, the ranking after Game Over) show: the players' own;
+// 3 again once the attract mode has played a demo fight of its own.
+int ArcadeTeamShown() {
+    static int shown = 3;
+    __try {
+        const uint8_t* mb = Read<uint8_t*>(game::kModePtr);
+        if (mb && mb[0] == 2) shown = vsel::TeamSize(0);
+        else if (mb && mb[0] == 1 && mb[1] != 0 && mb[1] != 6) shown = 3;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return shown;
+}
 // (own functions: no __try around the strings) Clears the custom match stage; true if one was set.
 bool ArcadeClearCustom() {
     const bool had = !customstage::MatchStage().empty();
     customstage::SetMatchStage("");
     return had;
 }
+// The match's stage is a random / rebuilt pick of the mod (the real final match has none).
+bool ArcadeCustomSet() { return !customstage::MatchStage().empty(); }
 // -> the base stage to load, -1 = nothing to pick yet
 int ArcadePick(int idx, int cur) {
     std::string id;
@@ -4064,7 +5623,32 @@ int ArcadePick(int idx, int cur) {
     Log("arcade: match %d: random stage \"%s\" on base %02X (the arcade's choice was %02X)", idx, id.c_str(), base, cur);
     return base;
 }
+// The Abyss match on the real final stage (2026-12-26): which form is on the field -> our lamps and green glow follow the
+// stage's two changes (the hall falls after form 1; the cave turns red for form 3). Kept until the match ends, eased.
+void ArcadeFinalLook() {
+    static float gone = 0.f, red = 0.f;
+    static int form = 0;
+    int now = 0;
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr), tt = Read<uintptr_t>(game::kTeamTablePtr);
+        const uint8_t* mb = Read<uint8_t*>(game::kModePtr);
+        if (ArcadeOn() && st && tt && mb && mb[0] == 2 && mb[2] == 2 && mb[3] == 3 && mb[0xAB] && Read<uint8_t>(st + 0x6D04) == 0x08) {
+            const uintptr_t pt = Read<uintptr_t>(tt + 0x20 + 0x18);
+            const uint8_t ch = pt ? Read<uint8_t>(pt + 1) : 0;
+            if (vsel::IsBoss(ch)) now = ch - 0x18 + 1;
+            if (now < form) now = form;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { now = 0; }
+    if (now != form) { form = now; if (form) Log("arcade: Abyss form %d on the field (final stage look)", form); }
+    if (!form) { gone = red = 0.f; }
+    else {
+        gone += ((form >= 2 ? 1.f : 0.f) - gone) * 0.03f;
+        red += ((form >= 3 ? 1.f : 0.f) - red) * 0.02f;
+    }
+    stagelight::SetFinalLook(gone, red);
+}
 void ArcadeFrame() {
+    ArcadeFinalLook();
     if (!ArcadeOn()) {
         if (g_arc.launch >= 0) { g_arc = ArcState(); selgame::SetArcadeBrawlLive(false); }
         return;
@@ -4089,7 +5673,9 @@ void ArcadeFrame() {
         const bool human = mb[0] == 2;   // a game, not the title / attract demo (its 0x84 is set too)
         bool abyssRec = false;
         for (int r = 1; r < 6; r += 2) if (vsel::IsBoss(Read<uint8_t>(st + 0x4478 + size_t(r) * game::kSideBlockStride))) abyssRec = true;
-        g_arc.boss = mb[0xAB] != 0 || stage == 0x08 || abyssRec;
+        // (stage 08 = the final stage, unless the random pick chose its rebuilt copy, "decoded-final-stage", for a normal
+        // match: that switched Team Brawl off, a plain 1 vs 3; found 2026-12-26)
+        g_arc.boss = mb[0xAB] != 0 || (stage == 0x08 && !ArcadeCustomSet()) || abyssRec;
         const bool selPhase = vsel::TeamPhase(0) == vsel::Phase::Chars || vsel::TeamPhase(0) == vsel::Phase::Assist ||
                               vsel::TeamPhase(0) == vsel::Phase::Colors || vsel::TeamPhase(0) == vsel::Phase::Commit;
         if (selPhase && ArcadeSelectMode(mb) && !g_arc.sawSelect) { g_arc.sawSelect = true; Log("arcade: first character select"); }
@@ -4197,15 +5783,18 @@ void OnStep() {
     if (partyNow) simul::GrowArena();   // the renderer's per-frame vertex arena, grown once after startup (simul.cpp)
     clash::Poll();
     clash::PollStageOnly();
-    if (g_frame % 30 == 0 && !clash::Enabled()) {   // test: clash_cmd.txt "sdump" outside Hero Clash too (shadow frame dump)
+    if (g_frame % 30 == 0 && !clash::Enabled() && input::DevKeys()) {   // test: clash_cmd.txt "sdump" outside Hero Clash too (shadow frame dump)
         std::wstring p = clash::CmdPath();
         if (FILE* cf = _wfopen(p.c_str(), L"rb")) {
             char b[16] = {}; fread(b, 1, 15, cf); fclose(cf);
             unsigned r = 0;
             if (!strncmp(b, "sdump", 5)) { DeleteFileW(p.c_str()); shadow::RequestDump(); Log("debug: shadow frame dump requested"); }
+            else if (!strncmp(b, "smotion", 7)) { DeleteFileW(p.c_str()); shadow::RequestMotionLog(atoi(b + 7)); Log("debug: stage motion log requested"); }
             // test: "win N" / "ko N" in a Party Edition Arcade fight (Tag Team: Hero Clash's reader is off)
             else if (ArcadeOn() && InMatch() && sscanf_s(b, "win %u", &r) == 1 && r < 6) { DeleteFileW(p.c_str()); clash::DebugWin(int(r)); }
-            else if (ArcadeOn() && InMatch() && sscanf_s(b, "ko %u", &r) == 1 && r < 6) { DeleteFileW(p.c_str()); clash::DebugKo(int(r)); }
+            // test: "match N" = the arcade's match index (6 in a fight, then "win 0": the Abyss match comes next)
+        else if (ArcadeOn() && InMatch() && sscanf_s(b, "match %u", &r) == 1 && r < 7) { DeleteFileW(p.c_str()); Read<uint8_t*>(game::kModePtr)[0x81] = uint8_t(r); Log("arcade: test: match index %u", r); }
+        else if (ArcadeOn() && InMatch() && sscanf_s(b, "ko %u", &r) == 1 && r < 6) { DeleteFileW(p.c_str()); clash::DebugKo(int(r)); }
         }
     }
     DrawRematchCover();   // Rematch with the same characters: covers the auto-entered select (game thread)
@@ -4243,6 +5832,7 @@ void OnStep() {
         long launches = selgame::Launches();
         if (seenLaunch < 0) seenLaunch = launches;
         if (launches != seenLaunch || g_gameRestarted) {
+            if (launches != seenLaunch) vsel::ForgetSplit(true);   // a new game from the settings: no old rematch
             seenLaunch = launches;
             g_gameRestarted = false;
             if (simul::Active()) simul::Abort("a new game was launched");
@@ -4284,6 +5874,7 @@ void OnStep() {
         simul::SetWinScreenHook(&CellWinScreen);
         vsel::SetSizeOverride(selgame::Fighters() + 1);
         simul::SetCellTeamSize(selgame::Fighters() + 1);
+        vsel::ForgetSplit(false);
         for (int k = 0; k < vsel::kInstances; k++) { vsel::SetInstance(k); vsel::Update(false, LogLine); }
         vsel::SetInstance(0);   // every cell's select restarts with the cell team size
         simul::RequestSelectSplit(pairs);
@@ -4362,6 +5953,8 @@ void OnStep() {
     // Party Versus with Team 2 left empty on the Controllers screen: the collection's Versus Menu
     // "Opponent" (machine +0x814: 0 Human, 1 CPU) is forced to CPU, so a second pad can't take the side
     // over as the collection's guest. The player's own value comes back when that no longer applies.
+    // Never started during a match (2026-12-26): controllers dropping out in a fight made the game keep the CPU on that
+    // side even after they were back; the fighter waits for its controller instead, as Team 1's always did.
     {
         static int savedOpp = -1;
         bool cpu = g_mode == Mode::Party && !Online() && g_inputReady && selgame::VersusMode() >= 0 &&
@@ -4369,6 +5962,7 @@ void OnStep() {
         uint8_t* mach = Machine();
         uint8_t* opp = mach ? mach + 0x814 : nullptr;
         if (!opp) {
+        } else if (cpu && savedOpp < 0 && InMatch()) {
         } else if (cpu) {
             if (savedOpp < 0) { savedOpp = *opp; Log("versus: Team 2 empty -> Opponent CPU (was %d)", savedOpp); }
             // future-work item 12 (2026-12-10): a whole line-up loaded for the empty team - Opponent Human for the
@@ -4383,6 +5977,8 @@ void OnStep() {
             savedOpp = -1;
         }
     }
+
+    if (!Online() && clash::SeatedSides()) clash::InstallInputHook();   // a seated team is never the CPU's (SeatedSidesHuman)
 
     // Simultaneous select: update virtual cursors (players 3..6) before routing uses them.
     vsel::SetPartyActive(g_mode == Mode::Party && !Online());
@@ -4615,10 +6211,27 @@ void InstallPartnerBar() {
     if (!g_partnerBarOrig) Log("abyss: partner HUD bar setup 140652200 unexpected, not hooked");
 }
 
+// FUN_140613390 = MvC2's palette upload (each step, dirty source slots only): the skins' colours go in right before it
+// (2026-12-26; before, a colour the step wrote was on screen for one frame until skins::Apply after the render).
+constexpr uintptr_t kPalUpload = 0x140613390;
+constexpr uint8_t kPalUploadPrologue[15] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
+using PalUploadFn = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t);
+PalUploadFn g_palUploadOrig = nullptr;
+uint64_t PalUpload(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    if (g_mode == Mode::Party && !Online()) skins::BeforeUpload(simul::Active() ? simul::LiveMatch() : 0);
+    return g_palUploadOrig(a, b, c, d);
+}
+void InstallPalUpload() {
+    if (g_palUploadOrig) return;
+    g_palUploadOrig = reinterpret_cast<PalUploadFn>(clash::EntryDetour(kPalUpload, kPalUploadPrologue, sizeof(kPalUploadPrologue), reinterpret_cast<void*>(&PalUpload)));
+    if (!g_palUploadOrig) Log("skins: palette upload 140613390 unexpected, not hooked");
+}
+
 // Always on (per-skin art replacements need it).
 void InstallTexFill() {
     InstallVsHex();
     InstallPartnerBar();
+    InstallPalUpload();
     const uint8_t fillExpect[6] = {0x81, 0xFA, 0x00, 0x10, 0x00, 0x00};   // cmp edx, 0x1000
     PatchJmp(0x14004D290, reinterpret_cast<const void*>(&HookTexFill), fillExpect, 6, "texture fill");
 }
@@ -4805,6 +6418,7 @@ bool RewriteChainInner(const uint8_t* buf, int bytes, int count, int slot, std::
     static std::vector<uint8_t> cst[4];   // custom stage layers (customstage), per slot
     if (slot < 0 || slot > 3) return false;
     if (slot == 3) pacing::OnDraw(g_frame);
+    if (hyperbg::BlackScreen(slot)) return false;   // the Raging Demon's black screen: the game's own frame, no stage put back
     // character select (Party Edition): sphere colours + disco beams (selfx.h), first; the passes below take its frame
     static std::vector<uint8_t> sel[4];
     int sxb = 0, sxc = 0;
@@ -4997,6 +6611,7 @@ void OnRender() {
     if (simul::SelectSplit()) SelectContext(simul::LiveMatch());   // overlays / skins of the live cell
     selfx::SetActive(party && vsel::InSelect());   // select sphere colours + disco beams (Party Edition only)
     selui::SetArcadeCamera(party && ArcadeOn() && ArcadeSelectNow());   // Arcade select: the centred Versus camera
+    selui::SetArcadeTeam(party && ArcadeOn() ? ArcadeTeamShown() : 0);
     if (party) selui::Draw();
     else skins::ClearAssignments();
     if (party) simul::AfterRender();   // Simultaneous: player labels of the shown match
@@ -5119,6 +6734,9 @@ DWORD WINAPI Watcher(LPVOID) {
         __try {
             shaderfx::Install();   // idempotent; hooks D3DCompile once d3dcompiler_43 is loaded
             bool selOk = selgame::TryInstall();   // game-select "Party Edition" choice (once the exe is unpacked)
+            static const ULONGLONG selSince = GetTickCount64();
+            static bool selTold = false;
+            if (!selOk && !selTold && GetTickCount64() - selSince > 60000) { selTold = true; Log("game select: the menu tables aren't what the mod knows after 60 s: this version of the game isn't supported (updated?), Party Edition stays off"); }
             static bool ovlDone = false;
             if (!ovlDone && selOk) ovlDone = menuovl::Install();   // Controllers screen overlay (Present hook)
             static bool tkDone = false;
@@ -5497,7 +7115,14 @@ LONG CALLBACK NullObjGuard(EXCEPTION_POINTERS* ep) {
     // Abyss 3 tagged in (2026-12-14): FUN_14063BAB0 reads a per-frame x-offset byte stream at object +0x2D0, which
     // only the boss fight sets up; null = no stream -> the function's own "stream ended" exit (0x14063BC2D).
     const bool stream = (c->Rip == 0x14063BAFD || c->Rip == 0x14063BBA9 || c->Rip == 0x14063BBF5) && c->Rcx == 0;
-    if ((c->Rip != 0x1406197A0 || c->Rcx != 0) && !stream) return EXCEPTION_CONTINUE_SEARCH;
+    // Any Abyss (2026-12-28, release audit): the universal move of action 0x22 calls entry +0x78 of the hero's move table, which the
+    // bosses don't have (null: crash on a plain forward + LP + HP). Its first call (return 14063EB41) becomes the game's own "the move
+    // is over, back to neutral" (FUN_140637470, same argument); its second, a tail jump, is skipped.
+    bool noMove = false;
+    if (c->Rip == 0 && c->Rcx) {
+        __try { const auto* h = reinterpret_cast<const uint8_t*>(c->Rcx); noMove = h[1] >= 0x18 && h[1] <= 0x1A && h[0x280] == 0x22; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    if ((c->Rip != 0x1406197A0 || c->Rcx != 0) && !stream && !noMove) return EXCEPTION_CONTINUE_SEARCH;
     // Party Edition only, and only with a player-picked Abyss (the arcade boss fight sets that object up anyway).
     if (g_mode != Mode::Party || Online() || !(vsel::BossPicked(0) || vsel::BossPicked(1))) return EXCEPTION_CONTINUE_SEARCH;
     if (stream) {
@@ -5507,6 +7132,11 @@ LONG CALLBACK NullObjGuard(EXCEPTION_POINTERS* ep) {
     }
     uintptr_t ret;
     __try { ret = *reinterpret_cast<uintptr_t*>(c->Rsp); } __except (EXCEPTION_EXECUTE_HANDLER) { return EXCEPTION_CONTINUE_SEARCH; }
+    if (noMove && ret == 0x14063EB41) {   // (the return address stays on the stack for it)
+        c->Rip = 0x140637470;
+        if (InterlockedIncrement(&g_abyssSkips) <= 6) Log("abyss: a move he doesn't have (action 22), back to neutral");
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     c->Rip = ret;
     c->Rsp += 8;
     c->Rax = 0;
@@ -5544,11 +7174,170 @@ float PartyStageCamX() { return clash::g_camX; }
 // A custom stage's breaking floor (customstage RunFloorBreak, 2026-12-13): every living hero lifted by `lift` (y = rec
 // +0x54; MvC2 turns a standing hero into its own fall with gravity, falltest.ps1) - only with the Hero Clash camera,
 // which then rides the fall (PartySetFallCam).
+// Moving platforms and boxes ("boxesMove", TheSplitScreenGuy 2026-12-27: "the kind that also move the hero when they're on them"),
+// before the new places are set: a hero standing on one (its floor is that surface) goes the same way, floor included.
+void PartyMoveFloors(const float* od, int nOld, const float* nd, int nNew) {
+    using namespace clash;
+    memset(g_platD, 0, sizeof(g_platD)); memset(g_carry, 0, sizeof(g_carry));
+    memcpy(g_platD, nd, sizeof(float) * 2 * size_t((std::min)(nNew, 80)));
+    bool any = false;
+    for (int p = 0; p < 2 * nOld; p++) any |= od[p] != 0.f;
+    if (!any || !g_ffa || !selgame::HeroClash() || !InMatch()) return;
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        for (int i = 0; st && i < 6; i++) {
+            const uintptr_t r = Rec(st, i);
+            const auto* b = reinterpret_cast<const uint8_t*>(r);
+            if (!b[0] || b[5] == 2 || !g_platOwn[i]) continue;
+            float& x = *reinterpret_cast<float*>(r + 0x50);
+            float& y = *reinterpret_cast<float*>(r + 0x54);
+            float& fl = *reinterpret_cast<float*>(r + 0x574);
+            if (std::fabs(y - fl) > 1.01f && !g_airSink[i]) continue;
+            if (Read<float>(r + 0x7C) > 0.f) continue;   // (jumping off)
+            for (int p = 0; p < nOld && p < g_platN; p++) {
+                if ((od[2 * p] == 0.f && od[2 * p + 1] == 0.f) || p == g_holoP || p == g_platDrop[i]) continue;
+                if (x < g_plat[3 * p] - 1.f || x > g_plat[3 * p + 1] + 1.f || std::fabs(PlatY(p, x) - fl) > 1.f) continue;
+                x += od[2 * p]; y += od[2 * p + 1]; fl += od[2 * p + 1];
+                if (g_platLand[i]) g_platLandY[i] += od[2 * p + 1];
+                g_carry[2 * i] = od[2 * p]; g_carry[2 * i + 1] = od[2 * p + 1];
+                static int logged = 0; static int on[6] = {-1, -1, -1, -1, -1, -1};
+                if (on[i] != p && logged++ < 30) Log("clash: rec%d (ch %02X) rides floor %d at %.0f, %.0f (moving %.1f, %.1f a frame)", i, b[1], p + 1, x, y, od[2 * p], od[2 * p + 1]);
+                on[i] = p;
+                break;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 void PartySetPlatforms(const float* p, int n) {
     n = n < 0 ? 0 : n > 16 ? 16 : n;
     if (n) memcpy(clash::g_plat, p, sizeof(float) * 3 * size_t(n));
-    if (n != clash::g_platN) for (int& d : clash::g_platDrop) d = -1;
-    clash::g_platN = n;   // (Hero Clash only, TheSplitScreenGuy 2026-12-13: clash::PlatformFloor from the fighter-frame hook)
+    if (n != clash::g_platDropN) for (int& d : clash::g_platDrop) d = -1;
+    for (int i = 0; i < n; i++) clash::g_platSl[i] = 0.f;
+    clash::g_platN = clash::g_platDropN = n;   // (Hero Clash only, TheSplitScreenGuy 2026-12-13: clash::PlatformFloor from the fighter-frame hook)
+}
+void PartySetSticky(const uint8_t* plat, int np, const uint8_t* box, int nb, const uint8_t* kill, int nk) {
+    memset(clash::g_platSticky, 0, sizeof(clash::g_platSticky));
+    memset(clash::g_killSticky, 0, sizeof(clash::g_killSticky));
+    clash::g_sticky = false;
+    for (int i = 0; i < np && i < 16; i++) clash::g_sticky |= ((clash::g_platSticky[i] = plat[i]) & 1) != 0;
+    for (int i = 0; i < nb && i < 64; i++) clash::g_sticky |= (clash::g_platSticky[clash::g_platDropN + i] = box[i]) != 0;
+    for (int i = 0; i < nk && i < 64; i++) clash::g_sticky |= (clash::g_killSticky[i] = kill[i]) != 0;
+}
+void PartySetHurts(const float* h, int n) {
+    n = n < 0 ? 0 : n > 64 ? 64 : n;
+    for (int i = 0; i < n; i++) {   // (a jump of over 400 = its loop began again, or another box)
+        const float v = i < clash::g_hurtN ? (h[8 * i] + h[8 * i + 1] - clash::g_hurt[8 * i] - clash::g_hurt[8 * i + 1]) * 0.5f : 0.f;
+        // (two game steps right after each other - a slow frame before - and it seems to stand still: its last speed for up to 6 steps.
+        // Redeye Skyway's drift threw a hero back the way the car came, 2026-12-27)
+        static int kept[64] = {};
+        const float was = clash::g_hurtV[i];
+        if (i < clash::g_hurtN && std::fabs(v) < 3.f && std::fabs(was) > 3.f && kept[i] < 6) { kept[i]++; continue; }
+        kept[i] = 0;
+        clash::g_hurtV[i] = std::fabs(v) < 400.f ? v : 0.f;
+    }
+    if (n) memcpy(clash::g_hurt, h, sizeof(float) * 8 * size_t(n));
+    clash::g_hurtN = n;
+}
+void PartySetKills(const float* k, int n, bool noFloor) {
+    n = n < 0 ? 0 : n > 64 ? 64 : n;
+    if (n) memcpy(clash::g_kill, k, sizeof(float) * 5 * size_t(n));
+    const bool turned = noFloor != clash::g_noFloor;
+    clash::g_killN = n; clash::g_noFloor = noFloor;
+    if (turned && clash::g_spawnN) clash::g_spawnN = customstage::MatchSpawns(clash::g_spawn, 32);   // ("noFloorFrom": the next floor's points, the camera reads their height)
+}
+// Solid boxes (clash::HoldSolids, 2026-12-26), right after PartySetPlatforms: their tops are floors after the platforms.
+void PartySetSolids(const float* b, int n) {
+    n = n < 0 ? 0 : n > 64 ? 64 : n;
+    if (n) memcpy(clash::g_box, b, sizeof(float) * 5 * size_t(n));
+    clash::g_boxN = n;
+    for (int i = 0; i < n; i++) { float* q = clash::g_plat + 3 * clash::g_platN++; clash::g_platSl[clash::g_platN - 1] = b[5 * i + 4]; q[0] = b[5 * i]; q[1] = b[5 * i + 1]; q[2] = b[5 * i + 3]; }
+}
+void PartySetLeaving(const uint8_t* go, int n) {
+    n = n < 0 ? 0 : n > 80 ? 80 : n;
+    bool any = false;
+    for (int i = 0; i < 81; i++) { clash::g_platGo[i] = i < n ? go[i] : 0; any = any || clash::g_platGo[i]; }
+    clash::g_anyGo = any;
+}
+// The Danger Room's hologram floor, every frame after the stage's boxes were set. switched: the room shows another stage from now on.
+void PartyHoloApply(bool switched, bool stage) {
+    using namespace clash;
+    g_holoP = -1;
+    const bool ok = stage && g_ffa && selgame::HeroClash() && !selgame::ArcadeLaunch() && FightPhase();
+    LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
+    const double now = double(c.QuadPart) * 1000.0 / double(f.QuadPart);
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        // The match's first stage: its gaps came after the heroes got their places (2026-12-27: four of six fell in at once). They
+        // stand on an unseen floor during the intros; is there nothing under one when the fight starts, the hologram comes then.
+        static bool was = false;
+        const bool began = ok && !was;
+        was = ok;
+        if (!ok && st && stage && g_ffa && selgame::HeroClash() && !selgame::ArcadeLaunch() && InMatch() && Read<uint8_t>(st + 0x324E0) < 4 &&
+            customstage::DangerRoomActive() && (g_noFloor || g_killN) && g_platN < 81) {
+            float y = 0.f; bool any = false;
+            for (int i = 0; i < 6; i++) if (g_introY[i] > kPit) { y = any ? (std::min)(y, g_introY[i]) : g_introY[i]; any = true; }
+            g_holoP = g_platN++;
+            float* q = g_plat + 3 * g_holoP;
+            q[0] = -6000.f; q[1] = 6000.f; q[2] = y; g_platSl[g_holoP] = 0.f; g_platSticky[g_holoP] = 0;
+            g_holoT = -1.0;
+            customstage::HoloFloorShow(0.f, nullptr, 0, 0.f);
+            return;
+        }
+        if (began && st && !switched && customstage::DangerRoomActive()) {
+            g_holoReal = true;
+            for (int i = 0; i < 6; i++) if (const uintptr_t r = Rec(st, i); Read<uint8_t>(r)) switched |= Support(Read<float>(r + 0x50), Read<float>(r + 0x54) + 40.f) <= kPit;
+            g_holoReal = false;
+        }
+        if (switched && ok && st) {
+            g_spawnN = customstage::MatchSpawns(g_spawn, 32);   // (the new stage's; its deck's height for the camera)
+            g_holoTo = 0.f;
+            if (g_noFloor) {
+                float deck = 1e9f;
+                for (int i = 0; i < g_spawnN; i++) deck = (std::min)(deck, g_spawn[2 * i + 1]);
+                if (deck > 1e8f) for (int q = 0; q < g_platN; q++) deck = (std::min)(deck, g_plat[3 * q + 2]);
+                if (deck < 1e8f) g_holoTo = deck;
+            }
+            float low = 1e9f;
+            for (int i = 0; i < 6; i++) if (const uintptr_t r = Rec(st, i); Read<uint8_t>(r) && Read<uint16_t>(r + game::kCharHealth)) low = (std::min)(low, Read<float>(r + 0x54));
+            g_holoFrom = (std::min)(g_holoTo, (std::max)(-200.f, low));
+            g_holoSpans = 0;
+            {
+                g_holoReal = true;   // (no RealGround in here: __try)
+                bool in = false;
+                for (float x = -2600.f; x <= 2600.f; x += 10.f) {
+                    const bool gap = x < 2600.f && Support(x, g_holoTo + 30.f) <= kPit;
+                    if (gap && !in && g_holoSpans < 32) { g_holoSpan[2 * g_holoSpans] = x; in = true; }
+                    else if (!gap && in) { g_holoSpan[2 * g_holoSpans++ + 1] = x; in = false; }
+                }
+                g_holoReal = false;
+            }
+            if (g_holoSpans || g_boxN || g_killN || g_hurtN) {
+                g_holoT = 0.0; g_holoLast = now; g_holoSettle = true;
+                Log("clash: Danger Room switch: hologram floor %.0f -> %.0f, %d gap(s), %d box(es)", g_holoFrom, g_holoTo, g_holoSpans, g_boxN);
+            } else g_holoT = -1.0;
+        }
+        if (g_holoT >= 0.0) {
+            const double dt = now - g_holoLast;
+            g_holoLast = now;
+            if (st && (!Read<uint8_t>(st + 0x324E6) || (g_holoT < kHoloRise && g_holoFrom < g_holoTo - 1.f))) g_holoT += (std::min)(dt, 50.0);
+            if (!ok || g_holoT >= kHoloAll) { if (ok && g_holoSpans) Log("clash: hologram floor gone"); g_holoT = -1.0; }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_holoT = -1.0; g_holoReal = false; }
+    if (g_holoT < 0.0) { customstage::HoloFloorShow(0.f, nullptr, 0, 0.f); return; }
+    const bool rising = g_holoT < kHoloRise && g_holoFrom < g_holoTo - 1.f;
+    const float k = rising ? float(g_holoT / kHoloRise) : 1.f;
+    g_holoY = g_holoFrom + (g_holoTo - g_holoFrom) * k * k * (3.f - 2.f * k);
+    if (rising) { g_boxN = 0; g_platN = g_platDropN; g_holoSettle = true; }   // (up through the deck)
+    g_hurtN = 0;
+    if (g_holoSpans && g_platN < 81) {
+        g_holoP = g_platN++;
+        float* q = g_plat + 3 * g_holoP;
+        q[0] = -6000.f; q[1] = 6000.f; q[2] = g_holoY; g_platSl[g_holoP] = 0.f; g_platSticky[g_holoP] = 0;
+    }
+    static const float all[2] = {-2600.f, 2600.f};
+    if (rising && g_holoSpans) customstage::HoloFloorShow(g_holoY, all, 1, float(kHoloAll - g_holoT));   // (the lift: all of it)
+    else customstage::HoloFloorShow(g_holoY, g_holoSpan, g_holoSpans, float(kHoloAll - g_holoT));
 }
 // A regular match on a custom stage: the camera held inside the stage's Hero Clash limits (TheSplitScreenGuy 2026-12-21: first
 // "limited by the max width", then "clamp the regular camera by the stage end instead"). The game's stage walls
@@ -5593,6 +7382,15 @@ void PartyRegularWalls(float mw, float sw, float sc) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
+// A fall onto a floor without ground ("noFloorFrom", 2026-12-27): the height a hero at x, y comes down to - the box under it, over
+// a gap the deck's usual height (PartyFallDrive moves it over solid ground on the way). 0 = ordinary ground.
+float g_fallDeck = 0.f;
+void PartyFallDeck(float y) { g_fallDeck = y; }
+float PartyFallGround(float x, float y) {
+    if (!clash::g_noFloor) return 0.f;
+    const float g = clash::Support(x, y);
+    return g > clash::kPit ? g : g_fallDeck;
+}
 bool PartyFloorLift(float lift) {
     // Regular match (TheSplitScreenGuy 2026-12-16): the camera-update hook alone; the game's camera height is held from here on
     // (clash::RegFallCam) and rides the fall like the Hero Clash camera.
@@ -5613,7 +7411,7 @@ bool PartyFloorLift(float lift) {
         for (int i = 0; i < 6; i++) {
             const uintptr_t r = clash::Rec(st, i);
             if (!*reinterpret_cast<uint8_t*>(r) || *reinterpret_cast<uint16_t*>(r + game::kCharHealth) == 0) continue;
-            const bool grounded = *reinterpret_cast<float*>(r + 0x54) < 1.f && *reinterpret_cast<uint8_t*>(r + 6) == 0;
+            const bool grounded = *reinterpret_cast<float*>(r + 0x54) - (clash::g_noFloor ? *reinterpret_cast<float*>(r + 0x574) : 0.f) < 1.f && *reinterpret_cast<uint8_t*>(r + 6) == 0;
             *reinterpret_cast<float*>(r + 0x54) += lift;
             // (a standing hero only notices it is in the air when its idle loop ends - up to ~0.8 s of hovering in
             // floortest.ps1): straight into the game's own fall, action 03 (what MvC2 chose itself in falltest.ps1)
@@ -5699,7 +7497,7 @@ void PartyFallGravity(float k) {
 namespace falldrive {
 constexpr float kDriveC = 0.5f, kOwnGrav = 0.8036f;
 struct D { bool on = false, boss = false; float y = 0.f, v = 0.f, ownG = 0.f; };
-struct Run { D d[6]; float steps = 1.f; bool stepsKnown = false; } g_runs[4];   // per Simultaneous match; steps: game steps per drawn frame (average)
+struct Run { bool late[6] = {}; D d[6]; float steps = 1.f; bool stepsKnown = false; } g_runs[4];   // per Simultaneous match; steps: game steps per drawn frame (average)
 void Release(uintptr_t r, D& d, float steps) {
     if (!d.on) return;
     d.on = false;
@@ -5710,6 +7508,8 @@ void Release(uintptr_t r, D& d, float steps) {
 }  // namespace falldrive
 // phase 1: the break (after PartyFloorLift) - drive every hero it put into the fall; 2: every frame of the fall;
 // 0: the fall is over - hand everyone back.
+// 3: after the fall, every frame: who hasn't landed since the break is still kept from coming down into a gap (Loftstone Reach's first
+// match, 2026-12-27: the fall ends with the first heroes on the ground; two who had jumped drifted back over the gap and were out).
 void PartyFallDrive(int phase, float k) {
     using namespace falldrive;
     Run& run = g_runs[clash::FallKey()];
@@ -5723,8 +7523,24 @@ void PartyFallDrive(int phase, float k) {
             float& vy = *reinterpret_cast<float*>(r + 0x7C);
             float& g = *reinterpret_cast<float*>(r + 0x88);
             const bool alive = *reinterpret_cast<uint8_t*>(r) && *reinterpret_cast<uint16_t*>(r + game::kCharHealth) != 0;
+            float& x = *reinterpret_cast<float*>(r + 0x50);
+            if (phase == 1) run.late[i] = alive;
+            if (phase == 3) {
+                const float on = clash::Support(x, y);
+                if (!alive || !clash::g_noFloor || (on > clash::kPit && y - on < 1.5f)) run.late[i] = false;   // (landed)
+                if (!run.late[i] || *reinterpret_cast<uint8_t*>(st + 0x324E6) || *reinterpret_cast<uint8_t*>(r + 0x310)) continue;
+            }
+            if ((phase == 2 || phase == 3) && alive && clash::g_noFloor) {   // nobody comes down into a gap: over to the nearest solid ground, on the way
+                auto firm = [&](float at) { return clash::Support(at, y) > clash::kPit && clash::Support(at - 70.f, y) > clash::kPit && clash::Support(at + 70.f, y) > clash::kPit; };
+                if (!firm(x)) for (float q = 10.f; q < 2500.f; q += 10.f) {
+                    const float to = firm(x - q) ? x - q : firm(x + q) ? x + q : x;
+                    if (to != x) { x += (std::max)(-22.f, (std::min)(22.f, to - x)); break; }
+                }
+            }
+            if (phase == 3) continue;
+            const float base = PartyFallGround(x, y);
             if (phase == 0) {
-                if (d.on && d.boss) { if (alive) { y = 0.f; vy = 0.f; g = d.ownG; } d.on = false; d.boss = false; continue; }   // (an Abyss form: put on the floor)
+                if (d.on && d.boss) { if (alive) { y = base; vy = 0.f; g = d.ownG; } d.on = false; d.boss = false; continue; }   // (an Abyss form: put on the floor)
                 if (d.on && alive) Release(r, d, run.steps);
                 d.on = false;
                 continue;
@@ -5748,7 +7564,7 @@ void PartyFallDrive(int phase, float k) {
                 if (!alive) { d.on = false; d.boss = false; continue; }
                 d.v += kOwnGrav * k * run.steps * run.steps;
                 const float ny = d.y - d.v;
-                if (ny <= 0.f) { y = 0.f; vy = 0.f; g = d.ownG; d.on = false; d.boss = false; continue; }
+                if (ny <= base) { y = base; vy = 0.f; g = d.ownG; d.on = false; d.boss = false; continue; }
                 d.y = ny; y = ny; vy = 0.f; g = 0.f;
                 continue;
             }
@@ -5763,7 +7579,7 @@ void PartyFallDrive(int phase, float k) {
             const float s = run.steps;
             d.v += kOwnGrav * k * s * s;
             const float ny = d.y - d.v;
-            if (ny <= d.v * 2.f + 2.f) { y = ny > 1.f ? ny : 1.f; d.y = y; Release(r, d, run.steps); continue; }   // near the floor: MvC2 lands it
+            if (ny - base <= d.v * 2.f + 2.f) { y = ny > base + 1.f ? ny : base + 1.f; d.y = y; Release(r, d, run.steps); continue; }   // near the floor: MvC2 lands it
             d.y = ny; y = ny; vy = -kDriveC; g = 0.f;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -5792,4 +7608,5 @@ void PartySetFallCam(float c) {
     }
 }
 // selui's results table (Hero Clash): ClashResultImpl, given outside the file's anonymous namespace
+int ClashKos(int r) { return r >= 0 && r < 6 ? clash::g_stat[r].kos : 0; }
 bool ClashResult(int r, int* place, int* dmg, int* hp, int* lives) { return ClashResultImpl(r, place, dmg, hp, lives); }

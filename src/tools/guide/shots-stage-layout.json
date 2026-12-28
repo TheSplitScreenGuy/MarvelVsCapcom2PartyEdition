@@ -1,0 +1,8 @@
+[
+  { "name": "warm", "url": "http://localhost:8782/?v=30#stages/00", "js": "if(!cs.ready) await csOpen(); await csHome(); await csEditStage('r4-05-club-hotfoot'); await new Promise(r=>setTimeout(r,2500)); document.querySelector('#csSideTabs [data-tab=layers]').click(); cs.sel=cs.st.layers.findIndex(L=>L.additive&&!L.model); csRenderLayers(); return cs.st.name;", "wait": 1500 },
+  { "name": "stage-editor", "w": 1700, "h": 1077, "js": "document.querySelector('.csLayer.sel').scrollIntoView({block:'start'}); $('csSide').scrollTop-=130;", "wait": 1500 },
+  { "name": "stage-head-bar", "clip": "#csHead", "pad": 8, "w": 1700 },
+  { "name": "stage-layer-card", "js": "const c=document.querySelector('.csLayer.sel'); for(const s of c.querySelectorAll('.csSec')) s.open=s.dataset.sec!=='clash'; await new Promise(r=>setTimeout(r,200)); c.scrollIntoView({block:'start'}); $('csSide').scrollTop-=110;", "clip": "#csSide", "pad": 8, "wait": 800 },
+  { "name": "stage-tab", "js": "document.querySelector('#csSideTabs [data-tab=stage]').click(); $('csSide').scrollTop=0; for(const o of $('csMusic').options) if(/missing/.test(o.text)) o.text='Hotfoot Nights';", "clip": "#csSide", "pad": 8 },
+  { "name": "stage-platform-card", "js": "await csHome(); await csEditStage('r4-04-squarewood-dig'); await new Promise(r=>setTimeout(r,2500)); document.querySelector('#csSideTabs [data-tab=layers]').click(); cs.sel=120; csRenderLayers(); await new Promise(r=>setTimeout(r,300)); csFindGo(csFindList().find(f=>/^Platform \\(/.test(f.t))); await new Promise(r=>setTimeout(r,2600)); document.querySelector('.csLayer.sel').scrollIntoView({block:'start'}); $('csSide').scrollTop-=110;", "clip": "#csSide", "pad": 8, "wait": 800 }
+]

@@ -384,12 +384,24 @@ bool ParseLights(const std::string& stageJson, std::vector<Light>* out) {
     return true;
 }
 
+volatile float g_finalGone = 0.f, g_finalRed = 0.f;
+void SetFinalLook(float gone, float red) { g_finalGone = gone; g_finalRed = red; }
+float FinalRed() { return g_finalRed; }
 std::vector<Light> Get(int stage) {
     if (stage < 0 || stage >= kStages) return {};
     AcquireSRWLockShared(&g_lock);
     std::vector<Light> v = stage == g_ovStage ? g_ovLights : g_custom[stage] ? g_user[stage] : Defaults(stage);
     ReleaseSRWLockShared(&g_lock);
     for (Light& l : v) if (l.off) l.intensity = 0.f;   // switched off in the editor: kept (same order), shining nothing
+    const float gone = g_finalGone, red = g_finalRed;
+    if (stage == 0x08 && stage != g_ovStage && (gone > 0.f || red > 0.f))
+        for (Light& l : v) {
+            if (l.type == kPoint) { l.fade = 1.f - gone; l.intensity *= l.fade; }
+            else if (l.type == kFloor || l.type == kAmbient) {
+                const float to[3] = {l.type == kFloor ? 1.f : 0.85f, l.type == kFloor ? 0.17f : 0.6f, l.type == kFloor ? 0.08f : 0.58f};
+                l.r += (to[0] - l.r) * red; l.g += (to[1] - l.g) * red; l.b += (to[2] - l.b) * red;
+            }
+        }
     return v;
 }
 bool HasLights(int stage) { return !Get(stage).empty(); }
