@@ -5,6 +5,8 @@
 
 **[Join the Discord](https://discord.gg/bT2afdbZyk)** for help, bug reports and sharing your stages and skins.
 
+[![Watch the Party Edition video on YouTube](docs/images/video.jpg)](https://www.youtube.com/watch?v=bCARFf_5aVA)
+
 A fan mod for **MARVEL vs. CAPCOM Fighting Collection: Arcade Classics** (Steam) that turns Marvel vs. Capcom 2
 into a party game for up to **six players**.
 
