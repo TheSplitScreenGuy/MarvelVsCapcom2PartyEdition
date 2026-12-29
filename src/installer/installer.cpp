@@ -657,7 +657,11 @@ constexpr int kW = 760, kHeaderH = 112, kPad = 22, kCardW = (kW - 2 * kPad - 12)
 constexpr int kFolderY = kHeaderH + 18, kSectionY = kFolderY + 64, kCardsY = kSectionY + 24;
 constexpr int kCardRows = (kCards + 1) / 2;
 constexpr int kBarY = kCardsY + kCardRows * (kCardH + kCardGap) + 4, kLogY = kBarY + 18, kLogH = 72, kBtnY = kLogY + kLogH + 14, kH = kBtnY + 34 + 18;
-int g_extra = 0;   // pixels the open cards add (Layout): everything below the cards moves down by it
+int g_extra = 0;   // pixels the open cards add (Layout): everything below the cards moves down by it (negative = a small screen)
+// Small screens (e177, a player's 1366x768 laptop 2026-12-28: the Install button was below the screen): the cards are in a
+// panel that gets a scroll bar when the whole window wouldn't fit the work area; the buttons are always on the screen.
+HWND g_panel = nullptr;
+int g_scroll = 0, g_contentH = 0, g_panelH = 0, g_maxH = 0;   // g_maxH: /maxheight (test: a smaller work area)
 RECT ProgressRect() { return RECT{S(kPad), S(kBarY) + g_extra, S(kW - kPad), S(kBarY + 8) + g_extra}; }
 
 void Fill(HDC dc, const RECT& r, COLORREF c) { HBRUSH b = CreateSolidBrush(c); FillRect(dc, &r, b); DeleteObject(b); }
@@ -794,24 +798,78 @@ int CardH(const Card& c, int width) {   // width: the card's (an open card spans
 }
 // Cards in rows of two; the open card (one at a time) gets a row of its own across both columns. Then the bar, log,
 // buttons and the window follow (the window moves up if it would run off the screen).
-void Layout() {
-    int y = S(kCardsY);
+void PlaceCards(bool measure) {   // measure: only g_contentH
+    int y = 0;
+    auto put = [&](Card& c, int x, int w, int h) {
+        if (!measure) SetWindowPos(c.h, nullptr, x, y - g_scroll, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    };
     for (int i = 0; i < kCards;) {
         if (g_cards[i].open) {
             const int h = CardH(g_cards[i], S(kW - 2 * kPad));
-            SetWindowPos(g_cards[i].h, nullptr, S(kPad), y, S(kW - 2 * kPad), h, SWP_NOZORDER | SWP_NOACTIVATE);
+            put(g_cards[i], 0, S(kW - 2 * kPad), h);
             y += h + S(kCardGap);
             i++;
             continue;
         }
-        SetWindowPos(g_cards[i].h, nullptr, S(kPad), y, S(kCardW), S(kCardH), SWP_NOZORDER | SWP_NOACTIVATE);
+        put(g_cards[i], 0, S(kCardW), S(kCardH));
         if (i + 1 < kCards && !g_cards[i + 1].open) {
-            SetWindowPos(g_cards[i + 1].h, nullptr, S(kPad + kCardW + 12), y, S(kCardW), S(kCardH), SWP_NOZORDER | SWP_NOACTIVATE);
+            put(g_cards[i + 1], S(kCardW + 12), S(kCardW), S(kCardH));
             i += 2;
         } else i++;
         y += S(kCardH + kCardGap);
     }
-    g_extra = y - S(kCardsY + kCardRows * (kCardH + kCardGap));
+    g_contentH = y;
+}
+void ScrollTo(int pos) {
+    pos = (std::max)(0, (std::min)(pos, g_contentH - g_panelH));
+    SCROLLINFO si{sizeof(si), SIF_ALL, 0, (std::max)(0, g_contentH - 1), UINT(g_panelH), pos, 0};   // (hides the bar when everything fits)
+    SetScrollInfo(g_panel, SB_VERT, &si, TRUE);
+    g_scroll = pos;
+    PlaceCards(false);
+    RedrawWindow(g_panel, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+void ShowCard(const Card& c) {   // scroll until the card is in view
+    RECT r;
+    GetWindowRect(c.h, &r);
+    MapWindowPoints(nullptr, g_panel, reinterpret_cast<POINT*>(&r), 2);
+    if (r.top < 0 || r.bottom - r.top > g_panelH) ScrollTo(g_scroll + r.top);
+    else if (r.bottom > g_panelH) ScrollTo(g_scroll + r.bottom - g_panelH);
+}
+LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_COMMAND: case WM_DRAWITEM: return SendMessageW(g_wnd, m, w, l);
+    case WM_MOUSEWHEEL: ScrollTo(g_scroll - GET_WHEEL_DELTA_WPARAM(w) * S(kCardH + kCardGap) / WHEEL_DELTA); return 0;
+    case WM_VSCROLL: {
+        SCROLLINFO si{sizeof(si), SIF_TRACKPOS};
+        GetScrollInfo(h, SB_VERT, &si);
+        const int row = S(kCardH + kCardGap);
+        switch (LOWORD(w)) {
+        case SB_LINEUP: ScrollTo(g_scroll - row); break;
+        case SB_LINEDOWN: ScrollTo(g_scroll + row); break;
+        case SB_PAGEUP: ScrollTo(g_scroll - g_panelH); break;
+        case SB_PAGEDOWN: ScrollTo(g_scroll + g_panelH); break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: ScrollTo(si.nTrackPos); break;
+        case SB_TOP: ScrollTo(0); break;
+        case SB_BOTTOM: ScrollTo(g_contentH); break;
+        }
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+void Layout() {
+    PlaceCards(true);
+    const int cards = S(kCardsY + kCardRows * (kCardH + kCardGap)) - S(kCardsY);
+    MONITORINFO wa{sizeof(wa)};
+    GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONEAREST), &wa);
+    RECT fr{0, 0, 0, 0};
+    AdjustWindowRect(&fr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    const int workH = g_maxH > 0 ? g_maxH : int(wa.rcWork.bottom - wa.rcWork.top);
+    const int room = workH - int(fr.bottom - fr.top) - (S(kH) - cards);
+    g_panelH = (std::min)(g_contentH, (std::max)(room, S(kCardH + kCardGap)));
+    g_extra = g_panelH - cards;
+    SetWindowPos(g_panel, nullptr, S(kPad), S(kCardsY), S(kW - kPad), g_panelH, SWP_NOZORDER | SWP_NOACTIVATE);
+    ScrollTo(g_scroll);
     SetWindowPos(g_log, nullptr, S(kPad), S(kLogY) + g_extra, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPos(g_install, nullptr, S(kW - kPad - 3 * 120 - 20), S(kBtnY) + g_extra, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPos(g_uninstall, nullptr, S(kW - kPad - 2 * 120 - 10), S(kBtnY) + g_extra, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -908,16 +966,19 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const int id = LOWORD(w);
         if (id >= idCard0 && id < idCard0 + kCards) {
             Card& c = g_cards[id - idCard0];
+            if (HIWORD(w) == BN_SETFOCUS) { if (GetKeyState(VK_TAB) & 0x8000) ShowCard(c); return 0; }   // (Tab to a card that is scrolled away)
+            if (HIWORD(w) != BN_CLICKED && HIWORD(w) != BN_DBLCLK) return 0;
             POINT pt;
             RECT cr;
             GetCursorPos(&pt);
             ScreenToClient(c.h, &pt);
             GetClientRect(c.h, &cr);
-            if (HIWORD(w) == BN_CLICKED && Expandable(c) && pt.x >= cr.right - S(40) && pt.x < cr.right && pt.y >= S(24) && pt.y < cr.bottom) {
+            if (Expandable(c) && pt.x >= cr.right - S(40) && pt.x < cr.right && pt.y >= S(24) && pt.y < cr.bottom) {
                 const bool was = c.open;   // the arrow: open / close (one card open at a time), the tick stays
                 for (Card& o : g_cards) o.open = false;
                 c.open = !was;
                 Layout();
+                ShowCard(c);
                 return 0;
             }
             c.on = !c.on;
@@ -956,6 +1017,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetBkColor(dc, kEditBg);
         return reinterpret_cast<LRESULT>(g_editBrush);
     }
+    case WM_MOUSEWHEEL: return SendMessageW(g_panel, m, w, l);
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: Paint(h); return 0;
     case WM_CLOSE: if (g_busy) return 0; break;
@@ -963,8 +1025,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
-HWND Ctl(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, DWORD ex = 0) {
-    HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), g_wnd, reinterpret_cast<HMENU>(INT_PTR(id)),
+HWND Ctl(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, DWORD ex = 0, HWND parent = nullptr) {
+    HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), parent ? parent : g_wnd, reinterpret_cast<HMENU>(INT_PTR(id)),
                              GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
     return c;
@@ -984,6 +1046,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
         if ((a == L"/install" || a == L"/uninstall") && i + 1 < argc) { mode = a; folder = argv[++i]; }
         else if (a == L"/shortcutdir" && i + 1 < argc) g_shortcutDir = argv[++i];
         else if (a == L"/open" && i + 1 < argc) { const int k = _wtoi(argv[++i]); if (k >= 0 && k < kCards) g_cards[k].open = true; }   // (test: a card opened, for pictures)
+        else if (a == L"/maxheight" && i + 1 < argc) g_maxH = _wtoi(argv[++i]);   // (test: as if the screen had only this much height)
         else for (Card& c : g_cards) if (a == c.flag) c.on = c.group == -2;   // (/replace turns its card on, the others' flags turn theirs off)
     }
     g_silent = !mode.empty();
@@ -1016,10 +1079,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
                           rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
     g_path = Ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, kPad, kFolderY + 24, kW - 2 * kPad - 110, 28, idPath, WS_EX_CLIENTEDGE);
     g_browse = Ctl(L"BUTTON", L"Browse...", BS_OWNERDRAW | WS_TABSTOP, kW - kPad - 100, kFolderY + 23, 100, 30, idBrowse);
+    WNDCLASSW pc{};
+    pc.lpfnWndProc = PanelProc;
+    pc.hInstance = inst;
+    pc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    pc.hbrBackground = g_bgBrush;
+    pc.lpszClassName = L"MvC2PartySetupCards";
+    RegisterClassW(&pc);
+    g_panel = Ctl(pc.lpszClassName, L"", WS_CLIPCHILDREN, kPad, kCardsY, kW - kPad, kCardRows * (kCardH + kCardGap), 0, WS_EX_CONTROLPARENT);
     for (int i = 0; i < kCards; i++) {
         const int col = i % 2, row = i / 2;
-        g_cards[i].h = Ctl(L"BUTTON", g_cards[i].title, BS_OWNERDRAW | WS_TABSTOP, kPad + col * (kCardW + 12), kCardsY + row * (kCardH + kCardGap),
-                           kCardW, kCardH, idCard0 + i);
+        g_cards[i].h = Ctl(L"BUTTON", g_cards[i].title, BS_OWNERDRAW | BS_NOTIFY | WS_TABSTOP, col * (kCardW + 12), row * (kCardH + kCardGap),
+                           kCardW, kCardH, idCard0 + i, 0, g_panel);
     }
     g_log = Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, kPad, kLogY, kW - 2 * kPad, kLogH, idLog, 0);
     SendMessageW(g_log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(8), S(8)));
