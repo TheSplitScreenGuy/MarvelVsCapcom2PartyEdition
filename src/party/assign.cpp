@@ -528,14 +528,16 @@ struct ButtonsPage {
 constexpr int kBtnSlots[10] = {0, 1, 2, 3, 6, 4, 7, 5, 11, 10};
 constexpr const char* kBtnNames[10] = {"X", "A", "Y", "B", "LB", "RB", "LT", "RT", "L3", "R3"};
 // Left / Right order of the actions (the collection's numbers): none, singles, then combinations.
-constexpr uint32_t kBtnCycle[20] = {0, 1, 4, 2, 5, 3, 6, 12, 16, 9, 10, 11, 13, 14, 15, 17, 18, 7, 8, 19};
+constexpr int kBtnActions = 22;   // (20, 21: the one-button Special / Hyper, e178)
+constexpr uint32_t kBtnCycle[kBtnActions] = {0, 1, 4, 2, 5, 3, 6, 20, 21, 12, 16, 9, 10, 11, 13, 14, 15, 17, 18, 7, 8, 19};
 constexpr uint32_t kBtnBits[20] = {0,      0x8000, 0x1000, 0x0200, 0x4000, 0x2000, 0x0800,
                                    0x9200, 0x6800, 0xC000, 0x3000, 0x0A00, 0x9000, 0x8200,
                                    0x1200, 0x5000, 0x6000, 0x4800, 0x2800, 0xD000};
 
 std::string ActionName(uint32_t a) {
     a &= 0xFFFF;
-    if (a == 0 || a >= 20) return a ? "(special)" : "-";
+    if (a == 20 || a == 21) return a == 20 ? "Special" : "Hyper";
+    if (a == 0 || a > 21) return a ? "(other)" : "-";
     static const struct { uint32_t bit; const char* n; } kN[] = {
         {0x8000, "LP"}, {0x4000, "LK"}, {0x1000, "HP"}, {0x2000, "HK"}, {0x0200, "A1"}, {0x0800, "A2"}};
     std::string s;
@@ -572,7 +574,8 @@ void DrawButtons() {
     else _snprintf_s(title, sizeof(title), _TRUNCATE, "Buttons  -  %s", g_bp.label.c_str());
     Banner(x0 + 24, y0 + 20, x1 - 24, y0 + 84, title, 42, kGold);
     char sub[96];
-    if (g_bp.own) _snprintf_s(sub, sizeof(sub), _TRUNCATE, "This controller's own buttons (kept for this pad)");
+    uint32_t set[12];
+    if (g_bp.own) _snprintf_s(sub, sizeof(sub), _TRUNCATE, input::PlayerLayout(player, set) ? "Set in the editor for this player" : "This controller's own buttons (kept for this pad)");
     else _snprintf_s(sub, sizeof(sub), _TRUNCATE, "Now: the game's Controller Settings, tab P%d", g_bp.tab + 1);
     menuovl::FontText(960, y0 + 96, sub, 30, kSoft, 1);
     float y = y0 + 150;
@@ -630,8 +633,8 @@ void ButtonsUpdate() {
     if (down & (kLeft | kRight)) {
         uint32_t& a = g_bp.row[kBtnSlots[g_bp.sel]];
         int i = 0;
-        for (int k = 0; k < 20; k++) if (kBtnCycle[k] == (a & 0xFFFF)) i = k;
-        i = (i + ((down & kRight) ? 1 : 19)) % 20;
+        for (int k = 0; k < kBtnActions; k++) if (kBtnCycle[k] == (a & 0xFFFF)) i = k;
+        i = (i + ((down & kRight) ? 1 : kBtnActions - 1)) % kBtnActions;
         a = kBtnCycle[i];
         g_bp.own = true;
         Se(kSeMove);

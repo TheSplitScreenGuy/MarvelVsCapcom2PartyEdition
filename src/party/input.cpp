@@ -411,7 +411,7 @@ void AssignPlayers() {
 // Logs button presses per player (rising edges only), rate-limited, so you can see which pad is which.
 void LogPresses(int p, uint32_t prev, uint32_t now) {
     static DWORD windowStart = 0; static int count = 0;
-    uint32_t down = now & ~prev & 0xFE00;  // buttons only, not directions
+    uint32_t down = now & ~prev & (0xFE00 | kOneSpecial | kOneHyper);  // buttons only, not directions
     if (!down) return;
     DWORD t = GetTickCount();
     if (t - windowStart > 1000) { windowStart = t; count = 0; }
@@ -423,6 +423,8 @@ void LogPresses(int p, uint32_t prev, uint32_t now) {
     if (down & game::kHK) names += " HK";
     if (down & game::kA1) names += " A1";
     if (down & game::kA2) names += " A2";
+    if (down & kOneSpecial) names += " Special";
+    if (down & kOneHyper) names += " Hyper";
     Logf("player %d pressed%s", p + 1, names.c_str());
 }
 
@@ -519,8 +521,8 @@ bool ReadRow(int row, uint32_t out[12]) {
     return false;   // empty row: no game loaded yet
 }
 
-// Pad word -> MvC2 word through the player's layout row. Turbo (high byte) and the collection's special
-// actions (0x14+, scripted moves) are not supported.
+// Pad word -> MvC2 word through the player's layout row. Turbo (high byte) is not supported; the collection's
+// one-button Special / Hyper (0x14, 0x15) become kOneSpecial / kOneHyper (e178), its other scripted actions do nothing.
 uint32_t ApplyRow(uint32_t pad, const uint32_t r[12]);
 void TabRow(int row, uint32_t r[12]) {
     if (row < 0 || row > 3 || !ReadRow(row, r)) memcpy(r, kDefaultRow, 12 * 4);
@@ -547,6 +549,8 @@ bool FindOwn(const std::string& key, uint32_t r[12]) {
     return found;
 }
 
+std::string SeatKey(int seat) { return "P" + std::to_string(seat + 1); }   // the editor's Controls page (PlayerLayout)
+
 uint32_t ApplyRow(uint32_t pad, const uint32_t r[12]) {
     uint32_t w = pad & 0xF0;   // directions pass through
     w |= pad & kPadStart;      // Start too: MvC2's Start (the taunt in a match) is the same bit, 0x0008
@@ -554,6 +558,8 @@ uint32_t ApplyRow(uint32_t pad, const uint32_t r[12]) {
         if (!(pad & kSlotBits[k])) continue;
         uint32_t a = r[k] & 0xFFFF;
         if (a < 20) w |= kActionBits[a];
+        else if (a == 20) w |= kOneSpecial;
+        else if (a == 21) w |= kOneHyper;
     }
     return w;
 }
@@ -724,6 +730,7 @@ KeyBind g_keys[] = {
     {L"up", 'W', game::kUp}, {L"down", 'S', game::kDown}, {L"left", 'A', game::kLeft}, {L"right", 'D', game::kRight},
     {L"lp", 'U', game::kLP}, {L"hp", 'I', game::kHP}, {L"a1", 'O', game::kA1},
     {L"lk", 'J', game::kLK}, {L"hk", 'K', game::kHK}, {L"a2", 'L', game::kA2}, {L"start", VK_F1, 0x0008},
+    {L"special", 0, kOneSpecial}, {L"hyper", 0, kOneHyper},   // (no key unless party.ini sets one)
 };
 
 bool GameHasFocus() {
@@ -843,7 +850,7 @@ DWORD WINAPI PollThread(LPVOID) {
                 const Mapping& m = g_cfg.players[d.player].map;
                 uint32_t pad = d.pad;
                 uint32_t own[12];
-                const bool hasOwn = FindOwn(DevKey(di), own);
+                const bool hasOwn = FindOwn(SeatKey(d.player), own) || FindOwn(DevKey(di), own);
                 if (hasOwn != g_playerOwn[d.player] || (hasOwn && memcmp(own, g_playerRow[d.player], sizeof(own)))) {
                     AcquireSRWLockExclusive(&g_ownLock);
                     g_playerOwn[d.player] = hasOwn;
@@ -1046,13 +1053,16 @@ bool TestAt(int p) {
     return false;
 }
 
-uint32_t Word(int p) {
+constexpr uint32_t kOneMask = kOneSpecial | kOneHyper;
+uint32_t FullWord(int p) {
     p = Real(p);
     if (p < 0 || p >= kMaxPlayers || DirectorMuted(p)) return 0;
     uint32_t w = g_words[p].load() | TestWordFor(p);
     if (p == 0 && g_kbP1) w |= g_kbWord.load() & ~0x0008u;
     return w;
 }
+uint32_t Word(int p) { return FullWord(p) & ~kOneMask; }
+uint32_t OneButton(int p) { return FullWord(p) & kOneMask; }
 bool Connected(int p) {
     p = Real(p);
     return (p >= 0 && p < kMaxPlayers) && !DirectorMuted(p) && (g_connected[p].load() || TestAt(p) || (p == 0 && g_kbP1));
@@ -1081,7 +1091,7 @@ uint32_t Pad(int p) {
     // HK); LB is 0x0100 there too (unused by MvC2).
     uint32_t w = g_raw[p].load() | TestWordFor(p);
     if (p == 0 && g_kbP1) w |= g_kbWord.load();
-    return w;
+    return w & ~kOneMask;
 }
 uint32_t PadBits(int p, uint32_t padMask) {
     p = Real(p);
@@ -1091,12 +1101,23 @@ uint32_t PadBits(int p, uint32_t padMask) {
     AcquireSRWLockShared(&g_ownLock);
     if (g_playerOwn[p] && g_connected[p].load()) { memcpy(own, g_playerRow[p], sizeof(own)); hasOwn = true; }
     ReleaseSRWLockShared(&g_ownLock);
-    uint32_t w = (hasOwn ? ApplyRow(padMask, own) : ApplyLayout(padMask, g_cfg.players[p].map.layoutRow)) & ~0xF0u;
+    uint32_t w = (hasOwn ? ApplyRow(padMask, own) : ApplyLayout(padMask, g_cfg.players[p].map.layoutRow)) & ~(0xF0u | kOneMask);
     if (TestAt(p) || (p == 0 && g_kbP1)) w |= padMask;
     return w;
 }
 
-bool OwnLayout(const char* key, uint32_t row[12]) { return key && FindOwn(key, row); }
+int SeatOf(const char* key) {   // -1 = not playing
+    int player = -1;
+    AcquireSRWLockShared(&g_padsLock);
+    for (const auto& p : g_pads) if (!strcmp(p.key, key)) player = p.player;
+    ReleaseSRWLockShared(&g_padsLock);
+    return player;
+}
+bool OwnLayout(const char* key, uint32_t row[12]) {
+    if (!key) return false;
+    const int seat = SeatOf(key);
+    return (seat >= 0 && FindOwn(SeatKey(seat), row)) || FindOwn(key, row);
+}
 
 void LayoutFor(const char* key, uint32_t row[12]) {
     if (OwnLayout(key, row)) return;
@@ -1115,8 +1136,7 @@ int LayoutTab(const char* key) {
     return player >= 0 && player < kMaxPlayers ? g_cfg.players[player].map.layoutRow : 0;
 }
 
-void SetOwnLayout(const char* key, const uint32_t* row) {
-    if (!key || !key[0]) return;
+static bool StoreRow(const char* key, const uint32_t* row) {
     AcquireSRWLockExclusive(&g_ownLock);
     auto it = std::find_if(g_own.begin(), g_own.end(), [&](const OwnRow& o) { return o.key == key; });
     if (row) {
@@ -1126,13 +1146,56 @@ void SetOwnLayout(const char* key, const uint32_t* row) {
         g_own.erase(it);
     }
     ReleaseSRWLockExclusive(&g_ownLock);
-    if (g_ini.empty()) return;
+    if (g_ini.empty()) return false;
     wchar_t k[64], v[160] = L"";
     swprintf_s(k, L"%hs", key);
     if (row)
         for (int i = 0; i < 12; i++) { wchar_t n[16]; swprintf_s(n, i ? L",%u" : L"%u", row[i]); wcscat_s(v, n); }
-    WritePrivateProfileStringW(L"buttons", k, row ? v : nullptr, g_ini.c_str());
+    return WritePrivateProfileStringW(L"buttons", k, row ? v : nullptr, g_ini.c_str()) != FALSE;
+}
+void SetOwnLayout(const char* key, const uint32_t* row) {
+    if (!key || !key[0]) return;
+    const int seat = SeatOf(key);
+    uint32_t old[12];
+    if (seat >= 0 && FindOwn(SeatKey(seat), old)) StoreRow(SeatKey(seat).c_str(), nullptr);
+    StoreRow(key, row);
     Logf("buttons: %s %s", key, row ? "has its own layout now" : "follows the Controller Settings tab again");
+}
+bool PlayerLayout(int seat, uint32_t row[12]) { return seat >= 0 && seat < kMaxPlayers && FindOwn(SeatKey(seat), row); }
+bool SetPlayerLayout(int seat, const uint32_t* row) {
+    if (seat < 0 || seat >= kMaxPlayers) return false;
+    if (!row) {
+        PadInfo pads[24];
+        const int n = Pads(pads, 24);
+        uint32_t old[12];
+        for (int i = 0; i < n; i++) if (pads[i].player == seat && FindOwn(pads[i].key, old)) StoreRow(pads[i].key, nullptr);
+    }
+    const bool ok = StoreRow(SeatKey(seat).c_str(), row);
+    Logf("buttons: player %d %s (editor)", seat + 1, row ? "has their own layout now" : "follows the Controller Settings tab again");
+    return ok;
+}
+std::string ControlsJson() {
+    PadInfo pads[24];
+    const int n = Pads(pads, 24);
+    std::string s = "{\"live\":true,\"players\":[";
+    for (int p = 0; p < kMaxPlayers; p++) {
+        std::string name;
+        uint32_t held = 0, row[12];
+        const char* key = nullptr;
+        for (int i = 0; i < n; i++) if (pads[i].player == p) {
+            key = pads[i].key; held = pads[i].pad; name.clear();
+            for (const char* c = pads[i].name; *c; c++) if (*c >= 32 && *c < 127 && *c != '"' && *c != '\\') name += *c;
+        }
+        const char* from = "game";
+        if (PlayerLayout(p, row)) from = "player";
+        else if (key && FindOwn(key, row)) from = "controller";
+        else TabRow(g_cfg.players[p].map.layoutRow, row);
+        s += std::string(p ? "," : "") + "{\"on\":" + (key ? "true" : "false") + ",\"pad\":\"" + name + "\",\"held\":" + std::to_string(held) +
+             ",\"from\":\"" + from + "\",\"tab\":" + std::to_string(g_cfg.players[p].map.layoutRow + 1) + ",\"row\":[";
+        for (int k = 0; k < 12; k++) s += (k ? "," : "") + std::to_string(row[k] & 0xFFFF);
+        s += "]}";
+    }
+    return s + "]}";
 }
 
 int Pads(PadInfo* out, int max) {

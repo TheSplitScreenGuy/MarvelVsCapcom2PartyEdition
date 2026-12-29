@@ -47,6 +47,9 @@ void SetCellTeamSize(int n);
 // Diagnostic: log which MvC2 memory pages a match load changes (party.ini [simul] arenadiff=1).
 void SetArenaDiff(bool on);
 
+// Changes a side's word right before a match's step, with that match's state live (one-button moves). player = p of PlayerWord.
+void SetWordFilter(uint32_t (*fn)(int player, int side, uint32_t w));
+
 // Called at the top of OnStep. Handles the hotkeys and, while the prototype is running, steps every
 // match itself and returns true (the caller then skips its own routing + step for this frame).
 // connected(p): player p (0..5) has a controller; players 5/6 connected at fork time = 3 matches.

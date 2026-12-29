@@ -39,6 +39,10 @@ long Launches();
 // label ("2 vs 3"). Out-of-range index -> 3 / "3 vs 3" (the classic party mode).
 int  VersusModeCount();
 int  VersusSize(int mode, int side);
+// Ratio (settings row, 2026-12-29): a Tag Team or Team Play match of uneven teams launched with Ratio = Auto. The smaller team's health
+// counts num / den times (1 vs 3: 3 / 1, 1 vs 2: 2 / 1, 2 vs 3: 3 / 2); any other team or match: false and 1 / 1.
+bool HealthRatio(int side, int* num, int* den);
+bool RatioMatch();
 // Picks (fighters) per side for the select outside Simultaneous: players x heroes per player (max 3).
 int  TeamPicks(int mode, int side);
 const char* VersusLabel(int mode);

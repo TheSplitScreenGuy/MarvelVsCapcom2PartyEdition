@@ -12,6 +12,7 @@
 #include "music.h"
 #include "selfx.h"
 #include "customstage.h"
+#include "input.h"
 
 namespace offline {
 std::wstring g_game, g_cache;
@@ -125,6 +126,36 @@ uint32_t TeamColorArgb(int team) {   // (default: party.ini [colors] p1 / p2, el
     return (team & 1) ? 0xFF66CCFFu : 0xFFFF00FFu;
 }
 }  // namespace selgame
+namespace input {   // the Controls page: party.ini [buttons] P1..P6 (no controllers here; the game reads them at its next start)
+bool PlayerLayout(int seat, uint32_t row[12]) {
+    wchar_t v[160];
+    GetPrivateProfileStringW(L"buttons", (L"P" + std::to_wstring(seat + 1)).c_str(), L"", v, 160, (offline::g_game + L"\\party.ini").c_str());
+    int n = 0;
+    for (const wchar_t* q = v; *q && n < 12;) {
+        row[n++] = uint32_t(wcstoul(q, nullptr, 10));
+        q = wcschr(q, L',');
+        if (!q) break;
+        q++;
+    }
+    return n == 12;
+}
+bool SetPlayerLayout(int seat, const uint32_t* row) {
+    std::wstring v;
+    for (int k = 0; row && k < 12; k++) v += (k ? L"," : L"") + std::to_wstring(row[k]);
+    return WritePrivateProfileStringW(L"buttons", (L"P" + std::to_wstring(seat + 1)).c_str(), row ? v.c_str() : nullptr, (offline::g_game + L"\\party.ini").c_str()) != FALSE;
+}
+std::string ControlsJson() {
+    std::string s = "{\"live\":false,\"players\":[";
+    for (int p = 0; p < 6; p++) {
+        uint32_t row[12] = {1, 4, 2, 5, 6, 12, 3, 16, 0, 0, 0, 0};   // (the collection's default)
+        const bool own = PlayerLayout(p, row);
+        s += std::string(p ? "," : "") + "{\"on\":false,\"pad\":\"\",\"held\":0,\"from\":\"" + (own ? "player" : "game") + "\",\"tab\":0,\"row\":[";
+        for (int k = 0; k < 12; k++) s += (k ? "," : "") + std::to_string(row[k]);
+        s += "]}";
+    }
+    return s + "]}";
+}
+}  // namespace input
 namespace shaderfx { void SetDebug(int) {} void RequestTrace() {} }   // a live view only
 
 // live-only / cache invalidation: nothing to do offline

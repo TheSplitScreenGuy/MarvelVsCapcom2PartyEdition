@@ -22,7 +22,7 @@ Marvel vs. Capcom 2 entry stays exactly as it was.
 ## Features
 
 - **Up to six players**, each on their own controller. Teams from 1 vs 1 up to 3 vs 3, including uneven ones like
-  1 vs 2 or 2 vs 3.
+  1 vs 2 or 2 vs 3. An optional Ratio setting gives the smaller team more health.
 - **Hero Clash:** a free-for-all where up to six heroes fight on one big stage, with a zooming camera and, if you
   like, several lives each.
 - **Team Play:** two teams, with everyone on screen at once and no tagging.
@@ -99,7 +99,7 @@ touched by an install.
 4. In the same window, open **General** and enter exactly this under **Launch Options**:
    `WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command%`
 
-On the Deck, use the in-game editor (**F11**). The offline Party Editor (`party_editor.exe`) is for Windows only.
+To open the editor on the Deck, start the game in **Desktop Mode** and go to `http://127.0.0.1:8765` in a web browser (or press **F11** in the game, with a keyboard). The offline Party Editor (`party_editor.exe`) is for Windows only.
 
 The full guide, page by page, is built into the Party Editor (the **Guide** button).
 

@@ -49,7 +49,7 @@ GUIDE_PARTS.push(...[
 <li>In the same window, open <b>General</b>. Under <b>Launch Options</b>, enter exactly: <code>WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command%</code></li>
 </ol>
 <p>Without the launch option the game starts without the mod. With another Proton version, controllers can be missing or show up twice.</p>
-<p>On the Deck, use the in-game editor (<kbd>F11</kbd>). The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
+<p>To open the editor on the Deck, start the game in <b>Desktop Mode</b>, open a web browser and go to <code>http://127.0.0.1:8765</code>. With a keyboard, <kbd>F11</kbd> in the game opens it too. The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
 
   { s: "Getting started", t: "Reinstalling, replacing stages and uninstalling", k: "update reinstall replace backup replaced folder uninstall remove keep content party_stages",
     b: `<p>You can run <b>MvC2PartySetup.exe</b> again at any time, for example to add a stage set you skipped the first time.</p>
@@ -81,7 +81,7 @@ GUIDE_PARTS.push(...[
 <li>The editor's address is <code>http://127.0.0.1:8765</code>. It only runs on your own PC.</li>
 </ul>` },
 
-  { s: "Getting started", t: "Finding your way around the editor", k: "layout menu sidebar left fold unfold backtick character list filter pages navigation mute game sound about credits",
+  { s: "Getting started", t: "Finding your way around the editor", k: "steam deck touch touchscreen small screen hold shift layout menu sidebar left fold unfold backtick character list filter pages navigation mute game sound about credits",
     b: `<p>The editor has a menu on the left and the page you picked in the middle.</p>
 <h4>The left menu</h4>
 <ul>
@@ -89,12 +89,20 @@ GUIDE_PARTS.push(...[
 <li><b>Music</b>: listen to the game's songs and add your own.</li>
 <li><b>Stages</b>: <b>Stage editor</b> (your custom stages) and <b>Danger Room</b> (the stages the Danger Room switches between).</li>
 <li><b>Presets</b>: saved teams for character select.</li>
+<li><b>Controls</b>: every player's buttons, with presets you can name.</li>
 <li><b>Game settings</b>: settings for the whole mod.</li>
 </ul>
 <p>At the bottom: <b>About &amp; credits</b>, and, while the game runs, a <b>Game sound on</b> / <b>Game muted</b> button that mutes the game's music and sounds while you work. Without the game you see the <b>Offline</b> badge there instead.</p>
 <p>Press the <b>«</b> button at the top of the menu, or the <kbd>&#96;</kbd> key (left of <kbd>1</kbd>), to fold the menu down to icons and give the page more room. Press it again to unfold it. The editor remembers your choice.</p>
 <h4>The character list</h4>
 <p>On the Characters pages, a list of every character sits next to the menu. Type in <b>Filter characters</b> to find one quickly, then click it to open it on the current page.</p>
+<h4>Steam Deck and touchscreens</h4>
+<ul>
+<li>On a screen the size of the Deck's, the editor makes its panels smaller so the picture you work on stays big. Press <b>«</b> to fold the menu for even more room. In the Stage editor, the <b>⛶</b> button hides everything around the stage. In the Sprite editor, the small arrows beside <b>Frames</b> and the animation list fold them away, and both hide while <b>Edit pixels</b> is on (use <b>◀ ▶</b> to change frames).</li>
+<li>On a touchscreen, buttons and tick boxes are bigger. Drag with one finger to draw or move things. In the sprite view, drag with two fingers to move the view.</li>
+<li><b>Hold Shift</b> (left menu, touchscreens only) stands in for the <kbd>Shift</kbd> key. While it is on, taps select several colours or layers, and dragging in the stage view moves the selected layer. Tap it again to turn it off.</li>
+<li>To type in Desktop Mode, press the <b>Steam</b> button and <b>X</b> together to open the Deck's keyboard.</li>
+</ul>
 <h4>Tips everywhere</h4>
 <p>Almost every button and setting has a tooltip: rest the mouse on it for a short explanation.</p>` },
 
@@ -122,9 +130,20 @@ GUIDE_PARTS.push(...[
 <li><b>Screens</b> (Simultaneous): <b>1 Monitor</b> (split screen) or <b>2 Monitors</b>.</li>
 <li><b>CPU Opponents</b>: <b>Player Picked</b> (a player picks the CPU fighters' characters and skins) or <b>Random</b>.</li>
 <li><b>Lives</b> (Hero Clash only): 1 to 5 lives.</li>
+<li><b>Ratio</b> (uneven teams: 1 vs 2, 1 vs 3, 2 vs 3): <b>Off</b>, or <b>Auto</b> to give the smaller team more health. See "Ratio" below.</li>
 </ul>
 <p>A greyed row has nothing to choose for the current setup. Each row shows a short help line for the value you're on.</p>
 <p>Next comes the <b>Controllers</b> screen, where every player joins with their own controller and takes a seat. Empty seats are played by the CPU. After that: character select, the stage selector and the music selector, then the fight.</p>` },
+
+  { s: "Playing the Party Edition", t: "Ratio: more health for the smaller team", k: "ratio uneven handicap health 1 vs 2 1 vs 3 2 vs 3 fair balance team x2 x3 x1.5",
+    b: `<p>One hero against a team of three usually loses. Set <b>Ratio</b> to <b>Auto</b> in the Versus Settings and the smaller team's health is worth more:</p>
+<ul>
+<li><b>1 vs 2</b>: the lone hero has 2 times the health.</li>
+<li><b>1 vs 3</b>: the lone hero has 3 times the health.</li>
+<li><b>2 vs 3</b>: each hero of the smaller team has 1.5 times the health.</li>
+</ul>
+<p>The health bar looks the same, it just goes down more slowly. A small <b>HEALTH x3</b> tag under the bar shows it is on; in Team Play the <b>x3</b> is on the player cards. If time runs out, the extra health counts too.</p>
+<p>The row only shows up for uneven teams with Match on <b>Tag Team</b> or <b>Team Play</b>, and starts on <b>Off</b>. It works in Training as well.</p>` },
 
   { s: "Playing the Party Edition", t: "Hero Clash: everyone against everyone", k: "hero clash free for all ffa six 6 camera zoom lives respawn facing right stick panel",
     b: `<p><b>Hero Clash</b> is a free-for-all: up to six heroes on one stage, everyone fighting everyone. Pick <b>Players: Hero Clash</b> in the Versus Settings.</p>
@@ -237,7 +256,7 @@ GUIDE_PARTS.push(...[
 <h4>Music</h4>
 <p>Next comes <b>SELECT MUSIC</b>: <b>STAGE DEFAULT</b>, the random choices, or any single song. <kbd>LB</kbd> / <kbd>RB</kbd> switch between the games' songs. See the <b>Music</b> section.</p>` },
 
-  { s: "Playing the Party Edition", t: "Your own buttons and the results screen", k: "buttons controls remap button layout pause start select back view controllers results wins tally winner crown rematch",
+  { s: "Playing the Party Edition", t: "Your own buttons and the results screen", k: "buttons controls preset scheme remap button layout one-button special hyper easy simple pause start select back view controllers results wins tally winner crown rematch",
     b: `<h4>Your own buttons</h4>
 <p>Every player can set up their own buttons. The layout stays with <b>their controller</b>, whatever seat it's on next time.</p>
 <ul>
@@ -247,9 +266,27 @@ GUIDE_PARTS.push(...[
 <p>On the Buttons page:</p>
 <ol>
 <li><b>Up</b> / <b>Down</b> picks a button.</li>
-<li><b>Left</b> / <b>Right</b> changes what it does: LP, LK, HP, HK, A1, A2 or a combination.</li>
+<li><b>Left</b> / <b>Right</b> changes what it does: LP, LK, HP, HK, A1, A2, <b>Special</b>, <b>Hyper</b> or a combination.</li>
 <li><b>Start</b> saves, <b>B</b> cancels, <b>Y</b> drops this controller's own buttons, so it follows the game's own Controller Settings again.</li>
 </ol>
+<h4>Buttons in the editor</h4>
+<p><b>Controls</b> (left menu) shows all six players side by side. Pick what each button does; every change is saved at once and works right away, even in a fight.</p>
+<ul>
+<li>Press a button on a controller and it lights up at its player, so you can see who is who.</li>
+<li><b>Apply a preset</b> gives that player a ready set of buttons. <b>One-button moves</b> is built in: LB does specials, LT does hypers, RB and RT call assists.</li>
+<li><b>Save as preset…</b> keeps a player's buttons under a name, so you can give them to any player later.</li>
+<li><b>All six players</b> (at the top) saves everybody's buttons as one preset, and applies one to the whole group at once. <b>Your button presets</b> at the bottom is where you rename or delete them.</li>
+<li><b>Copy to all</b> gives all six players the same buttons. <b>Use the game's settings</b> undoes a player's buttons.</li>
+<li>These belong to the player's seat, whatever controller sits there. If that player saves other buttons in the game later, the newer ones are used.</li>
+</ul>
+<h4>One-button specials and hypers</h4>
+<p>Set a button to <b>Special</b> or <b>Hyper</b> and it does the whole move for you. It works for all six players in every match type.</p>
+<ul>
+<li>Hold a direction while you press it to pick another move: forward, back, down, up, or no direction. Forward means toward where your hero is facing.</li>
+<li>The moves are the same ones the collection uses for its own one-button controls. A hyper still needs meter.</li>
+<li>Charge moves take about a second, because the button holds the charge for you. Keep it held to mash moves like Chun-Li's kicks.</li>
+<li>You can set them on the Buttons page, on the editor's <b>Controls</b> page, or in the game's own <b>Controller Settings</b> (Special Move and Hyper Combo).</li>
+</ul>
 <h4>Results screen: who's winning</h4>
 <p>After every Versus game the results window shows a card for each player, and each CPU fighter, with their wins so far.</p>
 <ul>

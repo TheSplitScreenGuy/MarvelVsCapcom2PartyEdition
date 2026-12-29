@@ -59,6 +59,9 @@ using SetTextFn = uint32_t (*)(uint8_t*, uint64_t, uint32_t, const char*);
 volatile LONG g_installed = 0;
 volatile LONG g_choice = -1;      // -1 nothing launched from the menu yet, 0 vanilla, 1 party
 volatile LONG g_vsMode = -1;      // Versus sub-mode of the last Party Edition launch (-1 none)
+volatile LONG g_ratio = 0;   // the launched Ratio value (1 = Auto, uneven teams only)
+// Any other mode or game starts: neither the Versus mode nor its ratio stays.
+void LeaveVersus() { InterlockedExchange(&g_vsMode, -1); InterlockedExchange(&g_ratio, 0); }
 volatile LONG g_launches = 0;     // Versus / Training launches from the settings panel
 volatile LONG g_launchSerial = 0; // every MvC2 launch from the offline Select Game screen
 volatile LONG g_sessionVanilla = 0;   // party.cpp: this MvC2 session didn't start from Select Game / was online
@@ -130,7 +133,7 @@ void UpdateInner(uint8_t* o) {
     reinterpret_cast<ObjFn>(kOrigUpdate)(o);
     if (prevGame != kMvc2 && state != 7 && o[8] == 7) {    // another game starts: nothing of the last Party launch stays
         InterlockedExchange(&g_choice, 0);
-        InterlockedExchange(&g_vsMode, -1);
+        LeaveVersus();
         InterlockedExchange(&g_arcade, 0);
         InterlockedExchange(&g_arcBrawlLive, 0);
         if (g_log) g_log("game select: another game launched -> Party Edition off");
@@ -138,7 +141,7 @@ void UpdateInner(uint8_t* o) {
     if (prevGame == kMvc2 && state != 7 && o[8] == 7) {    // state 7 = launching (direct or via Mode popup)
         InterlockedExchange(&g_choice, prevVirt ? 1 : 0);
         InterlockedIncrement(&g_launchSerial);
-        if (state != 3) InterlockedExchange(&g_vsMode, -1);  // direct launch (F1 Training etc.): no Versus mode
+        if (state != 3) LeaveVersus();  // direct launch (F1 Training etc.): no Versus mode
         if (state != 3 || !prevVirt) { InterlockedExchange(&g_arcade, 0); InterlockedExchange(&g_arcBrawlLive, 0); }   // (not Party Edition Arcade)
         if (g_log) g_log(prevVirt ? "game select: MvC2 Party Edition" : "game select: MvC2 vanilla");
     }
@@ -179,7 +182,7 @@ void UpdateOnline(uint8_t* o) {
     reinterpret_cast<ObjFn>(kOrigUpdate)(o);
     if (prevGame == kMvc2 && state != 7 && o[8] == 7) {   // an online-context launch: vanilla
         InterlockedExchange(&g_choice, 0);
-        InterlockedExchange(&g_vsMode, -1);
+        LeaveVersus();
         InterlockedExchange(&g_arcade, 0);
         InterlockedExchange(&g_arcBrawlLive, 0);
         if (g_log) g_log("game select: MvC2 launched from Online Play (High Score Challenge) -> vanilla");
@@ -344,13 +347,18 @@ const Setting kSettings[] = {
       "A K.O.'d hero comes back after 5 seconds, up to 3 times.",
       "A K.O.'d hero comes back after 5 seconds, up to 4 times."},
      5, 0},
+    {"Ratio",   // uneven Tag Team and Team Play matches only (2026-12-29): party.cpp clash::RatioScale does the health
+     {"Off", "Auto"},
+     {"Every hero has the normal amount of health.",
+      "The smaller team gets more health: 1v3 x3, 1v2 x2, 2v3 x1.5."},
+     2, 0},
 };
 constexpr int kMatchSimultaneous = 2;   // MatchType() value (0 Classic, 1 Player Assists, 2 Simultaneous)
 constexpr int kRows = sizeof(kSettings) / sizeof(kSettings[0]);
 // Each row only depends on the rows above it (TheSplitScreenGuy 2026-11-20): Match on Players, Assist Calls on both,
 // Heroes on Players + Match, Screens on Match, so a change never alters a row higher up. The old single
 // "Match Type" row was split in two (TheSplitScreenGuy): how the match is played, and who calls assists in it.
-enum { kRowTeams, kRowMatch, kRowAssists, kRowFighters, kRowScreens, kRowCpu, kRowLives };   // kRowFighters = "Heroes per Player"
+enum { kRowTeams, kRowMatch, kRowAssists, kRowFighters, kRowScreens, kRowCpu, kRowLives, kRowRatio };   // kRowFighters = "Heroes per Player"
 constexpr int kMatchRowSimul = 1;   // Match row value "Simultaneous"
 constexpr int kMatchRowTeamPlay = 2;   // "Team Play" (future-work item 27): the Hero Clash fight with team rules
 
@@ -360,7 +368,7 @@ using ListBuildFn = void (*)(uint8_t*, uint32_t, uint32_t, const uint32_t*);
 using PlayRootFn = void (*)(uint8_t*, uint32_t);
 using RowStateFn = void (*)(uint8_t*, int, uint32_t);
 
-int g_val[kRows] = {kVsDefault, 0, 1, 0, 0, 0, 0};   // remembered across visits (Players, Match, Assist Calls, Heroes, Screens, CPU, Lives)
+int g_val[kRows] = {kVsDefault, 0, 1, 0, 0, 0, 0, 0};   // remembered across visits (Players, Match, Assist Calls, Heroes, Screens, CPU, Lives, Ratio)
 bool SimulChosen() { return g_val[kRowMatch] == kMatchRowSimul; }
 bool TeamPlayChosen() { return g_val[kRowMatch] == kMatchRowTeamPlay && g_val[kRowTeams] != kVsHeroClash; }
 // The three match types the rest of the mod knows: 0 Classic, 1 Player Assists, 2 Simultaneous.
@@ -461,6 +469,9 @@ constexpr uint32_t kSeqRowDisable = 7;
 constexpr uint32_t kElemLogo = 27;               // i_logo (collection logo of the Game Settings layout)
 constexpr int kTeams1v1 = 0, kTeams2v2 = 1, kTeams3v3 = 2;
 bool ValueAllowed(int r, int v);
+bool Uneven(int mode) { return mode >= 0 && mode < kVsCount && kVsModes[mode].left != kVsModes[mode].right; }
+// Ratio: uneven teams in Tag Team or Team Play (Simultaneous needs even teams).
+bool RatioApplies() { return Uneven(g_val[kRowTeams]) && !SimulChosen(); }
 bool RowEnabled(int r) {
     // Hero Clash (TheSplitScreenGuy): no Match, Assist Calls or Screens choice - it is its own match type.
     if (g_val[kRowTeams] == kVsHeroClash && (r == kRowMatch || r == kRowAssists || r == kRowScreens)) return false;
@@ -472,6 +483,7 @@ bool RowEnabled(int r) {
     if (r == kRowAssists) return !SimulChosen() && !TeamPlayChosen() && g_val[kRowTeams] != kTeams1v1;
     // Lives: Hero Clash only.
     if (r == kRowLives) return g_val[kRowTeams] == kVsHeroClash;
+    if (r == kRowRatio) return RatioApplies();
     // CPU Opponents: Training's dummy is always the player's pick.
     if (r == kRowCpu) return !g_training;
     return r != kRowScreens || SimulChosen();
@@ -503,12 +515,13 @@ void FixValues(uint8_t* o);
 // hides Match, Assist Calls, Heroes per Player and Screens. g_vis[slot] = the setting shown in list slot `slot`;
 // g_row stays a setting index (kRow*), SlotOf maps it to its slot (-1 = hidden).
 int g_vis[kRows] = {0, 1, 2, 3, 4, 5};
-int g_shownRows = kRows - 1;
+int g_shownRows = 6;
 // Screens (TheSplitScreenGuy 2026-12-19): only offered when Windows sees a second screen (not on the Steam Deck or a one-monitor
 // PC). The chosen value is kept; a launch on one screen plays as "1 Monitor".
 bool OneScreen() { return GetSystemMetrics(SM_CMONITORS) < 2; }
 bool RowShown(int r) {
     if (r == kRowScreens && OneScreen()) return false;
+    if (r == kRowRatio) return RatioApplies();
     if (g_val[kRowTeams] == kVsHeroClash)
         return r != kRowMatch && r != kRowAssists && r != kRowFighters && r != kRowScreens;
     return r != kRowLives;
@@ -581,9 +594,10 @@ void CloseVs(uint8_t* o) {      // back to Arcade / Versus / Training: the popup
 void LogVs(const char* what) {
     if (!g_log) return;
     char b[200];
-    wsprintfA(b, "mode popup: %s (%s, %s, assists: %s, %s, %s)", what, kSettings[kRowTeams].values[g_val[kRowTeams]],
+    wsprintfA(b, "mode popup: %s (%s, %s, assists: %s, %s, %s%s)", what, kSettings[kRowTeams].values[g_val[kRowTeams]],
               kSettings[kRowMatch].values[g_val[kRowMatch]], kSettings[kRowAssists].values[g_val[kRowAssists]],
-              kSettings[kRowFighters].values[g_val[kRowFighters]], kSettings[kRowScreens].values[g_val[kRowScreens]]);
+              kSettings[kRowFighters].values[g_val[kRowFighters]], kSettings[kRowScreens].values[g_val[kRowScreens]],
+              !RatioApplies() ? "" : g_val[kRowRatio] ? ", ratio: Auto" : ", ratio: Off");
     g_log(b);
 }
 
@@ -728,7 +742,7 @@ void ModeUpdateInner(uint8_t* o) {
             g_decide = true;
             g_decideRow = g_arcRow;
             g_training = false;
-            InterlockedExchange(&g_vsMode, -1);
+            LeaveVersus();
             InterlockedExchange(&g_teamPlay, 0);
             ArcFixValues();
             InterlockedExchange(&g_arcHeroes, g_arcVal[kArcHeroes] + 1);
@@ -767,6 +781,7 @@ void ModeUpdateInner(uint8_t* o) {
             InterlockedExchange(&g_teamSize[1], kVsModes[g_val[kRowTeams]].right);
             InterlockedExchange(&g_teamPlay, TeamPlayChosen() ? kVsModes[g_val[kRowTeams]].left + kVsModes[g_val[kRowTeams]].right : 0);
             InterlockedExchange(&g_matchType, MatchTypeOf());
+            InterlockedExchange(&g_ratio, RatioApplies() && g_val[kRowRatio] == 1);
             InterlockedExchange(&g_screens, OneScreen() ? 1 : g_val[kRowScreens] + 1);   // (row hidden on one screen)
             InterlockedExchange(&g_fighters, g_val[kRowFighters]);
             InterlockedExchange(&g_cpuRandom, !g_training && g_val[kRowCpu] == 1);
@@ -894,7 +909,7 @@ void ModeUpdateInner(uint8_t* o) {
         OpenArc(o);
         LogArc("Arcade settings");
     } else {
-        InterlockedExchange(&g_vsMode, -1);
+        LeaveVersus();
         InterlockedExchange(&g_arcade, 0);
         InterlockedExchange(&g_arcBrawlLive, 0);
     }
@@ -1402,6 +1417,18 @@ int TeamPicks(int mode, int side) {
     if (mode < 0 || mode >= kVsCount || g_matchType == kMatchSimultaneous) return n;
     n *= g_fighters + 1;
     return n > 3 ? 3 : n;
+}
+bool RatioMatch() {   // (Team Play runs as Hero Clash with its own team sizes)
+    if (g_ratio == 0 || g_arcade != 0) return false;
+    return TeamPlay() ? g_teamSize[0] != g_teamSize[1] : Uneven(g_vsMode);
+}
+bool HealthRatio(int side, int* num, int* den) {
+    *num = *den = 1;
+    if (!RatioMatch()) return false;
+    const int own = VersusSize(g_vsMode, side), other = VersusSize(g_vsMode, side ^ 1);
+    if (own >= other) return false;
+    *num = other; *den = own;
+    return true;
 }
 bool HeroClash() { return g_vsMode == kVsHeroClash || g_arcBrawlLive != 0; }
 int g_clashFacing = kFaceBoth;

@@ -490,6 +490,7 @@ body.muFavOnly #muColl > .muEmpty { display: none; }
 body.csFull { --csRoom: 165px; }
 body.csFull #side, body.csFull #csBar, body.csFull .csNote { display: none; }
 #csLockBar[hidden] { display: none; }
+#offlineBadge[hidden], #gameMute[hidden] { display: none !important; }
 #csFind { position: relative; margin-bottom: 8px; }
 #csFind input { width: 100%; box-sizing: border-box; }
 #csFindRes { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 70; max-height: 60vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px #000a; }
@@ -802,6 +803,32 @@ dialog.csDlg .pkgList input { width: auto; margin: 0; flex: none; }
 .ltGrid input[type=range] { flex: 1; min-width: 0; }
 .ltGrid input[type=number] { width: 70px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 5px; color: var(--text); }
 .ltGrid .v { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); }
+/* Controls page (e178, global): each player's buttons */
+#padsPage { display: none; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+#app.pg-pads #padsPage { display: flex; }
+#app.pg-pads #stageRow, #app.pg-pads #movesPanel, #app.pg-pads #film, #app.pg-pads #controls,
+#app.pg-pads #anims, #app.pg-pads #editBar, #app.pg-pads #chars, #app.pg-pads #right { display: none !important; }
+#app.pg-pads { grid-template-columns: 1fr; }
+#ctBar { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+#ctBar b { font-size: 15px; }
+#ctBody { flex: 1; overflow: auto; padding: 16px 18px; }
+#ctStatus { font-size: 12px; min-height: 16px; margin-bottom: 10px; }
+#ctStatus.bad { color: var(--bad); }
+#ctCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; max-width: 1500px; }
+.ctCard { border: 1px solid var(--line); border-top: 4px solid var(--pc); border-radius: 8px; background: var(--panel); padding: 10px 12px; }
+.ctCard h3 { margin: 0; font-size: 15px; }
+.ctCard .ctPad { font-size: 12px; color: var(--dim); min-height: 32px; margin: 2px 0 8px; }
+.ctRows { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.ctRow { display: grid; grid-template-columns: 34px 1fr; gap: 6px; align-items: center; }
+.ctRow b { text-align: center; font-size: 12px; padding: 4px 0; border: 1px solid var(--line); border-radius: 6px; }
+.ctRow.held b { background: var(--pc); color: #000; }
+.ctRow select { width: 100%; min-width: 0; }
+.ctBtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ctBtns button, .ctBtns select { font-size: 12px; }
+#ctAll { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+#ctOwnHead { font-size: 14px; margin: 18px 0 8px; }
+.ctOwnRow { display: flex; gap: 8px; align-items: center; max-width: 700px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.ctOwnRow b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* Presets page (global, like Game settings): saved teams for the select screen's LB panel */
 #presetsPage { display: none; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 #app.pg-presets #presetsPage { display: flex; }
@@ -1146,6 +1173,56 @@ body.sfold #side .sGroup.open { background: var(--panel2); border-radius: 6px; }
 body.sfold #modVer { display: none; }
 #pageNav:has(#pageHint:empty) { display: none; }
 #chars header { padding-right: 34px; }
+/* Small screens (Steam Deck 1280 x 800; user 2026-12-29): long notes go, the work area gets the room */
+@media (max-height: 800px) {
+  #csBar { padding: 6px 14px; }
+  #csBar .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #csBar b { white-space: nowrap; }
+  #dangerPage > :first-child > .muted { font-size: 12px; line-height: 1.35; }
+  #mid:has(#editBar.show) > #film, #mid:has(#editBar.show) > #anims { display: none; }   /* Edit pixels: all the height for the sprite */
+}
+@media (max-width: 1366px) {   /* the Simple / Advanced switch beside the gear, clear of Export / Ghost frames */
+  #modeSwitch { left: 78px; transform: none; }
+  #app:not(.pg-moves) #hud { top: 48px; left: 10px; }
+  #app:not(.pg-moves) #topBtns { top: 46px; }
+  #app:not(.pg-moves) #traceBtn { top: 84px; }
+  #app:not(.pg-moves) #lightBtn { top: 122px; }
+  #app:not(.pg-moves) #lightPanel { top: 158px; }
+}
+/* Touchscreens (body.touch, see "Touch and small screens" in the script): targets a finger can hit */
+body.touch input[type=checkbox], body.touch input[type=radio] { width: 20px !important; height: 20px !important; flex-shrink: 0; vertical-align: middle; }
+body.touch button, body.touch select, body.touch input[type=text], body.touch input[type=search] { min-height: 32px; }
+body.touch input[type=number] { min-height: 28px; }
+body.touch input[type=range] { min-height: 28px; }
+body.touch .chev { width: 32px; height: 32px; }
+body.touch #sideFold { min-width: 34px; }
+body.touch #side button:not(#sideFold) { min-height: 36px; }
+body.touch .artCard .artDl, body.touch #miBody .bxDel, body.touch .bxDel { min-width: 32px; min-height: 30px; }
+body.touch .split.col { width: 18px; }
+body.touch .split.row { height: 18px; }
+body.touch #chars > .split { right: -6px; }
+body.touch #right > .split, body.touch #stamps > .split { left: -6px; }
+body.touch #csSideGrip { min-width: 16px; }
+body.touch #csViewGrip { width: 36px; height: 36px; }
+body.touch #stage, body.touch .split, body.touch #csCanvas, body.touch #pxCv, body.touch #imgPick { touch-action: none; }
+body.touch button, body.touch select, body.touch summary, body.touch .ch, body.touch .stamp { touch-action: manipulation; }
+body.touch .ctRow { grid-template-columns: 40px 1fr; touch-action: manipulation; }
+body.touch .ctRow select, body.touch .ctRow b { min-height: 40px; box-sizing: border-box; }
+body.touch .ctRow b { display: flex; align-items: center; justify-content: center; }
+body.touch .ctBtns button, body.touch .ctBtns select, body.touch #ctAll button, body.touch #ctAll select { min-height: 40px; }
+/* The big list a touchscreen gets in place of the browser's drop-down (touchSetup) */
+#pickSheet { width: min(760px, 94vw); max-height: 90vh; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); overflow: hidden; }
+#pickSheet[open] { display: flex; flex-direction: column; }
+#pickSheet::backdrop { background: rgba(0, 0, 0, .6); }
+#pickSheet .pkHead { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+#pickSheet .pkHead b { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+#pickSheet .pkList { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 12px 14px; overflow: auto; touch-action: pan-y; }
+#pickSheet .pkList.long { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+#pickSheet .pkList .muted { grid-column: 1 / -1; }
+#pickSheet .pkList button { min-height: 46px; font-size: 14px; white-space: normal; overflow-wrap: anywhere; touch-action: manipulation; }
+#pickSheet .pkHead button { min-height: 40px; min-width: 84px; }
+#holdShift { display: none !important; }
+body.touch #holdShift { display: flex !important; }
 </style>
 </head>
 <body>
@@ -1176,10 +1253,14 @@ body.sfold #modVer { display: none; }
   <div class="sGroup" data-g="presets">
     <button id="pgPresets" class="sHead" data-p="presets" title="Presets: saved teams (characters, skins, assist types) that players load at character select with LB"><i>📋</i><span>Presets</span></button>
   </div>
+  <div class="sGroup" data-g="pads">
+    <button id="pgPads" class="sHead" data-p="pads" title="Controls: every player's buttons, with one-button specials and hypers"><i>🎮</i><span>Controls</span></button>
+  </div>
   <div class="sGroup" data-g="game">
     <button id="pgGame" class="sHead" data-p="game" title="Game settings: settings for the whole game (not per character)"><i>⚙</i><span>Game settings</span></button>
   </div>
   <div style="flex:1"></div>
+  <button id="holdShift" title="Hold Shift: while this is on, taps and clicks count as Shift-clicks (select several colours or layers, move a layer in the stage view)"><i>⇧</i><span>Hold Shift</span></button>
   <button id="guideBtn" title="The guide: how every part of the Party Edition and this editor works, with a search"><i>📖</i><span>Guide</span></button>
   <button id="aboutBtn" title="About the Party Edition: what it is and who made it"><i>ℹ</i><span>About &amp; credits</span></button>
   <button id="gameMute" hidden title="Mute or unmute the game (its music and sounds) while you work in the editor"><i>🔊</i><span>Game sound on</span></button>
@@ -1764,6 +1845,22 @@ body.sfold #modVer { display: none; }
         <h3 class="muH">Songs from the other games</h3>
         <div id="muColl"><div class="muEmpty">The collection's other games (X-Men: Children of the Atom, Marvel Super Heroes, X-Men vs. Street Fighter, Marvel Super Heroes vs. Street Fighter, Marvel vs. Capcom, The Punisher) have 170 songs. They're already in the game's music selector (LB / RB switch games) - nothing to do for that. Load them here to listen to them or save copies (Ogg files).
           <div style="margin-top:8px"><button id="muCollLoad">Load songs from the other games</button></div></div><div id="muCollBody"></div></div>
+      </div>
+    </section>
+    <section id="padsPage">
+      <div id="ctBar">
+        <b>Controls</b>
+        <span class="muted">Each player's buttons in the Party Edition. Changes are saved at once and work right away, also in a fight.</span>
+      </div>
+      <div id="ctBody">
+        <div id="ctStatus" class="muted"></div>
+        <div id="ctAll"><b>All six players</b>
+          <select id="ctAllApply" title="Give all six players their buttons from a preset"></select>
+          <button id="ctAllSave" title="Save the buttons of all six players as one preset">Save all six as a preset…</button></div>
+        <div id="ctCards"></div>
+        <h3 id="ctOwnHead">Your button presets</h3>
+        <div id="ctOwn"></div>
+        <p class="muted" style="max-width:900px"><b>Special</b> and <b>Hyper</b> do the whole move with one button. Hold a direction while you press to pick another move. These buttons belong to the player's seat, whatever controller sits there. If a player saves their own buttons in the game afterwards (on the Buttons page), those are used instead.</p>
       </div>
     </section>
     <section id="presetsPage">
@@ -2750,7 +2847,7 @@ const csClip = {
   set(kind, data) { try { localStorage.setItem("mvc2ed.clip." + kind, JSON.stringify(data)); } catch (e) { status("Couldn't copy: " + e.message, true); } },
 };
 // Page + character in the address (QoL review 2026-12-19): Back / Forward and bookmarks work
-const HASH_PAGES = ["sprite", "moves", "sounds", "art", "music", "stages", "presets", "game", "danger"];
+const HASH_PAGES = ["sprite", "moves", "sounds", "art", "music", "stages", "presets", "pads", "game", "danger"];
 function hashRead() {
   const m = /^#(?:([a-z]+)\/?)?([0-9a-fA-F]{1,2})?$/.exec(location.hash || "");
   if (!m) return { page: null, ch: NaN };
@@ -3121,7 +3218,7 @@ async function boot() {
   loadChar(CHARS.find(c => c.id === hs.ch && c.ok) || CHARS.find(c => c.ok)).then(() => {
     try {   // reopen on the page in the address, else the page used last
       const lp = hs.page || localStorage.getItem("partyPage");
-      if (["moves", "sounds", "art", "music", "stages", "presets", "game", "danger"].includes(lp)) setPage(lp);
+      if (["moves", "sounds", "art", "music", "stages", "presets", "pads", "game", "danger"].includes(lp)) setPage(lp);
     } catch (e) {}
     // ?light=lit|normal|height[&lava=1][&zoom=N] opens the light preview at once (handy for screenshots)
     const q = new URLSearchParams(location.search), lv = q.get("light");
@@ -6844,6 +6941,7 @@ function setPage(p) {
   $("app").classList.toggle("pg-art", p === "art");
   $("app").classList.toggle("pg-game", p === "game");
   $("app").classList.toggle("pg-presets", p === "presets");
+  $("app").classList.toggle("pg-pads", p === "pads");
   $("app").classList.toggle("pg-music", p === "music");
   $("app").classList.toggle("pg-lights", p === "lights");
   $("app").classList.toggle("pg-danger", p === "danger");
@@ -6857,6 +6955,7 @@ function setPage(p) {
   if (p === "music") { renderMusic(); return; }
   if (p === "game") { renderGameSettings(); return; }
   if (p === "presets") { renderPresets(); return; }
+  if (p === "pads") { $("ctStatus").textContent = ""; ctSig = ""; ctPresetsLoad().catch(() => {}).then(() => { $("ctCards").replaceChildren(); renderControls(); }); return; }
   // Right column title (and its folded rail) follow the page.
   const rt = p === "moves" ? "Move details & skins" : p === "sounds" || p === "art" ? "Skins" : "Colors & skins";
   if ($("rightTitle")) $("rightTitle").textContent = rt;
@@ -6878,6 +6977,224 @@ $("pgGame").onclick = e => { e.target.blur(); setPage("game"); };
 $("pgPresets").onclick = e => { e.target.blur(); psDoc = null; setPage("presets"); };
 $("pgLights").onclick = e => { e.target.blur(); setPage("lights"); };
 $("pgDanger").onclick = e => { e.target.blur(); setPage("danger"); };
+// ---------------------------------------------------------------- Touch and small screens (Steam Deck; user 2026-12-29)
+// body.touch = a touchscreen, or a screen the Deck's size (some Linux browsers don't report its touchscreen).
+//  - views written for a mouse (sprite view, resize edges, sheet view) get mouse events from a finger; two fingers = middle-drag (pan)
+//  - "Hold Shift": clicks, taps and drags count as Shift ones while it is on (select several, move a layer in the view)
+(function touchSetup() {
+  const on = () => document.body.classList.add("touch");
+  if (navigator.maxTouchPoints > 0 || (screen.width <= 1280 && screen.height <= 800)) on();
+  addEventListener("pointerdown", e => { if (e.pointerType === "touch") on(); }, true);
+  let shift = false;
+  $("holdShift").onclick = e => { e.currentTarget.blur(); shift = !shift; e.currentTarget.classList.toggle("on", shift); status(shift ? "Shift is held: taps select several, dragging in the stage view moves the selected layer" : "Shift is released"); };
+  for (const t of ["pointerdown", "pointermove", "pointerup", "mousedown", "mousemove", "mouseup", "click"])
+    addEventListener(t, e => { if (shift && !(e.target.closest && e.target.closest("#side"))) Object.defineProperty(e, "shiftKey", { get: () => true }); }, true);
+  const MOUSE = "#stage, .split, #imgPick", fingers = new Map();
+  let act = null;   // {el, button, id}
+  const send = (type, el, p, button) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: p.x, clientY: p.y, button: type === "mousemove" ? 0 : button, buttons: type === "mouseup" ? 0 : button === 1 ? 4 : 1 }));
+  const mid = () => { const a = [...fingers.values()]; return a.length > 1 ? { x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2 } : a[0]; };
+  addEventListener("pointerdown", e => {
+    if (e.pointerType !== "touch") return;
+    const el = act ? act.el : e.target.closest && e.target.closest(MOUSE);
+    if (!el || (act && !el.contains(e.target))) return;
+    e.preventDefault();   // (no second set of mouse events from the browser; the click still comes)
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (fingers.size === 1) { act = { el, button: 0 }; send("mousemove", el, mid(), 0); send("mousedown", el, mid(), 0); }
+    else if (fingers.size === 2 && act.button === 0) { send("mouseup", el, mid(), 0); act.button = 1; send("mousedown", el, mid(), 1); }
+  }, true);
+  addEventListener("pointermove", e => {
+    if (!act || !fingers.has(e.pointerId)) return;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    send("mousemove", act.el, mid(), act.button);
+  }, true);
+  const end = e => {
+    if (!act || !fingers.has(e.pointerId)) return;
+    const p = mid(); fingers.delete(e.pointerId);
+    if (act.button === 1 ? fingers.size === 1 : !fingers.size) send("mouseup", act.el, p, act.button);
+    if (!fingers.size) act = null;
+  };
+  addEventListener("pointerup", end, true); addEventListener("pointercancel", end, true);
+
+  // Drop-down lists (user 2026-12-29, on the Deck: small lists, a finger that slips a little on the trackpad closes them or
+  // picks the wrong line): a sheet of big buttons instead. A press may slip up to 30 px; the sheet only takes presses that
+  // began on it (a tap's own late click would land on it otherwise).
+  let from = null;   // {sel, x, y}: pressed, not released yet
+  const listOf = q => { const s = q.closest && (q.closest("select") || q.closest(".ctRow")?.querySelector("select")); return s && !s.disabled && !s.multiple && s.size < 2 ? s : null; };
+  addEventListener("pointerdown", e => {
+    const s = document.body.classList.contains("touch") && e.button === 0 && e.target instanceof Element ? listOf(e.target) : null;
+    from = s ? { sel: s, x: e.clientX, y: e.clientY } : null;
+  }, true);
+  addEventListener("mousedown", e => { if (document.body.classList.contains("touch") && e.button === 0 && e.target instanceof Element && listOf(e.target)) e.preventDefault(); }, true);
+  addEventListener("pointercancel", () => { from = null; }, true);
+  addEventListener("pointerup", e => {
+    const f = from; from = null;
+    if (f && Math.hypot(e.clientX - f.x, e.clientY - f.y) <= 30) openSheet(f.sel);
+  }, true);
+  function openSheet(sel) {
+    if (pickOpen()) return;
+    sel.focus({ preventScroll: true });
+    const d = document.createElement("dialog"); d.id = "pickSheet";
+    const head = document.createElement("div"), title = document.createElement("b"), no = document.createElement("button"), list = document.createElement("div");
+    head.className = "pkHead"; list.className = "pkList"; no.textContent = "Cancel";
+    const lab = sel.closest("label"), labText = lab ? [...lab.childNodes].filter(n => n !== sel && !(n.contains && n.contains(sel))).map(n => n.textContent).join(" ").trim() : "";
+    title.textContent = sel.getAttribute("aria-label") || (labText.length < 60 && labText) || (sel.title.length < 90 && sel.title) || "Choose";
+    head.append(title, no); d.append(head, list);
+    let down = null, cur = null, done = false;
+    const shut = () => { if (!done) { done = true; d.close(); d.remove(); sel.blur(); } };
+    const add = o => {
+      if (o.hidden || o.parentElement.hidden) return;
+      const b = document.createElement("button"); b.textContent = o.textContent.trim() || "(none)"; b.disabled = o.disabled || (o.parentElement.tagName === "OPTGROUP" && o.parentElement.disabled);
+      if (o.selected) { b.classList.add("on"); cur = b; }
+      b._take = () => { const other = !o.selected; if (other) o.selected = true; shut(); if (other) for (const k of ["input", "change"]) sel.dispatchEvent(new Event(k, { bubbles: true })); };
+      if (b.textContent.length > 24) list.classList.add("long");
+      list.append(b);
+    };
+    for (const q of sel.children) {
+      if (q.tagName === "OPTGROUP") { const g = document.createElement("div"); g.className = "muted"; g.textContent = q.label; list.append(g); [...q.children].forEach(add); }
+      else if (q.tagName === "OPTION") add(q);
+    }
+    no._take = shut;
+    const near = e => e.target instanceof Element ? e.target.closest("button") : null;
+    d.addEventListener("pointerdown", e => { down = { b: near(e), out: e.target === d, x: e.clientX, y: e.clientY }; });
+    d.addEventListener("pointercancel", () => { down = null; });
+    d.addEventListener("pointerup", e => {
+      const f = down; down = null; if (!f || Math.hypot(e.clientX - f.x, e.clientY - f.y) > 30) return;
+      if (f.b ? !f.b.disabled : f.out) { const go = f.b ? f.b._take : shut; setTimeout(go, 30); }   // (after this press's click: it must not reach the page below)
+    });
+    d.addEventListener("keydown", e => { e.stopPropagation(); if ((e.key === "Enter" || e.key === " ") && near(e)) { e.preventDefault(); near(e)._take(); } });
+    d.addEventListener("cancel", e => { e.preventDefault(); shut(); });
+    document.body.append(d); d.showModal(); (cur || no).focus({ preventScroll: true });
+    if (cur) cur.scrollIntoView({ block: "center" });
+  }
+})();
+function pickOpen() { return document.getElementById("pickSheet"); }
+
+// ---- Controls page (e178): each player's buttons, /api/controls (party.ini [buttons] P1..P6) ----
+// Row = the collection's 12 slots X A Y B RB RT LB LT Back Start R3 L3 -> action number (Back / Start stay menu buttons).
+const CT_SLOTS = [["X", 0, 0x8000], ["LB", 6, 0x100], ["A", 1, 0x4000], ["RB", 4, 0x200], ["Y", 2, 0x1000], ["LT", 7, 0x400], ["B", 3, 0x2000], ["RT", 5, 0x800], ["L3", 11, 2], ["R3", 10, 4]];
+const CT_ACTIONS = [[0, "Nothing"], [1, "LP"], [4, "LK"], [2, "HP"], [5, "HK"], [3, "A1 (assist 1)"], [6, "A2 (assist 2)"], [20, "Special"], [21, "Hyper"],
+  [12, "LP + HP"], [16, "LK + HK"], [9, "LP + LK"], [10, "HP + HK"], [11, "A1 + A2"], [13, "LP + A1"], [14, "HP + A1"], [15, "HP + LK"], [17, "LK + A2"], [18, "HK + A2"], [7, "LP + HP + A1"], [8, "LK + HK + A2"], [19, "LP + HP + LK"]];
+const CT_EASY = [1, 4, 2, 5, 3, 6, 20, 21, 0, 0, 0, 0], CT_COLS = ["#ff00ff", "#66ccff", "#26e626", "#ff8c00", "#9940ff", "#ffe600"];
+const CT_BUILTIN = [{ name: "One-button moves", rows: [CT_EASY] }, { name: "Collection default", rows: [[1, 4, 2, 5, 6, 12, 3, 16, 0, 0, 0, 0]] }];
+let ctHold = 0;   // a press on the cards: they aren't redrawn until a moment after it (its click would be lost)
+addEventListener("pointerdown", e => { if (page === "pads" && $("ctBody").contains(e.target)) ctHold = Date.now() + 1500; }, true);
+for (const k of ["pointerup", "pointercancel"]) addEventListener(k, () => { if (ctHold) ctHold = Date.now() + 350; }, true);
+let ctBusy = false, ctSig = "", ctTimer = 0, ctPresets = [], ctNow = [];   // presets: {name, rows: [1 row] = one player | [6 rows] = all six}
+async function ctPresetsLoad() {
+  const r = await fetch("/api/control-presets"); if (!r.ok) throw new Error(r.status);
+  ctPresets = (await r.text()).split("\n").filter(Boolean).map(l => { const k = l.indexOf("|"); let n = l.slice(0, k); try { n = decodeURIComponent(n); } catch (e) {} return { name: n, rows: l.slice(k + 1).split(";").map(x => x.split(",").map(Number)) }; });
+  ctPresetsShow();
+}
+async function ctPresetsSave(list, msg) {
+  try {
+    const r = await fetch("/api/control-presets", { method: "POST", headers: { "X-Party-Editor": "1" }, body: list.map(p => encodeURIComponent(p.name) + "|" + p.rows.map(x => x.join(",")).join(";")).join("\n") });
+    if (!r.ok) throw new Error(await r.text());
+    await ctPresetsLoad(); ctSay(msg);
+  } catch (e) { ctSay("Could not save the preset (" + e.message + ").", true); }
+  await renderControls(true);
+}
+const ctClean = r => r.map(v => v > 21 ? 0 : v), ctKind = p => p.rows.length > 1 ? "all six players" : "one player";
+async function ctPresetAdd(rows, def) {   // asks for the name; the same name again replaces that preset (asks)
+  const name = (await csAsk(rows.length > 1 ? "Name for this preset of all six players:" : "Name for this button preset:", def, { maxLength: 40 }) || "").trim();
+  if (!name) return;
+  const at = ctPresets.findIndex(p => p.name.toLowerCase() === name.toLowerCase() && p.rows.length === rows.length), list = ctPresets.slice();
+  if (at >= 0) { if (await csChoice(`"${list[at].name}" already exists. Replace it?`, [["yes", "Replace", "primary"], ["no", "Cancel"]]) !== "yes") return; list[at] = { name, rows }; }
+  else list.push({ name, rows });
+  await ctPresetsSave(list, `Saved the preset "${name}".`);
+}
+function ctPresetsShow() {
+  const all = $("ctAllApply"); all.replaceChildren(new Option("Apply a preset…", ""));
+  const group = (label, list) => { if (!list.length) return; const g = document.createElement("optgroup"); g.label = label; for (const p of list) { const o = new Option(p.name); o._p = p; g.append(o); } all.append(g); };
+  group("Presets for all six", ctPresets.filter(p => p.rows.length > 1));
+  group("The same buttons for everyone", [...ctPresets.filter(p => p.rows.length === 1), ...CT_BUILTIN]);
+  $("ctOwn").replaceChildren(...ctPresets.map((p, i) => {
+    const row = document.createElement("div"); row.className = "ctOwnRow";
+    const b = document.createElement("b"); b.textContent = p.name;
+    const k = document.createElement("span"); k.className = "muted"; k.textContent = ctKind(p);
+    const ren = document.createElement("button"); ren.textContent = "Rename";
+    ren.onclick = async () => {
+      const n = (await csAsk("New name:", p.name, { maxLength: 40 }) || "").trim(); if (!n || n === p.name) return;
+      if (ctPresets.some((q, j) => j !== i && q.name.toLowerCase() === n.toLowerCase() && q.rows.length === p.rows.length)) { ctSay(`There is already a preset called "${n}".`, true); return; }
+      await ctPresetsSave(ctPresets.map((q, j) => j === i ? { name: n, rows: q.rows } : q), `Renamed to "${n}".`);
+    };
+    const del = document.createElement("button"); del.textContent = "Delete";
+    del.onclick = async () => { if (await csChoice(`Delete the preset "${p.name}"? Players keep the buttons they have now.`, [["yes", "Delete", "danger"], ["no", "Cancel"]]) === "yes") await ctPresetsSave(ctPresets.filter((q, j) => j !== i), `Deleted "${p.name}".`); };
+    row.append(b, k, ren, del); return row;
+  }));
+  if (!ctPresets.length) { const n = document.createElement("div"); n.className = "muted"; n.textContent = "None yet. Set up a player's buttons and press \"Save as preset…\"."; $("ctOwn").append(n); }
+}
+async function ctApplyAll(p) { for (let q = 0; q < 6; q++) if (!await ctSave(q, p.rows[p.rows.length > 1 ? q : 0].join(","), `Applied "${p.name}" to all six players.`)) return; }
+$("ctAllApply").onchange = async e => { const p = e.target.selectedOptions[0]._p; e.target.value = ""; e.target.blur(); if (p) await ctApplyAll(p); };
+$("ctAllSave").onclick = () => { if (ctNow.length === 6) ctPresetAdd(ctNow.map(d => ctClean(d.row)), "My group"); };
+function ctSay(t, bad) { $("ctStatus").textContent = t; $("ctStatus").classList.toggle("bad", !!bad); }
+async function ctSave(p, val, msg) {
+  ctBusy = true; let ok = false;
+  try {
+    const r = await fetch("/api/controls/" + (p + 1) + "/" + val, { method: "POST", headers: { "X-Party-Editor": "1" } });
+    if (!r.ok) throw new Error(await r.text());
+    ctSay(msg); ok = true;
+  } catch (e) { ctSay("Could not save the buttons (" + e.message + ").", true); }
+  const at = document.activeElement?.getAttribute?.("aria-label");
+  ctBusy = false; await renderControls(true, p);   // (a new card: it holds the saved buttons)
+  if (at) for (const q of $("ctCards").querySelectorAll("select")) if (q.getAttribute("aria-label") === at) q.focus();
+  return ok;
+}
+function ctCard(p, d, live) {
+  const el = document.createElement("div"); el.className = "ctCard"; el.style.setProperty("--pc", CT_COLS[p]);
+  const h = document.createElement("h3"); h.textContent = "Player " + (p + 1);
+  const pad = document.createElement("div"); pad.className = "ctPad";
+  const from = d.from === "player" ? "Buttons set here." : d.from === "controller" ? "Using the buttons this controller saved in the game."
+    : live ? "Using the game's Controller Settings, tab P" + d.tab + "." : "Not set here. Uses the controller's own buttons or the game's Controller Settings.";
+  pad.textContent = (live ? (d.on ? d.pad || "Controller" : "No controller") + ". " : "") + from;
+  const rows = document.createElement("div"); rows.className = "ctRows";
+  for (const [name, slot, bit] of CT_SLOTS) {
+    const row = document.createElement("label"); row.className = "ctRow"; row.dataset.bit = bit;
+    const b = document.createElement("b"); b.textContent = name;
+    const sel = document.createElement("select"); sel.setAttribute("aria-label", "Player " + (p + 1) + ", " + name);
+    for (const [v, t] of CT_ACTIONS) sel.add(new Option(t, v));
+    if (!CT_ACTIONS.some(a => a[0] === d.row[slot])) sel.add(new Option("Other", d.row[slot]));
+    sel.value = String(d.row[slot]);
+    sel.onchange = () => { const r = ctClean(d.row); r[slot] = +sel.value; ctSave(p, r.join(","), `Saved: player ${p + 1}, ${name} = ${sel.selectedOptions[0].text}.`); };
+    row.append(b, sel); rows.append(row);
+  }
+  const btns = document.createElement("div"); btns.className = "ctBtns";
+  const add = (t, title, fn) => { const b = document.createElement("button"); b.textContent = t; b.title = title; b.onclick = fn; btns.append(b); return b; };
+  const ap = document.createElement("select"); ap.title = "Give this player the buttons of a preset"; ap.setAttribute("aria-label", "Preset for player " + (p + 1));
+  ap.add(new Option("Apply a preset…", ""));
+  for (const q of [...ctPresets.filter(x => x.rows.length === 1), ...CT_BUILTIN]) { const o = new Option(q.name); o._p = q; ap.add(o); }
+  ap.onchange = () => { const q = ap.selectedOptions[0]._p; if (q) ctSave(p, q.rows[0].join(","), `Applied "${q.name}" to player ${p + 1}.`); };
+  btns.append(ap);
+  add("Save as preset…", "Save this player's buttons under a name, to give them to any player later", () => ctPresetAdd([ctClean(d.row)], "My buttons"));
+  add("Copy to all", "Give all six players these buttons (asks first)", async () => {
+    if (await csChoice(`Give all six players the buttons of player ${p + 1}?`, [["yes", "Copy to all", "primary"], ["no", "Cancel"]]) !== "yes") return;
+    const v = ctClean(d.row).join(",");
+    for (let q = 0; q < 6; q++) if (!await ctSave(q, v, "Saved for all six players.")) return;
+  });
+  add("Use the game's settings", "Forget these buttons and follow the game's own Controller Settings again", () => ctSave(p, "game", `Player ${p + 1} follows the game's Controller Settings again.`)).disabled = d.from === "game";
+  el.append(h, pad, rows, btns);
+  return el;
+}
+async function renderControls(force, only) {   // force: also while a list has the focus; only = that player's card has to be new, the others if they changed
+  clearTimeout(ctTimer);
+  if (page !== "pads") return;
+  if (!ctBusy && !document.hidden) {
+    try {
+      const r = await fetch("/api/controls"); if (!r.ok) throw new Error(r.status);
+      const j = await r.json(), cards = $("ctCards"), sigs = j.players.map(d => JSON.stringify([j.live, d.on, d.pad, d.from, d.tab, d.row])), sig = sigs.join();
+      const inUse = pickOpen() || Date.now() < ctHold || (document.activeElement?.tagName === "SELECT" && cards.contains(document.activeElement));
+      if (cards.childElementCount !== j.players.length) { ctSig = sig; ctNow = j.players; cards.replaceChildren(...j.players.map((d, p) => ctCard(p, d, j.live))); cards._sigs = sigs; }
+      else if (force || (sig !== ctSig && !inUse)) {   // only the cards that changed: the page never jumps and the other cards keep their clicks
+        ctSig = sig; ctNow = j.players;
+        j.players.forEach((d, p) => { if (sigs[p] !== cards._sigs[p] || (force && (only == null || only === p))) cards.children[p].replaceWith(ctCard(p, d, j.live)); });
+        cards._sigs = sigs;
+      }
+      if (j.live) j.players.forEach((d, p) => $("ctCards").children[p].querySelectorAll(".ctRow").forEach(q => q.classList.toggle("held", !!(d.held & q.dataset.bit))));
+      if (!$("ctStatus").textContent || $("ctStatus").classList.contains("bad")) ctSay(j.live ? "Press a button on a controller: it lights up at its player." : "The game isn't running. It uses these buttons the next time it starts.");
+    } catch (e) { ctSay("The controls can't be read right now. Is the game (or the offline editor) still running?", true); }
+  }
+  clearTimeout(ctTimer); ctTimer = setTimeout(() => renderControls(), 250);
+}
+$("pgPads").onclick = e => { e.target.blur(); setPage("pads"); };
 // ---- Danger Room page (TheSplitScreenGuy 2026-12-10) ----
 // Edits the "cycle" block of the Danger Room stage (custom stage "danger-room"): {home, stages, seconds, random, fade}.
 const DR_ID = "danger-room";
@@ -10547,7 +10864,8 @@ addEventListener("resize", () => { if (wiz && $("wizModal").classList.contains("
 // Drag the sprite view's left / right edge (column widths), its bottom edge or the animation list's top
 // edge (height split between the two). Double-click a handle for the default size. Sizes are remembered.
 (function setupSplits() {
-  const app = $("app"), DEF = { lw: 200, rw: 430, animH: 210, stW: 156 };
+  const small = innerHeight <= 800 || innerWidth <= 1366;   // (Steam Deck: the sprite view keeps a usable size)
+  const app = $("app"), DEF = small ? { lw: 170, rw: 380, animH: 130, stW: 156 } : { lw: 200, rw: 430, animH: 210, stW: 156 };
   let size = {};
   try { size = JSON.parse(localStorage.getItem("mvc2ed.sizes") || "{}") || {}; } catch (e) {}
   const save = () => { try { localStorage.setItem("mvc2ed.sizes", JSON.stringify(size)); } catch (e) {} };
@@ -10636,7 +10954,7 @@ document.addEventListener("keydown", e => {
     }
     return;
   }
-  if (page === "game" || page === "presets" || page === "lights" || page === "danger" || page === "stages") return;   // global pages: no editor shortcuts (Tab / Space work as usual there)
+  if (page === "game" || page === "presets" || page === "pads" || page === "lights" || page === "danger" || page === "stages") return;   // global pages: no editor shortcuts (Tab / Space work as usual there)
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   // Selection keys (pixel edit).
   if (polyPts.length) {   // custom shape in progress
@@ -12044,7 +12362,7 @@ GUIDE_PARTS.push(...[
 <li>In the same window, open <b>General</b>. Under <b>Launch Options</b>, enter exactly: <code>WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command%</code></li>
 </ol>
 <p>Without the launch option the game starts without the mod. With another Proton version, controllers can be missing or show up twice.</p>
-<p>On the Deck, use the in-game editor (<kbd>F11</kbd>). The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
+<p>To open the editor on the Deck, start the game in <b>Desktop Mode</b>, open a web browser and go to <code>http://127.0.0.1:8765</code>. With a keyboard, <kbd>F11</kbd> in the game opens it too. The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
 
   { s: "Getting started", t: "Reinstalling, replacing stages and uninstalling", k: "update reinstall replace backup replaced folder uninstall remove keep content party_stages",
     b: `<p>You can run <b>MvC2PartySetup.exe</b> again at any time, for example to add a stage set you skipped the first time.</p>
@@ -12076,7 +12394,7 @@ GUIDE_PARTS.push(...[
 <li>The editor's address is <code>http://127.0.0.1:8765</code>. It only runs on your own PC.</li>
 </ul>` },
 
-  { s: "Getting started", t: "Finding your way around the editor", k: "layout menu sidebar left fold unfold backtick character list filter pages navigation mute game sound about credits",
+  { s: "Getting started", t: "Finding your way around the editor", k: "steam deck touch touchscreen small screen hold shift layout menu sidebar left fold unfold backtick character list filter pages navigation mute game sound about credits",
     b: `<p>The editor has a menu on the left and the page you picked in the middle.</p>
 <h4>The left menu</h4>
 <ul>
@@ -12084,12 +12402,20 @@ GUIDE_PARTS.push(...[
 <li><b>Music</b>: listen to the game's songs and add your own.</li>
 <li><b>Stages</b>: <b>Stage editor</b> (your custom stages) and <b>Danger Room</b> (the stages the Danger Room switches between).</li>
 <li><b>Presets</b>: saved teams for character select.</li>
+<li><b>Controls</b>: every player's buttons, with presets you can name.</li>
 <li><b>Game settings</b>: settings for the whole mod.</li>
 </ul>
 <p>At the bottom: <b>About &amp; credits</b>, and, while the game runs, a <b>Game sound on</b> / <b>Game muted</b> button that mutes the game's music and sounds while you work. Without the game you see the <b>Offline</b> badge there instead.</p>
 <p>Press the <b>«</b> button at the top of the menu, or the <kbd>&#96;</kbd> key (left of <kbd>1</kbd>), to fold the menu down to icons and give the page more room. Press it again to unfold it. The editor remembers your choice.</p>
 <h4>The character list</h4>
 <p>On the Characters pages, a list of every character sits next to the menu. Type in <b>Filter characters</b> to find one quickly, then click it to open it on the current page.</p>
+<h4>Steam Deck and touchscreens</h4>
+<ul>
+<li>On a screen the size of the Deck's, the editor makes its panels smaller so the picture you work on stays big. Press <b>«</b> to fold the menu for even more room. In the Stage editor, the <b>⛶</b> button hides everything around the stage. In the Sprite editor, the small arrows beside <b>Frames</b> and the animation list fold them away, and both hide while <b>Edit pixels</b> is on (use <b>◀ ▶</b> to change frames).</li>
+<li>On a touchscreen, buttons and tick boxes are bigger. Drag with one finger to draw or move things. In the sprite view, drag with two fingers to move the view.</li>
+<li><b>Hold Shift</b> (left menu, touchscreens only) stands in for the <kbd>Shift</kbd> key. While it is on, taps select several colours or layers, and dragging in the stage view moves the selected layer. Tap it again to turn it off.</li>
+<li>To type in Desktop Mode, press the <b>Steam</b> button and <b>X</b> together to open the Deck's keyboard.</li>
+</ul>
 <h4>Tips everywhere</h4>
 <p>Almost every button and setting has a tooltip: rest the mouse on it for a short explanation.</p>` },
 
@@ -12117,9 +12443,20 @@ GUIDE_PARTS.push(...[
 <li><b>Screens</b> (Simultaneous): <b>1 Monitor</b> (split screen) or <b>2 Monitors</b>.</li>
 <li><b>CPU Opponents</b>: <b>Player Picked</b> (a player picks the CPU fighters' characters and skins) or <b>Random</b>.</li>
 <li><b>Lives</b> (Hero Clash only): 1 to 5 lives.</li>
+<li><b>Ratio</b> (uneven teams: 1 vs 2, 1 vs 3, 2 vs 3): <b>Off</b>, or <b>Auto</b> to give the smaller team more health. See "Ratio" below.</li>
 </ul>
 <p>A greyed row has nothing to choose for the current setup. Each row shows a short help line for the value you're on.</p>
 <p>Next comes the <b>Controllers</b> screen, where every player joins with their own controller and takes a seat. Empty seats are played by the CPU. After that: character select, the stage selector and the music selector, then the fight.</p>` },
+
+  { s: "Playing the Party Edition", t: "Ratio: more health for the smaller team", k: "ratio uneven handicap health 1 vs 2 1 vs 3 2 vs 3 fair balance team x2 x3 x1.5",
+    b: `<p>One hero against a team of three usually loses. Set <b>Ratio</b> to <b>Auto</b> in the Versus Settings and the smaller team's health is worth more:</p>
+<ul>
+<li><b>1 vs 2</b>: the lone hero has 2 times the health.</li>
+<li><b>1 vs 3</b>: the lone hero has 3 times the health.</li>
+<li><b>2 vs 3</b>: each hero of the smaller team has 1.5 times the health.</li>
+</ul>
+<p>The health bar looks the same, it just goes down more slowly. A small <b>HEALTH x3</b> tag under the bar shows it is on; in Team Play the <b>x3</b> is on the player cards. If time runs out, the extra health counts too.</p>
+<p>The row only shows up for uneven teams with Match on <b>Tag Team</b> or <b>Team Play</b>, and starts on <b>Off</b>. It works in Training as well.</p>` },
 
   { s: "Playing the Party Edition", t: "Hero Clash: everyone against everyone", k: "hero clash free for all ffa six 6 camera zoom lives respawn facing right stick panel",
     b: `<p><b>Hero Clash</b> is a free-for-all: up to six heroes on one stage, everyone fighting everyone. Pick <b>Players: Hero Clash</b> in the Versus Settings.</p>
@@ -12232,7 +12569,7 @@ GUIDE_PARTS.push(...[
 <h4>Music</h4>
 <p>Next comes <b>SELECT MUSIC</b>: <b>STAGE DEFAULT</b>, the random choices, or any single song. <kbd>LB</kbd> / <kbd>RB</kbd> switch between the games' songs. See the <b>Music</b> section.</p>` },
 
-  { s: "Playing the Party Edition", t: "Your own buttons and the results screen", k: "buttons controls remap button layout pause start select back view controllers results wins tally winner crown rematch",
+  { s: "Playing the Party Edition", t: "Your own buttons and the results screen", k: "buttons controls preset scheme remap button layout one-button special hyper easy simple pause start select back view controllers results wins tally winner crown rematch",
     b: `<h4>Your own buttons</h4>
 <p>Every player can set up their own buttons. The layout stays with <b>their controller</b>, whatever seat it's on next time.</p>
 <ul>
@@ -12242,9 +12579,27 @@ GUIDE_PARTS.push(...[
 <p>On the Buttons page:</p>
 <ol>
 <li><b>Up</b> / <b>Down</b> picks a button.</li>
-<li><b>Left</b> / <b>Right</b> changes what it does: LP, LK, HP, HK, A1, A2 or a combination.</li>
+<li><b>Left</b> / <b>Right</b> changes what it does: LP, LK, HP, HK, A1, A2, <b>Special</b>, <b>Hyper</b> or a combination.</li>
 <li><b>Start</b> saves, <b>B</b> cancels, <b>Y</b> drops this controller's own buttons, so it follows the game's own Controller Settings again.</li>
 </ol>
+<h4>Buttons in the editor</h4>
+<p><b>Controls</b> (left menu) shows all six players side by side. Pick what each button does; every change is saved at once and works right away, even in a fight.</p>
+<ul>
+<li>Press a button on a controller and it lights up at its player, so you can see who is who.</li>
+<li><b>Apply a preset</b> gives that player a ready set of buttons. <b>One-button moves</b> is built in: LB does specials, LT does hypers, RB and RT call assists.</li>
+<li><b>Save as preset…</b> keeps a player's buttons under a name, so you can give them to any player later.</li>
+<li><b>All six players</b> (at the top) saves everybody's buttons as one preset, and applies one to the whole group at once. <b>Your button presets</b> at the bottom is where you rename or delete them.</li>
+<li><b>Copy to all</b> gives all six players the same buttons. <b>Use the game's settings</b> undoes a player's buttons.</li>
+<li>These belong to the player's seat, whatever controller sits there. If that player saves other buttons in the game later, the newer ones are used.</li>
+</ul>
+<h4>One-button specials and hypers</h4>
+<p>Set a button to <b>Special</b> or <b>Hyper</b> and it does the whole move for you. It works for all six players in every match type.</p>
+<ul>
+<li>Hold a direction while you press it to pick another move: forward, back, down, up, or no direction. Forward means toward where your hero is facing.</li>
+<li>The moves are the same ones the collection uses for its own one-button controls. A hyper still needs meter.</li>
+<li>Charge moves take about a second, because the button holds the charge for you. Keep it held to mash moves like Chun-Li's kicks.</li>
+<li>You can set them on the Buttons page, on the editor's <b>Controls</b> page, or in the game's own <b>Controller Settings</b> (Special Move and Hyper Combo).</li>
+</ul>
 <h4>Results screen: who's winning</h4>
 <p>After every Versus game the results window shows a card for each player, and each CPU fighter, with their wins so far.</p>
 <ul>
@@ -14928,7 +15283,7 @@ function guideOpen() {
   d.querySelector(".gSearch").focus();
 }
 // F1: the guide, at the article about the page you are on (QoL review 2026-12-19)
-const GUIDE_FOR_PAGE = { sprite: "skins", moves: "hit boxes", sounds: "sounds", art: "character art", presets: "presets", music: "music", danger: "danger room", stages: "stage editor", game: "game settings" };
+const GUIDE_FOR_PAGE = { sprite: "skins", moves: "hit boxes", sounds: "sounds", art: "character art", presets: "presets", music: "music", danger: "danger room", stages: "stage editor", pads: "buttons", game: "game settings" };
 document.addEventListener("keydown", e => {
   if (e.key !== "F1") return;
   e.preventDefault();

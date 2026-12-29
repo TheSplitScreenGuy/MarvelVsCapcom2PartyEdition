@@ -31,8 +31,8 @@
 #include "menuovl.h"
 #include "testkeys.h"
 #include "game.h"
-#include "input.h"
 #endif
+#include "input.h"          // (offline: PlayerLayout / ControlsJson only, offline_stubs.cpp)
 #include "platdefaults.h"   // (also in the offline editor: header only)
 #include "drshared.h"       // Danger Room presets / stage filters (header only too)
 #include <algorithm>
@@ -1101,6 +1101,32 @@ void HandleDrPresets(SOCKET c, const std::string& headers, const std::string& bo
 }
 
 // ---- Presets version: "<last write (FILETIME)>-<size>" of party_presets.json, "0" = no file
+// Controls page: 12 comma-separated actions 0..21.
+bool ParseButtons(const std::string& v, uint32_t row[12]) {
+    if (v.empty() || v.size() > 40 || v.find_first_not_of("0123456789,") != std::string::npos) return false;
+    int n = 0;
+    for (size_t at = 0; at <= v.size(); n++) {
+        const size_t e = (std::min)(v.find(',', at), v.size());
+        const int a = e > at && e - at <= 2 ? atoi(v.substr(at, e - at).c_str()) : -1;
+        if (n >= 12 || a < 0 || a > 21) return false;
+        row[n] = uint32_t(a);
+        at = e + 1;
+    }
+    return n == 12;
+}
+bool ButtonPresetOk(const std::string& s) {   // <name>|<row> or <name>|<row>;<row>;... (six)
+    const size_t bar = s.find('|');
+    if (bar == std::string::npos || !bar || bar > 400) return false;
+    for (size_t i = 0; i < bar; i++) if (!isalnum(static_cast<unsigned char>(s[i])) && !strchr("%-_.!~*'()", s[i])) return false;
+    int n = 0;
+    uint32_t row[12];
+    for (size_t at = bar + 1; at <= s.size(); n++) {
+        const size_t e = (std::min)(s.find(';', at), s.size());
+        if (n >= 6 || !ParseButtons(s.substr(at, e - at), row)) return false;
+        at = e + 1;
+    }
+    return n == 1 || n == 6;
+}
 std::string PresetsVersion() {
     WIN32_FILE_ATTRIBUTE_DATA fa{};
     if (!GetFileAttributesExW((GameDir() + L"\\party_presets.json").c_str(), GetFileExInfoStandard, &fa)) return "0";
@@ -1614,6 +1640,59 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
         bool ok = WritePrivateProfileStringW(L"debug", wkey.c_str(), val == "auto" ? nullptr : val == "1" ? L"1" : L"0", ini.c_str()) != FALSE;
         Logf("editsrv: setting [debug] %s = %s%s", key.c_str(), val.c_str(), ok ? "" : " (party.ini not written)");
         ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
+        return;
+    }
+    // Controls page (e178): GET /api/controls -> {live, players:[{on, pad, held, from: player|controller|game, tab, row[12]}]};
+    // POST /api/controls/<1..6>/<12 actions, comma-separated | game> -> party.ini [buttons] P<n>; at once
+    if (get && path == "/api/controls") { ReplyText(c, 200, input::ControlsJson(), "application/json"); return; }
+    if (post && path.rfind("/api/controls/", 0) == 0) {
+        const std::string rest = path.substr(strlen("/api/controls/"));
+        const int seat = rest.size() > 2 && rest[0] >= '1' && rest[0] <= '6' && rest[1] == '/' ? rest[0] - '1' : -1;
+        const std::string v = seat >= 0 ? rest.substr(2) : "";
+        uint32_t row[12] = {};
+        const bool good = ParseButtons(v, row);
+        const bool reset = v == "game";
+        if (seat < 0 || !(reset || good)) { ReplyText(c, 400, "bad buttons", "text/plain"); return; }
+        const bool ok = input::SetPlayerLayout(seat, reset ? nullptr : row);
+        ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
+        return;
+    }
+    // Button presets of that page: party.ini [buttonPresets] <n>=<name, URL-encoded>|<12 actions>[;<12 actions> x5] (one player's
+    // buttons, or all six). GET /api/control-presets -> one such value a line; POST the same = the whole list.
+    if (path == "/api/control-presets" && (get || post)) {
+        const std::wstring ini = GameDir() + L"\\party.ini";
+        if (get) {
+            std::vector<wchar_t> sec(65536);
+            const DWORD len = GetPrivateProfileSectionW(L"buttonPresets", sec.data(), DWORD(sec.size()), ini.c_str());
+            std::string out;
+            for (const wchar_t* s = sec.data(); len && *s; s += wcslen(s) + 1) {
+                const wchar_t* eq = wcschr(s, L'=');
+                if (!eq) continue;
+                std::string line;
+                for (const wchar_t* q = eq + 1; *q; q++) line += *q < 128 ? char(*q) : '?';
+                if (ButtonPresetOk(line)) out += line + "\n";
+            }
+            ReplyText(c, 200, out);
+            return;
+        }
+        std::wstring block;
+        int n = 0;
+        bool good = body.size() < 60000;
+        for (size_t at = 0; good && at < body.size();) {
+            const size_t e = (std::min)(body.find('\n', at), body.size());
+            const std::string line = body.substr(at, e - at);
+            at = e + 1;
+            if (line.empty()) continue;
+            if (++n > 100 || !ButtonPresetOk(line)) { good = false; break; }
+            block += std::to_wstring(n) + L"=" + std::wstring(line.begin(), line.end());
+            block.push_back(0);
+        }
+        if (!good) { ReplyText(c, 400, "bad preset list"); return; }
+        block.push_back(0);
+        const bool ok = (n ? WritePrivateProfileSectionW(L"buttonPresets", block.c_str(), ini.c_str())
+                           : WritePrivateProfileStringW(L"buttonPresets", nullptr, nullptr, ini.c_str())) != FALSE;
+        Logf("editsrv: %d button presets saved%s", n, ok ? "" : " (party.ini not written)");
+        ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written");
         return;
     }
     // POST /api/settings/vanillaKey/<0..255> -> [keys] vanillaKey: the key that turns the visual extras off / on

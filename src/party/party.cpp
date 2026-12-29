@@ -28,6 +28,7 @@
 #include "cursor.h"
 #include "gfx.h"
 #include "input.h"
+#include "onebtn.h"
 #include "overlay.h"
 #include "vsel.h"
 #include "selui.h"
@@ -240,6 +241,7 @@ void StartInput() {
     stagesnd::SetLog(LogLine);
     artrep::SetLog(LogLine);
     simul::SetLog(LogLine);
+    onebtn::SetLog(LogLine);
     monitors::SetLog(LogLine);
     {
         // [simul] layout = side | stacked, fit = letterbox | stretch (split screen for Simultaneous).
@@ -491,6 +493,18 @@ void SetAssistType(int side, int slot, int type) {
 bool ArcadeOn();       // Party Edition Arcade (below, "Party Edition Arcade")
 bool ArcadePulse();    // ... its Start pulse after the launch
 bool ArcadeSelectNow();   // ... its character select is on screen
+namespace clash { bool OwnInput(); }   // the heroes get their own words (HeroInput)
+// One-button Special / Hyper (e178): the word of player p steering side `side`'s hero of pick slot `slot`.
+uint32_t OneButtonWord(int p, int side, int slot, uint32_t w) {
+    const int real = input::RealPlayer(p);
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        if (!st || slot < 0) return w;
+        return onebtn::Filter(real, st + game::kCharRecBase + (side + slot * 2) * game::kSideBlockStride, w, input::OneButton(p), g_frame);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return w;
+    }
+}
 // Party routing for one side. Returns false to leave the game's own input in place.
 bool PartyWord(int side, uint32_t* out) {
     const bool arcade = ArcadeOn();
@@ -514,6 +528,7 @@ bool PartyWord(int side, uint32_t* out) {
         // (in pick order) who does. That way a lobby with fewer than 6 players still works.
         int owner = ActingPlayer(side, t.pointSlot);
         w = input::Word(owner);
+        if (!clash::OwnInput()) w = OneButtonWord(owner, side, t.pointSlot, w);
         int mt = CurrentMatchType();
         // Classic: teammates wait to be tagged in; only the on-screen player acts (assists + tags).
         // Player Assists: teammates with a controller call their own (the on-screen player calls the rest, below) with LK / HK /
@@ -889,6 +904,28 @@ void DrawRematchCover() {
 // also each Danger Room song change) a "NOW PLAYING" panel slides in from the left under the health bars, holds
 // ~4 s with a little equalizer, then slides back out. Timed in MvC2 steps (pausing holds it; the overlay frame
 // itself goes stale and hides while paused). Setting: [music] songBanner (editor Game settings).
+// Ratio: a small "HEALTH x3" tag in the free row under the smaller team's life bars, while the fight runs.
+bool RatioTagNow() {
+    if (g_mode != Mode::Party || Online() || g_sessionVanilla || !selgame::RatioMatch() || selgame::HeroClash() || !InMatch()) return false;   // (Team Play: on the cards)
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        return st && Read<uint8_t>(st + 0x324E0) == 4;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void RatioTag() {
+    for (int s = 0; s < 2; s++) {
+        int num, den;
+        if (!selgame::HealthRatio(s, &num, &den)) continue;
+        const char* t = num % den ? "HEALTH x1.5" : num / den == 3 ? "HEALTH x3" : "HEALTH x2";
+        const float size = 36.f, w = menuovl::FontWidth(t, size) + 40.f, h = 46.f;
+        const float y = 138.f + (selgame::VersusSize(selgame::VersusMode(), s) - 1) * 50.f, x = s ? 1920.f - 66.f - w : 66.f, sl = s ? -12.f : 12.f;
+        const float body[8] = {x + sl, y, x + w + sl, y, x + w, y + h, x, y + h};
+        menuovl::Quad(body, 0xD0101420);
+        const float line[8] = {x + 3.f * sl / h, y + h - 3, x + w + 3.f * sl / h, y + h - 3, x + w, y + h, x, y + h};
+        menuovl::Quad(line, 0xFFFFC040);
+        menuovl::FontText(x + 20.f + sl / 2, y + 3, t, size, 0xFFFFE090, 0, true);
+    }
+}
 void DrawSongBanner() {
     static uint32_t seen = 0, pending = 0;
     static int step = -1;            // steps into the banner (-1 = none)
@@ -907,14 +944,16 @@ void DrawSongBanner() {
     }
     pending = music::SongBanner() ? pending : 0;
     const bool busy = g_rematchCover || assign::IsOpen() || assign::ButtonsOpen();
+    const bool tag = !busy && RatioTagNow();
     if (step < 0 || busy || name.empty()) {
+        if (tag) { menuovl::Begin(); RatioTag(); menuovl::End(); drew = true; return; }
         if (drew && !busy) { menuovl::Hide(); drew = false; }
         if (busy && step >= 0) step = -1;
         return;
     }
     constexpr int kIn = 22, kHold = 260, kOut = 20;   // steps (60 per second)
     const int s = step++;
-    if (s >= kIn + kHold + kOut) { step = -1; menuovl::Hide(); drew = false; return; }
+    if (s >= kIn + kHold + kOut) { step = -1; if (!tag) { menuovl::Hide(); drew = false; } return; }
     auto ease = [](float u) { u = u < 0 ? 0 : u > 1 ? 1 : u; return 1.f - (1.f - u) * (1.f - u) * (1.f - u); };
     // Tab colour as the music selector's chips: MvC2 blue, the collection's games orange, custom green.
     const uint32_t accent = game == music::kGameCustom ? 0xFF40C070 : game == 0 ? 0xFF4C8CFF : 0xFFFF9040;
@@ -980,6 +1019,7 @@ void DrawSongBanner() {
             menuovl::Rect(ex + k * 7.f, eb - 18.f * v, ex + k * 7.f + 4.f, eb, ta | (accent & 0x00FFFFFF));
         }
     }
+    if (tag) RatioTag();
     menuovl::End();
     drew = true;
 }
@@ -1128,6 +1168,10 @@ void SimStep() {
     KillFillers();
 }
 uint32_t SimWord(int p) { return input::Connected(p) ? input::Word(p) : 0; }
+uint32_t SimFilter(int p, int side, uint32_t w) {   // (that match is the live one now)
+    if (!input::Connected(p) || !InMatch()) return w;
+    return OneButtonWord(p, side, ReadTeam(side).pointSlot, w);
+}
 bool SimConnected(int p) { return input::Connected(p); }
 bool g_simLaunched = false;   // this fight was already split for Match Type Simultaneous
 
@@ -2958,7 +3002,7 @@ void HeroInput() {
             }
             // The pad word (as the collection's cur[]) -> the game's word, as FUN_140048630 converts it:
             // 12 (mask, bits) u32 pairs at 0x140A4F780 (e.g. LP 0x8000 -> 0x0200, right 0x20 -> 0x0400).
-            uint32_t pad = input::Word(pl);
+            uint32_t pad = onebtn::Filter(pl, r, input::Word(pl), input::OneButton(pl), g_frame);   // (one-button moves)
             const auto* tbl = reinterpret_cast<const uint32_t*>(0x140A4F780);
             uint32_t conv = 0;
             for (int k = 0; k < 12; k++) if (pad & tbl[k * 2]) conv |= tbl[k * 2 + 1];
@@ -2999,6 +3043,7 @@ void CamUpdate() {
 constexpr uintptr_t kHitPass = 0x1406219A0;
 const uintptr_t kHitPassCalls[2] = {0x14062182F, 0x140621839};
 bool g_ffa = false;   // Hero Clash: free-for-all hits
+bool OwnInput() { return g_ffa && g_pointFix; }
 void HitPassFfa(uintptr_t st) {
     using Fn = void (*)(int);
     auto* cnt = reinterpret_cast<int8_t*>(st + 0x2F4C8);
@@ -3079,8 +3124,64 @@ bool JudgeLives(uintptr_t st, uintptr_t tbl) {
     for (int i = 0; i < 6; i++) *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = hp[i];
     return true;
 }
+// Ratio (selgame "Ratio", 2026-12-29; as Capcom vs. SNK's ratios): in an uneven Tag Team or Team Play match the smaller team's health is worth
+// more. The bar and the game's 144 stay as they are; damage to that team is divided instead, where the game takes it off,
+// so a killing blow is judged right. Every way to lose health goes through two functions:
+//   FUN_140639EE0(rec, damage) -> the damage a hit really does (2 calls: 0x140639E53 blocked hits / throws, 0x14063B0B0 hits)
+//   FUN_14063CF60(rec, -damage) = scripted damage (2 calls: 0x14063CAAA, 0x14063CB42)
+// The parts lost by dividing are carried over to the next hit, so many small hits add up right. At time over the judge
+// compares health x ratio.
+bool RatioNow() { return g_mode == Mode::Party && !Online() && !g_sessionVanilla && selgame::RatioMatch(); }
+int g_ratioCarry[6] = {}, g_ratioLogged = 0;
+int RatioScale(uintptr_t rec, int dmg) {
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    int num, den;
+    if (dmg <= 0 || !st || !RatioNow() || !selgame::HealthRatio(Read<uint8_t>(rec + game::kCharSide) & 1, &num, &den)) return dmg;
+    const uintptr_t k = (rec - st - game::kCharRecBase) / game::kSideBlockStride;
+    if (k >= 6) return dmg;
+    const int all = dmg * den + g_ratioCarry[k];
+    g_ratioCarry[k] = all % num;
+    if (g_ratioLogged < 60) { g_ratioLogged++; Log("ratio: rec%d damage %d -> %d (health %d)", (int)k, dmg, all / num, Read<uint16_t>(rec + game::kCharHealth)); }
+    return all / num;
+}
+constexpr uintptr_t kDmgAmount = 0x140639EE0, kDmgScripted = 0x14063CF60;
+const uintptr_t kDmgBlocked[1] = {0x140639E53}, kDmgHit[1] = {0x14063B0B0}, kDmgScriptCalls[2] = {0x14063CAAA, 0x14063CB42};
+uint32_t RatioHit(uintptr_t rec, uint32_t dmg) {
+    const int d = reinterpret_cast<uint32_t (*)(uintptr_t, uint32_t)>(kDmgAmount)(rec, dmg) & 0xFFFF;
+    return uint32_t(RatioScale(rec, int16_t(d)));
+}
+// This one has already taken the full damage off the red health: the part not done goes back (never under the health left).
+uint32_t RatioBlocked(uintptr_t rec, uint32_t dmg) {
+    const int d = int16_t(reinterpret_cast<uint32_t (*)(uintptr_t, uint32_t)>(kDmgAmount)(rec, dmg) & 0xFFFF);
+    const int out = RatioScale(rec, d);
+    if (out < d) {
+        auto* red = reinterpret_cast<int16_t*>(rec + game::kCharRedHealth);
+        const int left = Read<uint16_t>(rec + game::kCharHealth) - out;
+        *red = int16_t((std::min)(144, (std::max)(*red + d - out, left)));
+    }
+    return uint32_t(out);
+}
+void RatioScripted(uintptr_t rec, uint32_t minus) {
+    const int d = -int16_t(minus & 0xFFFF);
+    reinterpret_cast<void (*)(uintptr_t, uint32_t)>(kDmgScripted)(rec, uint32_t(-RatioScale(rec, d)) & 0xFFFF);
+}
+bool JudgeRatio(uintptr_t tbl) {
+    if (!RatioNow()) return false;
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    if (!st) return false;
+    uint16_t hp[6];
+    for (int i = 0; i < 6; i++) {
+        auto* h = reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth);
+        hp[i] = *h;
+        *h = uint16_t(hp[i] * selgame::VersusSize(selgame::VersusMode(), (i & 1) ^ 1));   // health x the other team's size
+    }
+    reinterpret_cast<void (*)(uintptr_t)>(kJudge)(tbl);
+    for (int i = 0; i < 6; i++) *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = hp[i];
+    return true;
+}
 void Judge(uintptr_t tbl) {
     using Fn = void (*)(uintptr_t);
+    if (JudgeRatio(tbl)) return;
     uintptr_t st = g_ffa && g_pointFix ? Read<uintptr_t>(game::kStatePtr) : 0;
     if (JudgeLives(st, tbl)) return;
     int fake = -1;
@@ -3208,6 +3309,34 @@ bool InstallCamHook() {
     Log("camera hook: camera update redirected (a breaking floor's fall in a regular match)");
     return true;
 }
+void InstallJudge() {
+    auto* slot = reinterpret_cast<uintptr_t*>(kJudgeSlot);
+    if (*slot == reinterpret_cast<uintptr_t>(&Judge)) return;
+    if (*slot != kJudge) { Log("clash: round judge slot unexpected (%llX), not replaced", (unsigned long long)*slot); return; }
+    DWORD old;
+    VirtualProtect(slot, 8, PAGE_READWRITE, &old);
+    *slot = reinterpret_cast<uintptr_t>(&Judge);
+    VirtualProtect(slot, 8, old, &old);
+}
+// Ratio: the four damage calls and the round judge (once, at the first launch with Ratio on).
+void InstallRatio() {
+    static bool tried = false;
+    if (tried) return;
+    tried = true;
+    if (!CheckCalls(kDmgBlocked, 1, kDmgAmount) || !CheckCalls(kDmgHit, 1, kDmgAmount) || !CheckCalls(kDmgScriptCalls, 2, kDmgScripted)) {
+        Log("ratio: damage calls unexpected, no health ratio");
+        return;
+    }
+    uint8_t* page = nullptr;
+    for (uintptr_t a = 0x13FFC0000; a > 0x100000000 && !page; a -= 0x10000)
+        page = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(a), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!page) { Log("ratio: no stub page near the exe"); return; }
+    RedirectCalls(kDmgBlocked, 1, page, reinterpret_cast<void*>(&RatioBlocked));
+    RedirectCalls(kDmgHit, 1, page + 16, reinterpret_cast<void*>(&RatioHit));
+    RedirectCalls(kDmgScriptCalls, 2, page + 32, reinterpret_cast<void*>(&RatioScripted));
+    InstallJudge();
+    Log("ratio: damage calls and round judge hooked");
+}
 bool PatchFighterCalls() {
     if (g_callsPatched) return true;
     if (!CheckCalls(kFighterCalls, 5, kFighterFrame) || !CheckCalls(kRecallCalls, 2, kRecall) ||
@@ -3261,17 +3390,7 @@ bool PatchFighterCalls() {
     g_setActionOrig = reinterpret_cast<SetActionFn>(EntryDetour(kSetAction, kSetActionPrologue, sizeof(kSetActionPrologue),
                                                                 reinterpret_cast<void*>(&SetAction)));
     if (!g_setActionOrig) Log("clash: set-action 140635AD0 unexpected, leave-screen not blocked");
-    {
-        auto* slot = reinterpret_cast<uintptr_t*>(kJudgeSlot);
-        if (*slot == kJudge) {
-            DWORD old;
-            VirtualProtect(slot, 8, PAGE_READWRITE, &old);
-            *slot = reinterpret_cast<uintptr_t>(&Judge);
-            VirtualProtect(slot, 8, old, &old);
-        } else {
-            Log("clash: round judge slot unexpected (%llX), not replaced", (unsigned long long)*slot);
-        }
-    }
+    InstallJudge();
     // The fighter screen-edge checks (FUN_140624440 / 1406246E0 / 1406247F0) read the half-screen-width
     // constant DAT_14097D594 (320) directly: their 3 `MOVSS xmm, [rip+disp32]` loads are repointed at a
     // float of our own (page + 0x100): 320 normally, the stage half width in Hero Clash (whole stage usable).
@@ -3431,6 +3550,7 @@ void WatchMotion(int i, uint8_t ch) {
     const uint32_t w = input::Word(i), dirs = game::kUp | game::kDown | game::kLeft | game::kRight, now = w & dirs;
     const bool demon = ch == 0x04 || ch == 0x12 || ch == 0x1E || ch == 0x22 || ch == 0x23;   // Anakaris, Hayato, Akuma, Sakura, Dan
     if ((now && now != (was[i] & dirs)) || (demon && (w & ~was[i] & ~dirs))) g_motionAt[i] = g_frame;
+    if (onebtn::Playing(i, g_frame)) g_motionAt[i] = g_frame;   // (a one-button move is a motion as well)
     was[i] = w;
 }
 constexpr uint64_t kFaceHold = 90;   // 1.5 s
@@ -5157,6 +5277,13 @@ void DrawPanelInner() {
             selui::Text(x, y, s, px, c);
         };
         shadowText(tx, ty, tag, 5.f, 0xFFFFFFFF);
+        int num, den;
+        if (teams && RatioNow() && selgame::HealthRatio(pl & 1, &num, &den)) {   // Ratio: the smaller team's health is worth more
+            const char* rt = num % den ? "X1.5" : num / den == 3 ? "X3" : "X2";
+            const float rx = tx + 3 * 6 * 5.f * px2ndcX, rw = (strlen(rt) * 6 - 1) * 5.f * px2ndcX;
+            overlay::Quad(rx - 9 * px2ndcX, ty + 8 * px2ndcY, rx + rw + 9 * px2ndcX, ty - 43 * px2ndcY, 0xD8100818);   // dark plate: readable over any portrait
+            shadowText(rx, ty, rt, 5.f, 0xFFFFD040);
+        }
         // Lives (item 21): one pip per life the hero still has (the current one included), right of the tag;
         // spent lives stay as dark pips.
         const int lives = selgame::ClashLives(), livesNow = selgame::ClashLivesLeft(pl) + (hp > 0 ? 1 : 0);
@@ -5532,7 +5659,8 @@ void TallyPoll() {
             if (best >= 0 && !tie) win = 1u << best;
         } else {
             int sum[2] = {};
-            for (int r = 0; r < 6; r++) sum[r & 1] += hp[r];
+            // (Ratio: health x the other team's size, as clash::JudgeRatio)
+            for (int r = 0; r < 6; r++) sum[r & 1] += hp[r] * (clash::RatioNow() ? selgame::VersusSize(vm, (r & 1) ^ 1) : 1);
             for (int s = 0; s < 2; s++)
                 for (int k = 0; k < selgame::VersusSize(vm, s); k++) in |= 1u << (s + 2 * k);
             const int side = sum[0] == sum[1] ? -1 : sum[0] > sum[1] ? 0 : 1;
@@ -5867,7 +5995,8 @@ void OnStep() {
         simul::ArmPairs(0);
         clash::InstallInputHook();   // cells' CPU sides (SimulCpu)
         memset(clash::g_simulCpuLogged, 0, sizeof(clash::g_simulCpuLogged));
-        simul::SetSelectHooks(&SplitStep, &SelectContext, &SplitExtras);
+        simul::SetWordFilter(&SimFilter);
+    simul::SetSelectHooks(&SplitStep, &SelectContext, &SplitExtras);
         // Round flow: Single Hero plays a final match between the cells' winners; two matches with 2-3 heroes each that
         // end 1-1 play a deciding round (2026-12-24); three matches with 2-3 heroes: the majority wins.
         simul::SetFollowUpHook(selgame::Fighters() == 0 || pairs == 2 ? &StartFollowUp : nullptr);
@@ -5978,6 +6107,15 @@ void OnStep() {
         }
     }
 
+    {   // one line whenever the ratio goes on or off (launches, mode changes)
+        static bool was = false;
+        const bool now = clash::RatioNow();
+        if (now != was) { was = now; Log("ratio: %s", now ? "on" : "off"); }
+    }
+    if (clash::RatioNow()) {
+        clash::InstallRatio();
+        if (!InMatch()) { memset(clash::g_ratioCarry, 0, sizeof(clash::g_ratioCarry)); clash::g_ratioLogged = 0; }
+    }
     if (!Online() && clash::SeatedSides()) clash::InstallInputHook();   // a seated team is never the CPU's (SeatedSidesHuman)
 
     // Simultaneous select: update virtual cursors (players 3..6) before routing uses them.

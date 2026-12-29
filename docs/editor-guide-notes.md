@@ -551,6 +551,8 @@ Every player can set their own buttons, and they stay with **their controller** 
   screen, press **Select** too (Select + Start still leaves).
 - On the page: **Up / Down** picks a button, **Left / Right** changes what it does (LP, LK, HP, HK, A1, A2 or a
   combination). **Start** saves, **B** cancels, **Y** goes back to the game's own Controller Settings for that seat.
+- **Special** and **Hyper** (e178, 2026-12-29): one button does the whole move, for all six players. Hold a direction to pick another
+  move. Also taken from the game's own Controller Settings (Special Move / Hyper Combo).
 
 ## Lives in Hero Clash
 - In Versus (or Training) settings pick Players = Hero Clash, then the **Lives** row (1 to 5 lives).
@@ -949,3 +951,13 @@ View bar > Fireball: drag it over the preview to see special-move light. A dark 
 
 ## Jin's Blodia hypers: hold down (2026-12-27, in the guide)
 - Hero Clash + Team Brawl. Normal = near Jin (one regular screen wide, dense). Down held within ~0.6 s of the flash = from the screen's edge (most of a wide screen, spread out). Same damage per shell and same length. CPU: always normal.
+
+## Controls page and Steam Deck (2026-12-29, in the guide)
+- *Controls* (left menu): six players, ten buttons each, saved at once. *Apply a preset*, *Save as preset…*, *Copy to all*, *Use the game's settings*. Top row: one preset for all six players. Bottom: rename / delete presets.
+- Small screens: smaller side panels; *Edit pixels* hides the frames and animation list. Touch: bigger targets, two fingers move the sprite view, *Hold Shift* button.
+- Deck: start the game in Desktop Mode, open http://127.0.0.1:8765 in a browser.
+
+## Ratio (uneven Tag Team and Team Play matches, 2026-12-29)
+- Versus / Training Settings, last row, only for 1 vs 2, 1 vs 3, 2 vs 3 with Match = Tag Team or Team Play: **Off** (default) or **Auto**.
+- Auto: the smaller team's health is worth more: 1 vs 3 x3, 1 vs 2 x2, 2 vs 3 x1.5. The bar goes down more slowly; a HEALTH x3 tag shows under it (Team Play: X3 on the cards).
+- Time over compares health with the ratio counted in.

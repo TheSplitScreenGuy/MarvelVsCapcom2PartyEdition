@@ -38,6 +38,9 @@ void Stop();
 
 // Latest state for player 0..5 in MvC2 bit format (directions + LP/HP/LK/HK/A1/A2). 0 if no device.
 uint32_t Word(int player);
+// One-button actions held (the collection's layout actions 20 / 21): kOneSpecial | kOneHyper. Not part of Word (onebtn.h).
+constexpr uint32_t kOneSpecial = 0x01000000, kOneHyper = 0x02000000;
+uint32_t OneButton(int player);
 bool     Connected(int player);
 bool     StartPressed(int player);
 // Right thumbstick, vertical: -1 = pushed up, 1 = pushed down, 0 = centred (for scrolling menus).
@@ -56,6 +59,12 @@ uint32_t PadBits(int player, uint32_t padMask);
 bool OwnLayout(const char* key, uint32_t row[12]);      // false = none
 void LayoutFor(const char* key, uint32_t row[12]);      // the row the pad uses now (own, else its tab's)
 int  LayoutTab(const char* key);                        // the Controller Settings tab 0..3 its seat follows
+// The buttons of a player (seat 0..5) set on the editor's Controls page, party.ini [buttons] P1..P6: used by whatever controller
+// sits there, before the controller's own ones. The last save counts: SetOwnLayout forgets the row of the seat the pad is
+// on, and going back to the game's settings (nullptr) here also forgets the own row of the pad on that seat.
+bool PlayerLayout(int seat, uint32_t row[12]);
+bool SetPlayerLayout(int seat, const uint32_t* row);
+std::string ControlsJson();   // GET /api/controls
 void SetOwnLayout(const char* key, const uint32_t* row);   // nullptr = back to the tab; saved to party.ini
 // All-CPU Hero Clash (controllers screen, nobody on a seat): the pad `key` sits on player 1 for the select
 // (nullptr = none). SetDirectorLive(false) during the fight makes player 1 read as absent (a CPU hero).

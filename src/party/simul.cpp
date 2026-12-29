@@ -1535,6 +1535,7 @@ void CaptureCard(int m) {
     *reinterpret_cast<int*>(app + kCmdCount) = 0;
 }
 
+uint32_t (*g_wordFilter)(int player, int side, uint32_t w) = nullptr;
 void StepMatch(int i, uint32_t p1, uint32_t p2, StepWith step) {
     SwapIn(i);
     g_hiddenStep = (i != g_shown);
@@ -1547,6 +1548,7 @@ void StepMatch(int i, uint32_t p1, uint32_t p2, StepWith step) {
         m.cur[0] = Cur()[0]; m.cur[1] = Cur()[1];
         return;
     }
+    if (g_wordFilter) { p1 = g_wordFilter(2 * i, 0, p1); p2 = g_wordFilter(2 * i + 1, 1, p2); }
     if (g_pairs) { p1 = TagIn(i, 0, p1, g_frames); p2 = TagIn(i, 1, p2, g_frames); }
     Match& m = g_m[i];
     m.prev[0] = m.cur[0]; m.prev[1] = m.cur[1];
@@ -1946,6 +1948,7 @@ void Abort(const char* why) {
     StopSplit(why, g_live, false);
 }
 
+void SetWordFilter(uint32_t (*fn)(int, int, uint32_t)) { g_wordFilter = fn; }
 bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected)(int)) {
     bool inMatch = inMatchFn();
     auto keyDown = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0 || testkeys::Held(vk); };   // (or a test script's key)
