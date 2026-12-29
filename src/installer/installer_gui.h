@@ -72,7 +72,7 @@ struct Ui {
     }
     Rect BarRect() const { return {S(kPad), S(kBarY), S(kW - kPad), S(kBarY + 8)}; }
     Rect LogRect() const { return {S(kPad), S(kLogY), S(kW - kPad), S(kLogY + kLogH)}; }
-    Rect DlgRect() const { const int w = S(500), h = S(dialog == kDone ? 250 : 190); return {(W() - w) / 2, (H() - h) / 2, (W() + w) / 2, (H() + h) / 2}; }
+    Rect DlgRect() const { const int w = S(dialog == kDone ? 620 : 500), h = S(dialog == kDone ? 310 : 190); return {(W() - w) / 2, (H() - h) / 2, (W() + w) / 2, (H() + h) / 2}; }
     Rect DlgBtn(int id) const {
         const Rect d = DlgRect();
         const int bw = S(dialog == kAskSpace ? 150 : 120);
@@ -246,8 +246,8 @@ struct Ui {
             text = spaceText;
             yes = "Install anyway";
         } else {
-            title = "Installed. One more step in Steam";
-            text = "In Steam: right-click MARVEL vs. CAPCOM Fighting Collection > Properties > General > Launch Options, and enter (quotes included):";
+            title = "Installed. Two more steps in Steam";
+            text = "In Steam, right-click MARVEL vs. CAPCOM Fighting Collection > Properties, then:\n1. Compatibility: tick \"Force the use of a specific Steam Play compatibility tool\" and pick Proton Experimental.\n2. General > Launch Options: enter this (quotes included):";
         }
         cv.Text(F(1), title, d.l + S(20), d.t + S(16), dialog == kDone ? kBlue : kText);
         int y = d.t + S(46);

@@ -94,8 +94,10 @@ touched by an install.
 1. In Desktop Mode, copy `MvC2PartySetup-SteamDeck` to the Deck and make it runnable: right-click it > **Properties** >
    **Permissions** > tick **Is executable**.
 2. Double-click it, tick the parts you want and press **Install**. It installs the same files as the Windows installer.
-3. In Steam, right-click the game > **Properties** > **General** > **Launch Options** and enter exactly:
-   `WINEDLLOVERRIDES="dinput8=n,b" %command%`
+3. In Steam, right-click the game > **Properties** > **Compatibility**, tick **Force the use of a specific Steam Play
+   compatibility tool** and pick **Proton Experimental**.
+4. In the same window, open **General** and enter exactly this under **Launch Options**:
+   `WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command%`
 
 On the Deck, use the in-game editor (**F11**). The offline Party Editor (`party_editor.exe`) is for Windows only.
 

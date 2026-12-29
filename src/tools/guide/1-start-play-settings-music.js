@@ -39,15 +39,16 @@ GUIDE_PARTS.push(...[
 </ul>
 <p>Your skins, music and settings are never touched by an install.</p>` },
 
-  { s: "Getting started", t: "Installing on the Steam Deck", k: "steam deck linux install proton launch options dinput8 desktop mode executable konsole MvC2PartySetup-SteamDeck",
+  { s: "Getting started", t: "Installing on the Steam Deck", k: "steam deck linux install proton launch options dinput8 xinput1_3 experimental compatibility desktop mode executable konsole MvC2PartySetup-SteamDeck",
     b: `<p>The Steam Deck (or any Linux PC) has its own installer, <b>MvC2PartySetup-SteamDeck</b>. It installs the same files as the Windows one.</p>
 <ol>
 <li>Switch the Deck to <b>Desktop Mode</b> and copy the installer to it, for example into Downloads.</li>
 <li>Right-click it, choose <b>Properties</b>, then <b>Permissions</b>, and tick <b>Is executable</b>.</li>
 <li>Double-click it, tick the parts you want and press <b>Install</b>.</li>
-<li>In Steam, right-click the game and choose <b>Properties</b>, then <b>General</b>. Under <b>Launch Options</b>, enter exactly: <code>WINEDLLOVERRIDES="dinput8=n,b" %command%</code></li>
+<li>In Steam, right-click the game and choose <b>Properties</b>, then <b>Compatibility</b>. Tick <b>Force the use of a specific Steam Play compatibility tool</b> and pick <b>Proton Experimental</b>.</li>
+<li>In the same window, open <b>General</b>. Under <b>Launch Options</b>, enter exactly: <code>WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command%</code></li>
 </ol>
-<p>Without the launch option the game starts without the mod.</p>
+<p>Without the launch option the game starts without the mod. With another Proton version, controllers can be missing or show up twice.</p>
 <p>On the Deck, use the in-game editor (<kbd>F11</kbd>). The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
 
   { s: "Getting started", t: "Reinstalling, replacing stages and uninstalling", k: "update reinstall replace backup replaced folder uninstall remove keep content party_stages",

@@ -4,7 +4,7 @@
 // Built on Windows with Zig as one static x86_64 Linux program (musl): see makelinuxinstaller.ps1.
 // Differences from Windows: no desktop shortcut (party_editor.exe is Windows-only; the in-game editor, F11, works),
 // the game is found through Steam's Linux library folders (and SD cards under /run/media), and the end tells the
-// player the Steam launch option WINEDLLOVERRIDES="dinput8=n,b" %command% (Steam's config is never edited).
+// player to pick Proton Experimental and the Steam launch option WINEDLLOVERRIDES="xinput1_3=n,b;dinput8=n,b" %command% (Steam's config is never edited).
 #define MVC2_PORTABLE 1
 #define _FILE_OFFSET_BITS 64
 #include <dirent.h>
@@ -54,7 +54,7 @@ namespace {
 constexpr char kMagic[8] = {'M', 'V', 'C', '2', 'P', 'T', 'Y', '2'};
 constexpr char kExeName[] = "MarvelVsCapcomFightingCollection.exe";
 constexpr int kAppId = 2634890;
-constexpr char kLaunchOption[] = "WINEDLLOVERRIDES=\"dinput8=n,b\" %command%";
+constexpr char kLaunchOption[] = "WINEDLLOVERRIDES=\"xinput1_3=n,b;dinput8=n,b\" %command%";
 enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, kMshvsf = 6, kMvc = 7, kExamples = 8, kPalettes = 9, kTracks = 10, kMeta = 255 };
 
 struct Opt { int group; const char* title; const char* blurb; const char* flag; bool on; };
@@ -605,7 +605,9 @@ bool Install(const std::string& game) {
     if (replaced) Log("Replaced " + std::to_string(replaced) + " stages you had: your old copies are in party_stages/replaced/" + today + ".");
     Log("Done: " + std::to_string(files) + " files, " + std::to_string(stagesNew) + " stages added.");
     Log("");
-    Log("ONE MORE STEP in Steam: right-click MARVEL vs. CAPCOM Fighting Collection > Properties > General > Launch Options, and enter:");
+    Log("TWO MORE STEPS in Steam: right-click MARVEL vs. CAPCOM Fighting Collection > Properties, then:");
+    Log("1. Compatibility: tick \"Force the use of a specific Steam Play compatibility tool\" and pick Proton Experimental.");
+    Log("2. General > Launch Options: enter");
     Log(std::string("    ") + kLaunchOption);
     Log("(Type it exactly as shown, quotes included. It makes Proton load the mod.)");
     Log("Then start the game and pick \"Party Edition\" on the Select Game screen.");
