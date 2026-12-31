@@ -16,6 +16,7 @@
 #include "gfx.h"
 #include "fighter_ps.h"       // g_fighterPs: our direct-colour sprite shader (fxc, build.ps1)
 #include "fighter_pal_ps.h"   // g_fighterPalPs: our paletted sprite shader (the fighters)
+#include "fighter_boss_ps.h"  // g_fighterBossPs: the same with Boss Clash's armor
 #include "rim_vs.h"           // g_rimVs / g_rimPs: the screen-space rim pass (rim_pass.hlsl)
 #include "rim_ps.h"
 #include "rim_tint_ps.h"     // g_rimTintPs: the fighter tint (rim_pass.hlsl "tint")
@@ -221,11 +222,14 @@ constexpr uint32_t kSpritePalPs = 0x4AE8D037;   // paletted sprites (the fighter
 volatile LONG g_frameNo = 0;   // counted at Present
 ID3D11PixelShader* g_ourPs = nullptr;
 ID3D11PixelShader* g_ourPalPs = nullptr;
+ID3D11PixelShader* g_ourBossPs = nullptr;   // g_ourPalPs + the armor: only while it shows (much heavier, 2026-12-31)
+volatile ULONGLONG g_bossGlassUntil = 0;    // SetBossGlass
 ID3D11Buffer* g_cb = nullptr;
 // effect-colour rows of mixed tiles (SetFxRows -> fighter_ps.hlsl cbuffer PartyFx, slot b6): 32 x uint (low 16 bits)
 ID3D11Buffer* g_fxCb = nullptr;
 SRWLOCK g_fxLock = SRWLOCK_INIT;
 uint32_t g_fxRowsNow[32] = {};
+float g_bossNow[11] = {};      // SetBossGlass; behind the rows in the same buffer (feet px, texel px, armor, crack, grow, flash, armor colour; the time is added)
 volatile LONG g_fxVer = 0;
 LONG g_fxVerUp = -1;
 volatile LONG g_debug = 0;
@@ -233,7 +237,7 @@ std::unordered_map<void*, ID3D11PixelShader*> g_repl;   // game PS -> ours (null
 LONG g_swapped = 0;
 struct LightCb { float col[4]; float params[4]; };
 
-bool IsOurSprite(void* ps) { return ps && (ps == g_ourPs || ps == g_ourPalPs); }
+bool IsOurSprite(void* ps) { return ps && (ps == g_ourPs || ps == g_ourPalPs || ps == g_ourBossPs); }
 bool FxOn() { return g_enabled && g_active && g_ourPs && g_ourPalPs && !gpuab::Off(gpuab::kNoFighterFx); }
 ID3D11PixelShader* ReplacementFor(void* ps) {
     if (!ps) return nullptr;
@@ -852,11 +856,13 @@ void HotReload() {
         std::vector<char> src = ReadAll(p1);
         ID3DBlob* a = CompileSrc(src, "fighter_ps.hlsl", "main", "ps_5_0");
         ID3DBlob* b = CompileSrc(src, "fighter_ps.hlsl", "mainPal", "ps_5_0");
-        ID3D11PixelShader *pa = nullptr, *pb = nullptr;
-        if (a && b && SUCCEEDED(dev->CreatePixelShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &pa)) &&
+        ID3DBlob* d = CompileSrc(src, "fighter_ps.hlsl", "mainPalBoss", "ps_5_0");
+        ID3D11PixelShader *pa = nullptr, *pb = nullptr, *pd = nullptr;
+        if (a && b && d && SUCCEEDED(dev->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &pd)) && SUCCEEDED(dev->CreatePixelShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &pa)) &&
             SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &pb))) {
             g_ourPs = pa;
             g_ourPalPs = pb;
+            g_ourBossPs = pd;
             for (auto& kv : g_repl) {
                 uint32_t h = 0;
                 if (kv.second && EarlyCode(kv.first, nullptr, nullptr, &h)) kv.second = h == kSpritePs ? g_ourPs : g_ourPalPs;
@@ -865,6 +871,7 @@ void HotReload() {
         }
         if (a) a->Release();
         if (b) b->Release();
+        if (d) d->Release();
     }
     if (Changed(p2, lastRim)) {
         std::vector<char> src = ReadAll(p2);
@@ -949,17 +956,28 @@ Swap SwapIn(ID3D11DeviceContext* c) {
     if (!ours) { UnbindMask(c); g_cDrawOther++; return sw; }
     g_cDrawOurs++;
     sw.ps = static_cast<ID3D11PixelShader*>(s.ps);
+    if (ours == g_ourPalPs && g_ourBossPs && g_bossGlassUntil && GetTickCount64() < g_bossGlassUntil) ours = g_ourBossPs;
     c->PSSetShader(ours, nullptr, 0);
     g_cPsSet++;
     c->PSSetConstantBuffers(5, 1, &g_cb);
     if (g_fxCb) {
         if (g_fxVerUp != g_fxVer) {   // new effect-colour rows (atmos): upload once
-            uint32_t rows[32];
+            struct { uint32_t rows[32]; float boss[12]; } up = {};
+            uint32_t (&rows)[32] = up.rows;
+            float bn[11];
             AcquireSRWLockShared(&g_fxLock);
             memcpy(rows, g_fxRowsNow, sizeof(rows));
+            memcpy(bn, g_bossNow, sizeof(bn));
             g_fxVerUp = g_fxVer;
             ReleaseSRWLockShared(&g_fxLock);
-            c->UpdateSubresource(g_fxCb, 0, nullptr, rows, 0, 0);
+            up.boss[0] = g_gameVp.TopLeftX + (bn[0] * 0.5f + 0.5f) * g_gameVp.Width;
+            up.boss[1] = g_gameVp.TopLeftY + (0.5f - bn[1] * 0.5f) * g_gameVp.Height;
+            up.boss[2] = (std::max)(0.01f, bn[2] * 0.5f * g_gameVp.Width);
+            up.boss[3] = (std::max)(0.01f, bn[3] * 0.5f * g_gameVp.Height);
+            for (int k = 0; k < 4; k++) up.boss[4 + k] = bn[4 + k];
+            up.boss[8] = float(GetTickCount64() % 240000ull) / 1000.f;
+            for (int k = 0; k < 3; k++) up.boss[9 + k] = bn[8 + k];
+            c->UpdateSubresource(g_fxCb, 0, nullptr, &up, 0, 0);
         }
         c->PSSetConstantBuffers(6, 1, &g_fxCb);
     }
@@ -1543,6 +1561,7 @@ void HookGameDevice() {
     if (!g_ourPs) {
         HRESULT h1 = dev->CreatePixelShader(g_fighterPs, sizeof(g_fighterPs), nullptr, &g_ourPs);
         if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_fighterPalPs, sizeof(g_fighterPalPs), nullptr, &g_ourPalPs);
+        if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_fighterBossPs, sizeof(g_fighterBossPs), nullptr, &g_ourBossPs);
         if (SUCCEEDED(h1)) h1 = dev->CreateVertexShader(g_rimVs, sizeof(g_rimVs), nullptr, &g_rimVsObj);
         if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_rimPs, sizeof(g_rimPs), nullptr, &g_rimPsObj);
         if (SUCCEEDED(h1)) h1 = dev->CreatePixelShader(g_rimTintPs, sizeof(g_rimTintPs), nullptr, &g_tintPsObj);
@@ -1555,7 +1574,7 @@ void HookGameDevice() {
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         HRESULT h2 = dev->CreateBuffer(&bd, nullptr, &g_cb);
-        bd.ByteWidth = sizeof(g_fxRowsNow);
+        bd.ByteWidth = sizeof(g_fxRowsNow) + 12 * sizeof(float);
         if (SUCCEEDED(h2)) h2 = dev->CreateBuffer(&bd, nullptr, &g_fxCb);
         if (FAILED(h1) || FAILED(h2)) {
             Logf("shaderfx: our shader could not be created (0x%08lX / 0x%08lX)", h1, h2);
@@ -1748,6 +1767,13 @@ void OnPresent() {
 void SetFighterTint(float r, float g, float b, float amount, float glow) {
     g_tint[0] = r; g_tint[1] = g; g_tint[2] = b; g_tint[3] = amount; g_tint[4] = glow;
     g_tintTick = GetTickCount64();
+}
+void SetBossGlass(const float v[11]) {
+    AcquireSRWLockExclusive(&g_fxLock);
+    memcpy(g_bossNow, v, sizeof(g_bossNow));
+    InterlockedIncrement(&g_fxVer);   // (its clock moves every frame)
+    g_bossGlassUntil = v[4] > 0.f || v[7] > 0.f ? GetTickCount64() + 250 : 0;   // armor or flash to draw
+    ReleaseSRWLockExclusive(&g_fxLock);
 }
 void SetFxRows(const uint16_t* rows, int n) {
     uint32_t r[32] = {};

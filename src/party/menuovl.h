@@ -21,6 +21,8 @@ void RectH(float x0, float y0, float x1, float y1, uint32_t left, uint32_t right
 void RectV(float x0, float y0, float x1, float y1, uint32_t top, uint32_t bottom);
 void Frame(float x0, float y0, float x1, float y1, float t, uint32_t argb);   // outline, thickness t
 void Tri(float ax, float ay, float bx, float by, float cx, float cy, uint32_t argb);
+// The same with a colour per corner (the tournament's slanted gradients).
+void TriC(float ax, float ay, uint32_t ca, float bx, float by, uint32_t cb, float cx, float cy, uint32_t cc);
 // Convex quad, corners in order (clockwise or counter-clockwise).
 void Quad(const float* xy8, uint32_t argb);
 
@@ -46,6 +48,8 @@ float SpriteAspect(int id);
 // multiplied by argb.
 void SetImage(int slot, const uint32_t* rgba);
 void Image(int slot, float x0, float y0, float x1, float y1, uint32_t argb, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1);
+// A picture on a convex quad, a texture coordinate per corner (clockwise); what lies outside the picture (0..1) is cut off.
+void ImageQ(int slot, const float* xy8, const float* uv8, uint32_t argb);
 void End();
 void Hide();
 

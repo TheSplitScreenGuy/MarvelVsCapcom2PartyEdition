@@ -15,6 +15,8 @@ $fxc = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.18362.0\x64\fxc.exe'
 if ($LASTEXITCODE -ne 0) { throw "fighter shader compile failed ($LASTEXITCODE)" }
 & $fxc /nologo /T ps_5_0 /E mainPal /O3 /Vn g_fighterPalPs /Fh (Join-Path $src 'fighter_pal_ps.h') (Join-Path $src 'fighter_ps.hlsl') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "fighter palette shader compile failed ($LASTEXITCODE)" }
+& $fxc /nologo /T ps_5_0 /E mainPalBoss /O3 /Vn g_fighterBossPs /Fh (Join-Path $src 'fighter_boss_ps.h') (Join-Path $src 'fighter_ps.hlsl') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "fighter palette shader compile failed ($LASTEXITCODE)" }
 & $fxc /nologo /T vs_5_0 /E vs /O3 /Vn g_rimVs /Fh (Join-Path $src 'rim_vs.h') (Join-Path $src 'rim_pass.hlsl') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "rim pass VS compile failed ($LASTEXITCODE)" }
 & $fxc /nologo /T ps_5_0 /E ps /O3 /Vn g_rimPs /Fh (Join-Path $src 'rim_ps.h') (Join-Path $src 'rim_pass.hlsl') | Out-Null
@@ -27,7 +29,7 @@ if ($LASTEXITCODE -ne 0) { throw "normal height PS compile failed ($LASTEXITCODE
 if ($LASTEXITCODE -ne 0) { throw "normal light PS compile failed ($LASTEXITCODE)" }
 & $fxc /nologo /T ps_5_0 /E psSnow /O3 /Vn g_normalSPs /Fh (Join-Path $src 'normal_s_ps.h') (Join-Path $src 'normal_pass.hlsl') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "normal snow PS compile failed ($LASTEXITCODE)" }
-$cmd = "`"$vc`" >nul 2>nul && cd /d `"$src`" && cl /nologo /W4 /O2 /MT /LD /EHsc /std:c++17 /Fo`"$obj\\`" party.cpp input.cpp gfx.cpp cursor.cpp vsel.cpp overlay.cpp selui.cpp sprcap.cpp sprdata.cpp editsrv.cpp skins.cpp selgame.cpp sndrep.cpp artrep.cpp gamemute.cpp simul.cpp monitors.cpp assign.cpp onebtn.cpp menuovl.cpp colfont.cpp presets.cpp presetui.cpp stageui.cpp shadow.cpp atmos.cpp shaderfx.cpp stagelight.cpp stagecfg.cpp music.cpp drset.cpp hyperbg.cpp selfx.cpp customstage.cpp videolayer.cpp stagesnd.cpp testkeys.cpp fxcolors.cpp boxedit.cpp animedit.cpp xinput_forward.cpp /link /DEF:exports.def /OUT:`"$out\xinput1_3.dll`" /IMPLIB:`"$obj\party.lib`" user32.lib ws2_32.lib shell32.lib ole32.lib windowscodecs.lib dxgi.lib dwmapi.lib msimg32.lib gdi32.lib"
+$cmd = "`"$vc`" >nul 2>nul && cd /d `"$src`" && cl /nologo /W4 /O2 /MT /LD /EHsc /std:c++17 /Fo`"$obj\\`" party.cpp input.cpp gfx.cpp cursor.cpp vsel.cpp overlay.cpp selui.cpp sprcap.cpp sprdata.cpp editsrv.cpp skins.cpp selgame.cpp sndrep.cpp artrep.cpp gamemute.cpp simul.cpp glassfx.cpp crystal.cpp monitors.cpp assign.cpp onebtn.cpp tourney.cpp robin.cpp robinart.cpp menuovl.cpp colfont.cpp presets.cpp presetui.cpp stageui.cpp shadow.cpp atmos.cpp shaderfx.cpp stagelight.cpp stagecfg.cpp music.cpp drset.cpp hyperbg.cpp selfx.cpp customstage.cpp videolayer.cpp stagesnd.cpp testkeys.cpp fxcolors.cpp boxedit.cpp animedit.cpp xinput_forward.cpp /link /DEF:exports.def /OUT:`"$out\xinput1_3.dll`" /IMPLIB:`"$obj\party.lib`" user32.lib ws2_32.lib shell32.lib ole32.lib windowscodecs.lib dxgi.lib dwmapi.lib msimg32.lib gdi32.lib"
 cmd /c $cmd
 if ($LASTEXITCODE -ne 0) { throw "DLL build failed ($LASTEXITCODE)" }
 Write-Output "built $out\xinput1_3.dll"

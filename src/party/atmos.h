@@ -47,6 +47,12 @@ int FighterSnow(float* ndcX, float* amount, int max);
 // Glacier: the arch's shade on the floor at stage (x, z), as an alpha 0..0.5 (0 when the glacier's effects aren't
 // running); shadow.cpp draws it as depth-tested floor pieces.
 float ArchFloorShade(float x, float z);
+// Boss Clash (game thread, every frame): the super armor on the boss's sprite (fighter_ps.hlsl BossGlass). rec = its character record,
+// armor 0..1 = the glint, crack 0..1 = the broken glass, grow 0..1 = how far the cracks have run, flash 0..1, size = its scale.
+// Lapses 250 ms after the last call; needs the in-game shaders (shaderfx).
+void SetBossGlass(int rec, float armor, float crack, float grow, float flash, float size, uint32_t rgb);
+// The boss's body tiles of the last drawn frame, in world units: x0 y0 x1 y1 each (glassfx breaks a pane of that shape). Returns the count.
+int BossTiles(float* out, int max);
 void SetSnowTest(bool on);   // party.ini [debug] snowTest = 1: a pretend hyper every 12 s (testing)
 // Draw thread, every frame: the Hero Clash draw zoom (the screen shows 640 x zoom world units).
 void SetZoom(float zoom);

@@ -36,7 +36,7 @@ namespace {
 int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 // settings (party.cpp's start-up keys / defaults); the setters keep the value for the next GET
 int s_fx = -1, s_light, s_fxStr, s_lightStr, s_moveLight, s_moveShadows, s_fill, s_space, s_shaders, s_lightMode,
-    s_smooth, s_rim, s_hyper, s_hyperClash, s_hyperParts, s_hyperPartsClash, s_hyperTeam, s_hyperPartsTeam, s_hyperSolo, s_facing, s_shadows, s_follow, s_collapse, s_collapseDelay, s_collapseAnim, s_rndPal, s_teamArrows, s_songBanner, s_sphereFx;
+    s_smooth, s_rim, s_hyper, s_hyperClash, s_hyperParts, s_hyperPartsClash, s_hyperTeam, s_hyperPartsTeam, s_hyperSolo, s_facing, s_shadows, s_follow, s_collapse, s_collapseDelay, s_collapseAnim, s_rndPal, s_teamArrows, s_armorFx, s_songBanner, s_sphereFx;
 void Load() {
     if (s_fx != -1) return;
     s_fx = Ini(L"gfx", L"stageFx", 1) != 0;
@@ -66,6 +66,7 @@ void Load() {
     s_collapseAnim = Ini(L"simul", L"collapseAnim", 1) != 0;
     s_rndPal = Ini(L"select", L"randomPalette", 1) != 0;
     s_teamArrows = Ini(L"clash", L"teamArrows", 1) != 0;
+    s_armorFx = Ini(L"clash", L"bossArmorFx", 1) != 0;
     s_songBanner = Ini(L"music", L"songBanner", 1) != 0;
     s_sphereFx = Ini(L"select", L"sphereFx", 1) != 0;
 }
@@ -100,6 +101,7 @@ GETSET(simul, CollapseDelay, SetCollapseDelay, int, s_collapseDelay, 0, 10)
 GETSET(simul, CollapseAnim, SetCollapseAnim, bool, s_collapseAnim, 0, 1)
 GETSET(skins, RandomPaletteSetting, SetRandomPalette, bool, s_rndPal, 0, 1)
 GETSET(selgame, TeamArrows, SetTeamArrows, bool, s_teamArrows, 0, 1)
+GETSET(selgame, ArmorFx, SetArmorFx, bool, s_armorFx, 0, 1)
 GETSET(music, SongBanner, SetSongBanner, bool, s_songBanner, 0, 1)
 GETSET(selfx, Enabled, SetEnabled, bool, s_sphereFx, 0, 1)
 namespace selgame {   // Team Play colours: [clash] team1Color / team2Color (rrggbb; unset = 1P / 2P's player colour)

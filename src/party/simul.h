@@ -29,6 +29,7 @@ void SetRender(void (*raw)());
 // Stage music (music.cpp): sees every BGM op (0 stop / 1 play / 2 volume) of the visible match before it is
 // queued, may change a / b / c; false = drop it. Installs the sound-queue replacement if not done yet.
 void SetBgmFilter(bool (*fn)(uint32_t op, uint32_t& a, uint32_t& b, uint32_t& c));
+void SetHiddenBgm(void (*fn)(uint32_t a, uint32_t b, uint32_t c));   // told about a dropped "play music" of a match that isn't the shown one
 // Split layout: 0 = side by side, 1 = stacked, 2 = grid (3 matches: 2 on top, 1 below); letterbox keeps
 // each match's 4:3 shape (else stretch).
 void SetLayout(int layout, bool letterbox);
@@ -44,6 +45,20 @@ void SetCollapseAnim(bool on);
 bool CollapseAnim();
 // Fighters per side in each cell (Heroes per Player) - the results card shows the winner's whole team.
 void SetCellTeamSize(int n);
+// The players (0..5) on the left / right side of cell k (default 2k and 2k + 1): labels and results cards.
+void SetCellPlayers(int k, int left, int right);
+int CellPlayer(int k, int side);
+// Knockout tournament (tourney.h): over() when every cell is finished, true = another round follows: after the card the
+// split ends, the select screen as saved at the split comes back and go() is called. While set, finished cells stay on
+// screen, the cells are always 2 on top and 1 below, and the card shows tourney's texts. nullptr = off.
+// (endedAt = steps the fight took; fight = One at a Time: a fight that isn't the round's last one is over)
+void SetRoundHooks(bool (*over)(const int* winner, const int* health, const int* endedAt, int cells), void (*go)(),
+                   void (*fight)(int cell, int winner, int health, int steps) = nullptr);
+void SetStaleHook(bool (*stale)());   // true = the running split belongs to a game that is over: none of it is drawn any more
+const uint32_t* CellArt(int k, int side, int hero = 0);   // the winner portrait of a finished cell's hero (0 = the first) (256x256, rows bottom-up), nullptr = none
+bool CellDone(int k);       // finished (its card shows)
+bool CellFighting(int k);   // its fight has begun and isn't over
+bool CellState(int k, int hp[2], int* winner);   // health per side now; winner -1 while it runs (or a draw); false = no cell k
 // Diagnostic: log which MvC2 memory pages a match load changes (party.ini [simul] arenadiff=1).
 void SetArenaDiff(bool on);
 

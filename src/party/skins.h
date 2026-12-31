@@ -37,6 +37,9 @@ struct Palette {
     // "steady": true (TheSplitScreenGuy 2026-12-16): the game's palette shimmer / white flashes (Iceman, Silver Samurai...) are
     // replaced by the skin's plain colours instead of being shown.
     bool steady = false;
+    // "armorColor": "#RRGGBB" (TheSplitScreenGuy 2026-12-30): Boss Clash's super armor in this colour; absent = the usual blue.
+    bool hasArmor = false;
+    uint32_t armorColor = 0;
 };
 
 // Graphics / frame blocks of custom palette i of character ch (built once per change), or nullptr when
@@ -69,12 +72,15 @@ std::string AssignedSkinName(int rec, int ch);
 // The hyper background override of the skin fighter record rec wears as character ch (Palette::hyperBg /
 // hyperColor). False when it has none (built-in colours, or "use the setting").
 bool HyperOverride(int rec, int ch, int* mode, uint32_t* rgb);
+// The super armor colour of the skin fighter record rec wears as character ch (Palette::armorColor). False when it has none.
+bool ArmorColor(int rec, int ch, uint32_t* rgb);
 // The effect-colour masks of the skin fighter record rec wears as character ch (Palette::fx). False when it has
 // none (built-in colours, or a skin without its own map).
 bool FxOverride(int rec, int ch, uint16_t out[8]);
 // Game thread, every frame: keeps assigned custom palettes in the fighters' palette slots and, in a
 // match, skins' graphics / frames in place (re-building the pre-cached frames when they change).
 void Apply(bool inMatch);
+void GameRestarted();   // MvC2 started again: no graphics swaps until the old match has ended
 // Game thread, right before MvC2 uploads its palettes: the live match's (0..2) skins' colours only.
 void BeforeUpload(int live);
 void SetLog(void (*log)(const char*));

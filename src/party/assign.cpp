@@ -48,6 +48,9 @@ bool g_teamPlay = false;   // Team Play: every seat is its own hero, so an empty
 // Hero Clash: six separate fighter seats, left column 1P 2P 3P, right column 4P 5P 6P (no teams). The first
 // selgame::ClashFighters() seats fight (a joined controller or the CPU); the others are "No fighter".
 bool g_clash = false;
+// Boss Clash (TheSplitScreenGuy 2026-12-30): five seats left, the boss's right, as tall as the five together. "whoever takes the right slot is the boss".
+bool g_boss = false;
+constexpr int kBossSeats[5] = {0, 2, 3, 4, 5};   // the left seats' players; the boss is selgame::kBossRec
 bool g_arcade = false, g_arcBrawl = false;   // Party Edition Arcade: Team 1 only, Team 2 = the arcade's CPU
 std::string g_lastActive;   // key of the controller that last acted on Not Playing / pressed Start
 std::vector<Entry> g_e;                  // joined controllers
@@ -76,12 +79,42 @@ std::vector<Entry*> Team(int t) {
 int Cap(int t) {
     if (t == 0) return 1000;
     if (!g_clash) return g_size[t];
+    if (g_boss) return t == 1 ? selgame::BossChallengers() : 1;
     int n = selgame::ClashFighters() - (t - 1) * 3;
     return n < 0 ? 0 : n > 3 ? 3 : n;
 }
 
+// Knockout tournament (TheSplitScreenGuy 2026-12-29: people and CPUs "in the slots that they want"): any slot can stay empty (= a CPU),
+// so an entry's order is its slot, with gaps. The other modes fill each side from the top.
+bool FreeSlots() { return g_simul && !g_clash && !g_arcade && selgame::TournamentChosen(); }
+
+// A tournament's slots stay with tournaments (TheSplitScreenGuy 2026-12-29: "when they switch game modes ... it doesn't persist"): the
+// usual seats are put aside when a tournament's screen opens and come back with the next other mode; party.ini keeps the usual ones.
+struct Seats { bool ok = false, kb = false; std::vector<std::pair<std::string, int>> pads; };
+Seats g_usual, g_tour;
+bool g_wasFree = false;   // the last Open was a tournament's
+bool SeatIn(const Seats& s, const std::string& key, int* player) {
+    for (const auto& p : s.pads) if (p.first == key) { *player = p.second; return true; }
+    return false;
+}
+
 void Renumber(int t) {
     auto v = Team(t);
+    if (t > 0 && FreeSlots()) {
+        bool used[3] = {};
+        std::vector<Entry*> homeless;
+        for (Entry* e : v) {
+            if (e->order >= 0 && e->order < 3 && !used[e->order]) used[e->order] = true;
+            else homeless.push_back(e);
+        }
+        for (Entry* e : homeless) {
+            int s = 0;
+            while (s < 3 && used[s]) s++;
+            if (s < 3) { used[s] = true; e->order = s; }
+            else { e->team = 0; e->order = 1000; }
+        }
+        return;
+    }
     for (int i = 0; i < (int)v.size(); i++) v[i]->order = i;
 }
 
@@ -120,7 +153,8 @@ void Place(Entry& e, int player) {
     e.order = 1000;
     if (player >= 0) {
         int t = player % 2 + 1, slot = player / 2;
-        if (g_clash) { t = player / 3 + 1; slot = player % 3; }
+        if (g_boss) { t = player == selgame::kBossRec ? 2 : 1; slot = t == 2 ? 0 : player ? player - 1 : 0; }
+        else if (g_clash) { t = player / 3 + 1; slot = player % 3; }
         if (slot < Cap(t)) {
             bool taken = false;
             for (auto& o : g_e) if (&o != &e && o.team == t && o.order == slot) taken = true;
@@ -136,13 +170,14 @@ void SetKeyboard(bool on) {
     if (on) {
         auto t1 = Team(1);
         if ((int)t1.size() >= Cap(1) && !t1.empty()) MoveTo(*t1.back(), 0);   // make room
+        if (FreeSlots()) for (Entry* o : Team(1)) if (o->order == 0) o->order = 1000;   // (1P is the keyboard's: the next free slot)
         Entry k;
         k.key = "KEYBOARD";
         k.label = "Keyboard";
         k.name = "Keyboard";
         k.kind = input::kPadKeyboard;
         k.team = 1;
-        k.order = -1;
+        k.order = FreeSlots() ? 0 : -1;
         g_e.push_back(k);
     }
     Renumber(1);
@@ -214,12 +249,14 @@ Entry* Leader() {
     return nullptr;
 }
 
-int Player(int team, int slot) { return g_clash ? (team - 1) * 3 + slot : slot * 2 + (team - 1); }
+int Player(int team, int slot) { return g_boss ? (team == 2 ? selgame::kBossRec : kBossSeats[slot]) : g_clash ? (team - 1) * 3 + slot : slot * 2 + (team - 1); }
 
 // Hero Clash: n fighters (2..6); controllers on seats that stop fighting go back to Not Playing. Saved to
 // party.ini [clash] fighters.
+// Boss Clash: n - 1 challengers, saved as [clash] challengers.
 void SetFighters(int n) {
-    selgame::SetClashFighters(n);
+    if (g_boss) selgame::SetBossChallengers(n - 1);
+    else selgame::SetClashFighters(n);
     for (int t = 1; t <= 2; t++) {
         auto v = Team(t);
         for (int i = Cap(t); i < (int)v.size(); i++) if (v[i]->kind != input::kPadKeyboard) v[i]->team = 0;
@@ -229,8 +266,8 @@ void SetFighters(int n) {
     const std::wstring& ini = input::IniPath();
     if (!ini.empty()) {
         wchar_t b[8];
-        swprintf_s(b, L"%d", selgame::ClashFighters());
-        WritePrivateProfileStringW(L"clash", L"fighters", b, ini.c_str());
+        swprintf_s(b, L"%d", g_boss ? selgame::BossChallengers() : selgame::ClashFighters());
+        WritePrivateProfileStringW(L"clash", g_boss ? L"challengers" : L"fighters", b, ini.c_str());
     }
     Logf("controllers screen: %d fighters", selgame::ClashFighters());
 }
@@ -353,6 +390,59 @@ float KeyCap(float x, float y, const char* key, float h) {
     return w;
 }
 
+// A crown (the boss's mark), its middle at cx, its foot at y1.
+void Crown(float cx, float y1, float w, uint32_t c) {
+    const float h = w * 0.62f, y0 = y1 - h, hw = w / 2, band = h * 0.24f;
+    menuovl::Rect(cx - hw, y1 - band, cx + hw, y1, c);
+    menuovl::Tri(cx - hw, y1 - band, cx - hw, y0 + h * 0.12f, cx - hw * 0.28f, y1 - band, c);
+    menuovl::Tri(cx - hw * 0.55f, y1 - band, cx, y0, cx + hw * 0.55f, y1 - band, c);
+    menuovl::Tri(cx + hw * 0.28f, y1 - band, cx + hw, y0 + h * 0.12f, cx + hw, y1 - band, c);
+}
+// Boss Clash: the one seat on the right, as tall as the five on the left.
+constexpr float kBossRowH = 92, kBossRowGap = 15;
+void DrawBossSlot(const Entry* e) {
+    const float x0 = kColX[2], x1 = x0 + kColW[2], y0 = kSlotY, y1 = y0 + 5 * kBossRowH + 4 * kBossRowGap, cx = (x0 + x1) / 2;
+    const uint32_t pc = cursor::ColorArgb(selgame::kBossRec);
+    if (e && e->now) RowSelected(x0, y0, x1, y1);
+    else RowNormal(x0, y0, x1, y1);
+    menuovl::RectV(x0 + 2, y0 + 2, x1 - 2, y0 + 150, WithAlpha(pc, e ? 0xE0 : 0x90), WithAlpha(pc, e ? 0x70 : 0x40));
+    Crown(cx - 132, y0 + 108, 96, 0xFFFFD040);
+    menuovl::FontText(cx + 58, y0 + 32, "BOSS", 88, e ? kWhite : kSoft, 1);
+    if (e) {
+        PadIcon(cx - 95, y0 + 196, 1.9f, e->now ? 0xFFFFFFFF : 0xFFC8D0E8, e->kind == input::kPadKeyboard);
+        menuovl::FontText(cx, y0 + 346, (e->label + "  -  2P").c_str(), 46, kWhite, 1);
+        menuovl::FontText(cx, y0 + 404, e->name.substr(0, 34).c_str(), 28, e->now ? 0xFFFFF2D0 : kSoft, 1);
+    } else {
+        menuovl::FontText(cx, y0 + 236, "CPU", 84, kMuted, 1);
+        menuovl::FontText(cx, y0 + 346, "Take this seat to be the boss", 32, kMuted, 1);
+    }
+    menuovl::FontText(cx, y1 - 52, "Wears super armor until you break it", 28, kSoft, 1);
+}
+void DrawBossRow(int slot, const Entry* e) {   // a seat of the five
+    const float x0 = kColX[1], x1 = x0 + kColW[1], y0 = kSlotY + slot * (kBossRowH + kBossRowGap), y1 = y0 + kBossRowH, tagW = 100;
+    const int pl = Player(1, slot);
+    const uint32_t pc = cursor::ColorArgb(pl);
+    char tag[8];
+    _snprintf_s(tag, sizeof(tag), _TRUNCATE, "%dP", pl + 1);
+    if (slot >= Cap(1)) {   // switched off (LB / RB)
+        RowEmpty(x0, y0, x1, y1);
+        menuovl::Rect(x0 + 2, y0 + 2, x0 + tagW, y1 - 2, 0x60303C70);
+        menuovl::FontText(x0 + tagW / 2, y0 + (kBossRowH - 50) / 2, tag, 50, kDimText, 1, false);
+        menuovl::FontText(x0 + tagW + 30, y0 + (kBossRowH - 38) / 2, "Off", 38, kDimText);
+        return;
+    }
+    if (e && e->now) RowSelected(x0, y0, x1, y1);
+    else RowNormal(x0, y0, x1, y1);
+    menuovl::RectV(x0 + 2, y0 + 2, x0 + tagW, y1 - 2, WithAlpha(pc, e ? 0xE0 : 0x90), WithAlpha(pc, e ? 0x90 : 0x50));
+    menuovl::FontText(x0 + tagW / 2, y0 + (kBossRowH - 50) / 2, tag, 50, e ? kWhite : kSoft, 1);
+    if (e) {
+        PadIcon(x0 + tagW + 20, y0 + (kBossRowH - 53) / 2, 0.8f, e->now ? 0xFFFFFFFF : 0xFFC8D0E8, e->kind == input::kPadKeyboard);
+        menuovl::FontText(x0 + tagW + 120, y0 + 12, e->label.c_str(), 36, kWhite);
+        menuovl::FontText(x0 + tagW + 120, y0 + 54, e->name.substr(0, 30).c_str(), 24, e->now ? 0xFFFFF2D0 : kSoft);
+    } else
+        menuovl::FontText(x0 + tagW + 30, y0 + (kBossRowH - 38) / 2, "CPU", 38, kMuted);
+}
+
 void DrawSlot(int t, int slot, const Entry* e, bool teamEmpty, const Entry* lead) {
     float x0 = kColX[t], x1 = x0 + kColW[t];
     float y0 = kSlotY + slot * (kSlotH + kSlotGap), y1 = y0 + kSlotH;
@@ -387,7 +477,10 @@ void DrawSlot(int t, int slot, const Entry* e, bool teamEmpty, const Entry* lead
                               fights ? kMuted : kDimText);
         } else if (teamEmpty || g_simul || g_teamPlay) {
             // Simultaneous: every seat is its own screen's fighter, so an empty one is the CPU (nobody can play
-            // two screens at once).
+            // two screens at once). Its seat keeps the player colour, as in Hero Clash (TheSplitScreenGuy 2026-12-30).
+            RowNormal(x0, y0, x1, y1);
+            menuovl::RectV(x0 + 2, y0 + 2, x0 + kTagW, y1 - 2, WithAlpha(pc, 0x90), WithAlpha(pc, 0x50));
+            menuovl::FontText(x0 + kTagW / 2, y0 + (kSlotH - 64) / 2, tag, 64, kSoft, 1);
             menuovl::FontText(x0 + kTagW + 30, y0 + (kSlotH - 46) / 2, "CPU", 46, kMuted);
         } else {
             char b[64];
@@ -397,7 +490,7 @@ void DrawSlot(int t, int slot, const Entry* e, bool teamEmpty, const Entry* lead
     }
     if (g_simul) {
         char b[16];
-        _snprintf_s(b, sizeof(b), _TRUNCATE, "Screen %d", slot + 1);
+        _snprintf_s(b, sizeof(b), _TRUNCATE, FreeSlots() ? "Match %d" : "Screen %d", slot + 1);
         menuovl::FontText(x1 - 12, y0 + 6, b, 26, kSoft, 2);
     }
 }
@@ -416,12 +509,17 @@ void Draw() {
     if (g_arcade)
         _snprintf_s(sub, sizeof(sub), _TRUNCATE, "Arcade   |   up to %d player%s on Team 1   |   %s", g_size[1],
                     g_size[1] == 1 ? "" : "s", g_arcBrawl ? "Team Brawl" : "Tag Team");
+    else if (g_boss)
+        _snprintf_s(sub, sizeof(sub), _TRUNCATE, selgame::BossChallengers() == 1 ? "Versus   |   Boss Clash   |   one boss against one challenger"
+                    : "Versus   |   Boss Clash   |   one boss against %d challengers", selgame::BossChallengers());
     else if (g_clash)
         _snprintf_s(sub, sizeof(sub), _TRUNCATE, "%s   |   Hero Clash   |   %d fighters, every one for themselves",
                     g_training ? "Training" : "Versus", selgame::ClashFighters());
     else
         _snprintf_s(sub, sizeof(sub), _TRUNCATE, "%s   |   %d vs %d%s", g_training ? "Training" : "Versus", g_size[1],
-                    g_size[2], g_simul ? "   |   Simultaneous" : "");
+                    g_size[2], !g_simul ? "" : selgame::TournamentChosen() ? "   |   Knockout Tournament" : "   |   Simultaneous");
+    if (FreeSlots()) _snprintf_s(sub, sizeof(sub), _TRUNCATE, selgame::RoundRobinChosen() ? "Round Robin Tournament   |   everyone fights everyone   |   empty slots are CPUs"
+                                                                                         : "Knockout Tournament   |   each row is a match   |   empty slots are CPUs");
     menuovl::FontText(960, kWinY0 + 98, sub, 34, kSoft, 1);
 
     Entry* lead = Leader();
@@ -429,17 +527,31 @@ void Draw() {
         auto v = Team(t);
         float x0 = kColX[t], x1 = x0 + kColW[t];
         char h[32];
-        if (g_clash) {
+        if (g_boss) {
+            Banner(x0, kHeadY, x1, kHeadY + 54, t == 1 ? "Challengers" : "The Boss", 40, t == 1 ? kGold : kRed);
+        } else if (g_clash) {
             // No team colours: one gold banner per column of seats, each seat in its own player colour.
             _snprintf_s(h, sizeof(h), _TRUNCATE, "Fighters  %dP - %dP", t == 1 ? 1 : 4, t == 1 ? 3 : 6);
             Banner(x0, kHeadY, x1, kHeadY + 54, h, 40, kGold);
+        } else if (FreeSlots()) {   // no teams: each row is a match of round 1
+            Banner(x0, kHeadY, x1, kHeadY + 54, t == 1 ? "1P / 3P / 5P" : "2P / 4P / 6P", 40, kGold);
         } else {
             _snprintf_s(h, sizeof(h), _TRUNCATE, v.empty() ? "Team %d  -  CPU" : "Team %d", t);
             Banner(x0, kHeadY, x1, kHeadY + 54, h, 40, t == 1 ? kRed : kBlue);
             menuovl::Rect(x0 + 40, kHeadY + 56, x1 - 40, kHeadY + 61, cursor::ColorArgb(t - 1));
         }
         Entry* teamLead = v.empty() ? nullptr : v[0];
-        for (int s = 0; s < (g_clash ? 3 : g_size[t]); s++) DrawSlot(t, s, s < (int)v.size() ? v[s] : nullptr, v.empty(), teamLead);
+        if (g_boss) {
+            if (t == 2) DrawBossSlot(teamLead);
+            else for (int s = 0; s < 5; s++) DrawBossRow(s, s < (int)v.size() ? v[s] : nullptr);
+            continue;
+        }
+        for (int s = 0; s < (g_clash ? 3 : g_size[t]); s++) {
+            Entry* on = nullptr;
+            if (FreeSlots()) { for (Entry* e : v) if (e->order == s) on = e; }
+            else if (s < (int)v.size()) on = v[s];
+            DrawSlot(t, s, on, v.empty(), teamLead);
+        }
         if (g_arcade && t == 2) {   // the arcade's own CPU team: no seats
             const float y0 = kSlotY, y1 = y0 + kSlotH;
             RowEmpty(x0, y0, x1, y1);
@@ -461,7 +573,7 @@ void Draw() {
             Arrow(x1 - 22, (y + y1) / 2, 30, true);
             PadIcon(x0 + 50, y + 18, 0.85f, e->now ? 0xFFFFFFFF : 0xFFC8D0E8, false);
             menuovl::FontText(x0 + 150, y + 16, e->label.c_str(), 40, kWhite);
-            menuovl::FontText(x0 + 150, y + 58, g_clash ? "Left / Right: take a seat" : "Team 1  /  Team 2", 24,
+            menuovl::FontText(x0 + 150, y + 58, g_clash || FreeSlots() ? "Left / Right: take a seat" : "Team 1  /  Team 2", 24,
                               e->now ? 0xFFFFF2D0 : kSoft);
             y += 110;
             if (y > 800) break;
@@ -486,7 +598,9 @@ void Draw() {
     menuovl::Rect(0, kWinY1 + 1, 1920, 1080, 0xFF101226);   // covers the collection's own help bar
     menuovl::RectV(0, 1000, 1920, 1062, 0xFF5A5898, 0xFF403E78);
     menuovl::Rect(0, 1000, 1920, 1002, 0x80B8B8F0);
-    menuovl::FontText(36, 1015, g_clash ? "Start: join    Left / Right: seat    Up / Down: order    LB / RB: fighters    Select: buttons    Select + Start: leave"
+    menuovl::FontText(36, 1015, g_boss ? "Start: join    Left / Right: side    Up / Down: order    LB / RB: challengers    Select: buttons    Select + Start: leave"
+                                : g_clash ? "Start: join    Left / Right: seat    Up / Down: order    LB / RB: fighters    Select: buttons    Select + Start: leave"
+                                : FreeSlots() ? "Start: join    Left / Right: side    Up / Down: match    Select: buttons    Select + Start: leave"
                                 : "Start: join    Left / Right: team    Up / Down: order    Select: buttons    Select + Start: leave", 30, kWhite);
     float x = 1884, h = 38, gap = 12;
     auto prompt = [&](const char* key, const char* label) {
@@ -509,7 +623,8 @@ void Draw() {
         x -= menuovl::FontWidth(who, 30);
         menuovl::FontText(x, 1015, who, 30, 0xFFFFE08A);
     }
-    menuovl::FontText(960, kWinY1 - 44, g_clash ? "Keyboard:  Enter = Fight    Esc = Back    Tab = P1 on keyboard    - / + = fighters"
+    menuovl::FontText(960, kWinY1 - 44, g_boss ? "Keyboard:  Enter = Fight    Esc = Back    Tab = P1 on keyboard    - / + = challengers"
+                                         : g_clash ? "Keyboard:  Enter = Fight    Esc = Back    Tab = P1 on keyboard    - / + = fighters"
                                          : "Keyboard:  Enter = Fight    Esc = Back    Tab = P1 on keyboard", 28, kMuted, 1);
     menuovl::End();
 }
@@ -706,8 +821,9 @@ bool PauseButtonsWatch() {
 
 void SetLog(void (*log)(const char*)) { g_log = log; }
 
-void Open(int team1, int team2, bool simul, bool training, bool clash, bool teamPlay, bool arcade, bool brawl) {
+void Open(int team1, int team2, bool simul, bool training, bool clash, bool teamPlay, bool arcade, bool brawl, bool boss) {
     g_clash = clash;
+    g_boss = boss && clash;
     g_teamPlay = teamPlay;
     g_arcade = arcade;
     g_arcBrawl = brawl;
@@ -715,6 +831,20 @@ void Open(int team1, int team2, bool simul, bool training, bool clash, bool team
     g_size[2] = arcade ? 0 : std::clamp(team2, 1, 3);
     g_simul = simul;
     g_training = training;
+    const bool free = FreeSlots();
+    std::vector<std::string> joined;   // on the screen before a change to / from a tournament: nobody has to press Start again
+    const Seats* from = nullptr;       // where the seats come from instead of the saved ones
+    if (free != g_wasFree) {
+        if (g_keep) for (const auto& e : g_e) joined.push_back(e.key);
+        g_keep = false;
+        if (free && !g_usual.ok) {   // (still there: no normal seats were confirmed since the last tournament, the ones in force are its own)
+            g_usual = Seats{true, input::KeyboardP1(), {}};
+            for (const auto& e : input::SavedSeats()) g_usual.pads.push_back({e.first, e.second});   // (the ones that are off too)
+        }
+        g_wasFree = free;
+    }
+    if (free && g_tour.ok) from = &g_tour;
+    else if (!free && g_usual.ok) from = &g_usual;
     if (g_keep) {
         // Back from this screen to the settings and in again: keep the arrangement (team sizes may
         // have changed: whoever no longer fits goes to the middle).
@@ -734,7 +864,7 @@ void Open(int team1, int team2, bool simul, bool training, bool clash, bool team
     }
     g_e.clear();
     g_waitPrev.clear();
-    g_kb = input::KeyboardP1();
+    g_kb = from ? from->kb : input::KeyboardP1();
     // Remembered controllers come back where they were; the rest wait for Start. Test pads always show.
     input::PadInfo pads[24];
     int n = input::Pads(pads, 24);
@@ -747,6 +877,13 @@ void Open(int team1, int team2, bool simul, bool training, bool clash, bool team
         int seat = -1;
         bool known = p.kind == input::kPadTest || input::SavedSeat(p.key, &seat);
         if (p.kind == input::kPadTest) seat = p.player;
+        else if (from) {
+            int s = -1;
+            const bool in = SeatIn(*from, p.key, &s);
+            if (in) seat = s;
+            else if (!free || !known) seat = -1;   // (new since: on the screen, not playing)
+            known = known || in || std::find(joined.begin(), joined.end(), p.key) != joined.end();
+        } else if (std::find(joined.begin(), joined.end(), p.key) != joined.end()) known = true;
         if (!known) { g_waitPrev.push_back({p.key, p.pad}); continue; }
         Entry e;
         e.key = p.key;
@@ -763,7 +900,7 @@ void Open(int team1, int team2, bool simul, bool training, bool clash, bool team
     g_open = true;
     g_msg.clear();
     Logf("controllers screen opened (%d vs %d%s%s%s), %d controllers listed", g_size[1], g_size[2], simul ? ", simultaneous" : "",
-         clash ? ", hero clash" : "", arcade ? ", arcade" : "",
+         boss ? ", boss clash" : clash ? ", hero clash" : "", arcade ? ", arcade" : "",
          (int)g_e.size());
     Draw();
 }
@@ -815,7 +952,7 @@ int Update() {
             continue;
         }
         if ((a.down & kY) && isLead) { toggleKb = true; continue; }
-        if (g_clash && isLead && (a.down & (kLB | kRB))) {   // Hero Clash: fewer / more fighters
+        if (g_clash && isLead && (a.down & (kLB | kRB))) {   // Hero Clash: fewer / more fighters (Boss Clash: challengers)
             int n = selgame::ClashFighters() + ((a.down & kRB) ? 1 : -1);
             if (n >= 2 && n <= 6) { SetFighters(n); Se(kSeMove); }
             continue;
@@ -831,7 +968,7 @@ int Update() {
             int target = e->team == 0 ? (left ? 1 : 2) : ((e->team == 1) != left ? 0 : e->team);
             if (target == e->team) continue;
             if (target != 0 && (int)Team(target).size() >= Cap(target)) {
-                Say(g_clash ? "No free fighter seat on that side" : target == 1 ? "Team 1 is full"
+                Say(g_boss && target == 2 ? "There is only one boss" : g_clash || FreeSlots() ? "No free seat on that side" : target == 1 ? "Team 1 is full"
                     : g_arcade ? "Team 2 is the arcade's CPU" : "Team 2 is full");
                 continue;
             }
@@ -840,6 +977,17 @@ int Update() {
             continue;
         }
         if ((a.down & (kUp | kDown)) && e->team != 0) {
+            if (FreeSlots()) {   // to the row above / below: an empty slot, or trade with whoever is there
+                const int to = e->order + ((a.down & kUp) ? -1 : 1);
+                if (to < 0 || to > 2) continue;
+                Entry* other = nullptr;
+                for (Entry* o : Team(e->team)) if (o->order == to) other = o;
+                if (other && other->kind == input::kPadKeyboard) continue;
+                if (other) other->order = e->order;
+                e->order = to;
+                Se(kSeMove);
+                continue;
+            }
             auto v = Team(e->team);
             int i = (int)(std::find(v.begin(), v.end(), e) - v.begin());
             int j = i + ((a.down & kUp) ? -1 : 1);
@@ -881,11 +1029,16 @@ int Update() {
             auto v = Team(t);
             for (int i = 0; i < (int)v.size(); i++) {
                 strncpy_s(keys[n], v[i]->key.c_str(), _TRUNCATE);
-                players.push_back(t == 0 ? -1 : Player(t, i));
+                players.push_back(t == 0 ? -1 : Player(t, FreeSlots() ? v[i]->order : i));
                 n++;
             }
         }
-        input::ApplyAssignment(keys, players.data(), n, g_kb);
+        const bool free = FreeSlots();
+        input::ApplyAssignment(keys, players.data(), n, g_kb, !free);
+        if (free) {
+            g_tour = Seats{true, g_kb, {}};
+            for (int i = 0; i < n; i++) g_tour.pads.push_back({keys[i], players[i]});
+        } else g_usual.ok = false;   // the saved seats are the usual ones again
         delete[] keys;
         // All-CPU Hero Clash (TheSplitScreenGuy 2026-11-24, for showcase videos): nobody on a seat -> the first controller
         // on Not Playing still picks the characters (as player 1) but doesn't play; every fighter is a bot.

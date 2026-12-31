@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <vector>
 #include "customstage.h"
+#include "presets.h"
+#include "selgame.h"
 
 namespace vsel {
 
@@ -71,6 +73,16 @@ bool FeederBusy(int side);
 // True when the side is run by the mod (its real cursor is only a helper and should be hidden).
 bool Managed(int side);
 
+// The collection's game speed setting "Free Select" (mode +0x49 = 4; a player's report 2026-12-30: "the screen remains on
+// character select"): the first team to finish its picks gets MvC2's speed menu, and the select only ends once that team
+// presses a button. True while it waits: *word = what answers it - that team's players, and it confirms itself when the
+// team has none (its input is blocked: the select hung) or after 20 s without an answer.
+bool SpeedMenuWord(int side, uint32_t* word);
+// That menu is open for a team with players: selui shows it (a team of one or two heroes had it hidden with its fillers' menus).
+bool SpeedMenuOpen(int side);
+bool SpeedMenuHidden(int side);   // Simultaneous: only the first match shows it, the others follow
+bool SpeedPending(int side);   // "Free Select": this locked team's speed menu is still to come or open
+
 // Fighters on this side for the current/last party select (Versus sub-mode; 3 otherwise). Pick slots
 // >= size are fillers: entered by the mod, KO'd from the start of the match.
 int TeamSize(int side);
@@ -100,6 +112,11 @@ void SetPresetSkip(bool on);
 // kept as its select ends; ReplaySplit makes the next select split enter them again and skip the select screens, on
 // the same stage. False = not every one of the `cells` cells has complete picks of `size` heroes per player.
 bool ReplaySplit(int cells, int size);
+// Knockout tournament: KeepRound keeps round 1's picks (all three cells); ReplayPairs makes the next split of `cells` cells
+// enter them again, with players[cell][side] = whose picks (0..5, their round 1 seat).
+void KeepRound();
+bool ReplayPairs(int cells, const int players[3][2]);
+void ReplayNone();   // the next split picks for itself (round robin, new teams each round)
 void ForgetSplit(bool replay);   // drop the kept picks (a new split starts); replay = also a replay not used yet
 bool AnyInSelect();              // any instance's select is running
 // Game speed for a skipped select (mode +0x89 of the replayed match: 0 normal, 1 / 2 turbo; -1 = leave).
@@ -118,6 +135,7 @@ struct PanelView {
     float slide;      // 0 closed .. 1 fully out
     int lead;         // player (0..5) who steers it, -1 none
     int size;         // preset size of the list shown (the team size; Hero Clash: the tab's size)
+    int list;         // its list id (presets.h: the size, or Boss Clash's own lists)
     int nTabs;        // Hero Clash: preset sizes the lead can switch between with LB / RB (1 = no tabs)
     int tabs[3];      // their sizes (1 hero, the team, the whole line-up)
     int tab;          // the one shown
@@ -132,6 +150,24 @@ struct PanelView {
 };
 PanelView Panel(int side);
 
+// ---- The boss screen (Boss Clash, TheSplitScreenGuy 2026-12-30: "a new screen similar to the stage select and music select") ----
+// After the last pick is locked, before the stage selector: the boss's size, damage, meter gain and blocking (selgame::BossSet) with a
+// picture of the boss at that size, and the boss presets (character + skin + these settings; presets.h kBossList). X saves the boss as a
+// preset, Y the challengers (kChalList + n). The lead players steer it; B on the stage selector comes back here.
+struct BossView {
+    bool open;
+    bool list;       // the presets list is open
+    int sel;         // 0 PRESET, 1..kBossRowN the settings (selgame::BossRowSet), kBossRows - 1 START; in the list: the preset
+    int frames, mover, leads[2];
+    presets::Pick boss, hero;   // the boss as chosen (or the highlighted preset's), and the first challenger beside it
+    int set[selgame::kBossSetN];   // the settings shown (percent; the highlighted preset's in the list)
+    int preset;      // the preset these are (index into List(kBossList)), -1 = none
+    const char* msg; // a note for a moment ("SAVED ..."), nullptr = none
+};
+constexpr int kBossRows = selgame::kBossRowN + 2;
+BossView Boss();
+
+
 // ---- Stage selector (stages.h; drawn by stageui) ----------------------------------------------------
 // Party Edition Versus / Training selects (not Arcade, not preset selects): when the last team still
 // choosing has locked every colour, its held last confirm stays unsent and the stage selector opens. Both
@@ -143,7 +179,8 @@ PanelView Panel(int side);
 struct StageView {
     bool open;
     bool waiting;     // Simultaneous cell 2 / 3: its teams are done, waiting for cell 1's stage choice
-    int waitStep = 0;   // what cell 1 is at while this one waits: 0 stage, 1 music, 2 Danger Room settings
+    int waitMatch = 1;  // the match that chooses (1..3)
+    int waitStep = 0;   // what cell 1 is at while this one waits: 0 stage, 1 music, 2 Danger Room settings, 3 all chosen (One at a Time: the other pairs still pick)
     int tab;          // music game id: 0 MVC2 (the game's stages), 1 X-MEN .. 6 PUNISHER, 7 CUSTOM (custom stages)
     int csel;         // a custom stage tab: index into TabStages(tab)
     int msel;         // MVC2 / FAVORITES tab: -1 = on the game's own stages (sel), else a custom stage (TabStages(tab) index)

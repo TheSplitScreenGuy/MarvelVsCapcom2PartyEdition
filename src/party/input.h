@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace input {
 
@@ -94,8 +96,9 @@ struct PadInfo {
 int  Pads(PadInfo* out, int max);           // snapshot (any thread)
 // Seats from the screen: keys[i] -> players[i] (-1 = not playing). Pads not listed sit out; test pads
 // not listed keep their own number when it is free. kbP1: the keyboard is player 1. Saved to party.ini.
-void ApplyAssignment(const char (*keys)[48], const int* players, int n, bool kbP1);
+void ApplyAssignment(const char (*keys)[48], const int* players, int n, bool kbP1, bool save = true);
 bool AssignmentSaved();                     // an assignment exists (from this session or party.ini)
+std::vector<std::pair<std::string, int>> SavedSeats();   // all remembered controllers (attached or not) and their seats
 bool SavedSeat(const char* key, int* player);   // seat stored for key (-1 = joined, not playing)
 bool KeyboardP1();
 bool DevKeys();   // party.ini [debug] devKeys=1: the testing keys (F3 - F10) work; off for players (read again every second)

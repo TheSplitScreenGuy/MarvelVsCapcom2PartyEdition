@@ -6,6 +6,7 @@
 namespace selui {
 
 // Call from the render hook after the original render, on the game thread.
+void BossMark(float x, float y, float px);   // Boss Clash: a crown on an upright BOSS plate; xr = right edge, y = the crown's top (NDC), px = font pixel
 void KeepFace(int r);   // copies record r's life bar picture for the Hero Clash results table (during the fight)
 void Draw();
 
@@ -25,6 +26,7 @@ void Text(float ndcX, float ndcY, const char* s, float px, uint32_t argb);
 const char* const* GlyphRows(char c);
 // Simultaneous game end: the winner screen says "TEAM n WINS" instead of the game's "1P / 2P WIN".
 void SetTeamWin(bool on);
+void SetChampion(int player, int side);   // with SetTeamWin: "nP WINS" for this real player (0..5) of side 0 / 1; -1 = off
 // Hero Clash: the winner screen shows the one winning player ("nP / WINS", only their portrait).
 void SetPlayerWin(bool on);
 void SetVanillaWin(bool on);

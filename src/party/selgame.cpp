@@ -11,6 +11,7 @@
 // Object fields (see NOTES.md "Game select"): +8 state byte, +9 sub-step, +0x330 row, +0x338 game,
 // +0x33C version, +0x34C version-row length. app+0x1AC = game, app+0x1B0 = version.
 #include "selgame.h"
+#include "tourney.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -59,9 +60,12 @@ using SetTextFn = uint32_t (*)(uint8_t*, uint64_t, uint32_t, const char*);
 volatile LONG g_installed = 0;
 volatile LONG g_choice = -1;      // -1 nothing launched from the menu yet, 0 vanilla, 1 party
 volatile LONG g_vsMode = -1;      // Versus sub-mode of the last Party Edition launch (-1 none)
+volatile LONG g_losers = 0;  // the launched Losers Bracket value
+volatile LONG g_robin = 0, g_oneByOne = 0, g_repick = 0;   // ... its Format is Round Robin, its Matches One at a Time
+volatile LONG g_tourney = 0; // the launched Tournament value (1 = Knockout, Simultaneous 3 vs 3 only)
 volatile LONG g_ratio = 0;   // the launched Ratio value (1 = Auto, uneven teams only)
 // Any other mode or game starts: neither the Versus mode nor its ratio stays.
-void LeaveVersus() { InterlockedExchange(&g_vsMode, -1); InterlockedExchange(&g_ratio, 0); }
+void LeaveVersus() { InterlockedExchange(&g_vsMode, -1); InterlockedExchange(&g_ratio, 0); InterlockedExchange(&g_tourney, 0); InterlockedExchange(&g_losers, 0); }
 volatile LONG g_launches = 0;     // Versus / Training launches from the settings panel
 volatile LONG g_launchSerial = 0; // every MvC2 launch from the offline Select Game screen
 volatile LONG g_sessionVanilla = 0;   // party.cpp: this MvC2 session didn't start from Select Game / was online
@@ -293,23 +297,28 @@ const VsMode kVsModes[] = {
     {1, 1, "1 vs 1"}, {2, 2, "2 vs 2"}, {3, 3, "3 vs 3"},
     {3, 3, "Hero Clash"},   // free-for-all, 6 players (not built yet: loads + plays as 3 vs 3 for now)
     {1, 2, "1 vs 2"}, {1, 3, "1 vs 3"}, {2, 3, "2 vs 3"},
+    {3, 3, "Tournament"},   // six players, three matches at once (tourney.h); launches as a Simultaneous 3 vs 3
+    {3, 3, "Boss Clash"},   // one boss with super armor against the five others (2026-12-30); launches as a Hero Clash
 };
-constexpr int kVsHeroClash = 3;
+constexpr int kVsHeroClash = 3, kVsTournament = 7, kVsBossClash = 8;
+constexpr int kVsOrder[] = {0, 1, 2, kVsHeroClash, kVsBossClash, kVsTournament, 4, 5, 6};   // left / right on the Players row (TheSplitScreenGuy: Tournament next to Hero Clash)
 constexpr int kVsCount = sizeof(kVsModes) / sizeof(kVsModes[0]);
 constexpr int kVsDefault = 2;                        // 3 vs 3 = the classic party mode
 
 // The settings rows. Values and help lines per value; add a row here to add a setting (up to 8).
 struct Setting {
     const char* label;
-    const char* values[8];
-    const char* help[8];
+    const char* values[9];
+    const char* help[9];
     int count, def;
 };
 const Setting kSettings[] = {
     {"Players",
-     {"1 vs 1", "2 vs 2", "3 vs 3", "Hero Clash", "1 vs 2", "1 vs 3", "2 vs 3"},
+     {"1 vs 1", "2 vs 2", "3 vs 3", "Hero Clash", "1 vs 2", "1 vs 3", "2 vs 3", "Tournament", "Boss Clash"},
      {"How many players are on each team.", nullptr, nullptr,
-      "Free-for-all: up to 6 heroes, everyone fights everyone."}, kVsCount, kVsDefault},
+      "Free-for-all: up to 6 heroes, everyone fights everyone.", nullptr, nullptr, nullptr,
+      "Six fighters, one champion. CPUs take the empty seats.",
+       "One boss with super armor against up to five heroes."}, kVsCount, kVsDefault},
     {"Match",
      {"Tag Team", "Simultaneous", "Team Play"},
      {"One tag-team match.",
@@ -352,13 +361,38 @@ const Setting kSettings[] = {
      {"Every hero has the normal amount of health.",
       "The smaller team gets more health: 1v3 x3, 1v2 x2, 2v3 x1.5."},
      2, 0},
+    {"Losers Bracket",   // (Players = Tournament only)
+     {"Off", "On"},
+     {"One lost fight and you are out.",
+      "The losers of round 1 play on, next to the semifinal and the final."},
+     2, 0},
+    {"Format",   // (Players = Tournament only, like the next one; TheSplitScreenGuy 2026-12-29)
+     {"Knockout", "Round Robin"},
+     {"Lose and you are out: round 1, a semifinal and a final.",
+      "Everyone fights everyone, 15 fights. The most wins takes it."},
+     2, 0},
+    {"Matches",
+     {"Simultaneous", "One at a Time"},
+     {"Up to three fights run at the same time.",
+      "Every fight has the whole screen to itself."},
+     2, 0},
+    {"Teams",   // (Round Robin only)
+     {"Same All Tournament", "New Each Round"},
+     {"Pick once and keep that team for all five rounds.",
+      "Everyone picks again before each of the five rounds."},
+     2, 0},
+    {"Timer",   // every Versus mode (TheSplitScreenGuy 2026-12-30: the collection only has a timer speed); party.cpp HoldTimer
+     {"Normal", "Infinite"},
+     {"The round timer runs as usual.",
+      "The round timer stays at 99: fight until a K.O."},
+     2, 0},
 };
 constexpr int kMatchSimultaneous = 2;   // MatchType() value (0 Classic, 1 Player Assists, 2 Simultaneous)
 constexpr int kRows = sizeof(kSettings) / sizeof(kSettings[0]);
 // Each row only depends on the rows above it (TheSplitScreenGuy 2026-11-20): Match on Players, Assist Calls on both,
 // Heroes on Players + Match, Screens on Match, so a change never alters a row higher up. The old single
 // "Match Type" row was split in two (TheSplitScreenGuy): how the match is played, and who calls assists in it.
-enum { kRowTeams, kRowMatch, kRowAssists, kRowFighters, kRowScreens, kRowCpu, kRowLives, kRowRatio };   // kRowFighters = "Heroes per Player"
+enum { kRowTeams, kRowMatch, kRowAssists, kRowFighters, kRowScreens, kRowCpu, kRowLives, kRowRatio, kRowLosers, kRowFormat, kRowSeries, kRowRepick, kRowTimer };   // kRowFighters = "Heroes per Player"
 constexpr int kMatchRowSimul = 1;   // Match row value "Simultaneous"
 constexpr int kMatchRowTeamPlay = 2;   // "Team Play" (future-work item 27): the Hero Clash fight with team rules
 
@@ -368,15 +402,23 @@ using ListBuildFn = void (*)(uint8_t*, uint32_t, uint32_t, const uint32_t*);
 using PlayRootFn = void (*)(uint8_t*, uint32_t);
 using RowStateFn = void (*)(uint8_t*, int, uint32_t);
 
-int g_val[kRows] = {kVsDefault, 0, 1, 0, 0, 0, 0, 0};   // remembered across visits (Players, Match, Assist Calls, Heroes, Screens, CPU, Lives, Ratio)
-bool SimulChosen() { return g_val[kRowMatch] == kMatchRowSimul; }
-bool TeamPlayChosen() { return g_val[kRowMatch] == kMatchRowTeamPlay && g_val[kRowTeams] != kVsHeroClash; }
+int g_val[kRows] = {kVsDefault, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};   // remembered across visits (Players, Match, Assist Calls, Heroes, Screens, CPU, Lives, Ratio)
+bool BossChosen() { return g_val[kRowTeams] == kVsBossClash; }
+bool ClashChosen() { return g_val[kRowTeams] == kVsHeroClash || BossChosen(); }   // (Boss Clash runs as a Hero Clash)
+bool TourneyChosen() { return g_val[kRowTeams] == kVsTournament; }   // (always Simultaneous; the Match row is hidden and keeps its value)
+bool KnockoutChosen() { return TourneyChosen() && g_val[kRowFormat] == 0; }
+bool SimulChosen() { return TourneyChosen() || g_val[kRowMatch] == kMatchRowSimul; }
+bool TeamPlayChosen() { return g_val[kRowMatch] == kMatchRowTeamPlay && !ClashChosen() && !TourneyChosen(); }
 // The three match types the rest of the mod knows: 0 Classic, 1 Player Assists, 2 Simultaneous.
 int MatchTypeOf() { return SimulChosen() ? kMatchSimultaneous : g_val[kRowAssists]; }
 int g_row = 0;
 bool g_vsOpen = false;            // the popup currently shows the settings list
 uint8_t* g_vsObj = nullptr;       // popup object the state above belongs to
 volatile LONG g_matchType = 1, g_screens = 1, g_fighters = 0, g_cpuRandom = 0, g_lives = 1, g_abyssTag = 0;
+volatile LONG g_bossSet[kBossSetN] = {100, 150, 200, 0, 1, 0, 10, 10, 300};   // size, damage, meter (percent), blocking, armor (4), health (percent): the boss screen after the picks (vsel BossUpdate)
+volatile LONG g_bossSeats = 5;   // BossChallengers()
+volatile LONG g_infTimer = 0;    // InfiniteTimer()
+volatile LONG g_boss = 0;       // Boss Clash (set with the Controllers screen already: it always has six seats)
 volatile LONG g_teamPlay = 0;   // Team Play launch: its fighter count (3..6), 0 = not Team Play
 volatile LONG g_teamSize[2] = {3, 3};   // Team Play: heroes on team 1 (side 0, records 0 2 4) / team 2 (side 1, records 1 3 5)
 volatile LONG g_livesLeft[6] = {};   // Hero Clash: lives each record still has after the current one (party.cpp clash)
@@ -396,7 +438,7 @@ const Setting kArcSettings[] = {
     // the mod and kept at 0 health in every match (party.cpp KillFillers), so the team is out when its real heroes are.
     {"Heroes",
      {"1 Hero", "2 Heroes", "3 Heroes"},
-     {"Just 1 hero against the CPU's 3: a challenge.",
+     {"Your team takes 1 hero against the CPU's 3.",
       "Your team takes 2 heroes against the CPU's 3.",
       "Your team takes 3 heroes against the CPU's 3 (classic)."},
      3, 2},
@@ -421,10 +463,15 @@ const Setting kArcSettings[] = {
       "MvC2, the other games' and the custom stages.",
       "The stages starred in the stage selector (none: MvC2 Stages)."},
      3, 0},
+    {"Ratio",   // 1 or 2 heroes only (TheSplitScreenGuy 2026-12-30: "the same thing that we did for uneven versus matches")
+     {"Off", "Auto"},
+     {"Every hero has the normal amount of health.",
+      "Your smaller team gets more health: 1 hero x3, 2 heroes x1.5."},
+     2, 0},
 };
-enum { kArcPlayers, kArcHeroes, kArcMatch, kArcAssists, kArcStages, kArcPool };
+enum { kArcPlayers, kArcHeroes, kArcMatch, kArcAssists, kArcStages, kArcPool, kArcRatio };
 constexpr int kArcRows = sizeof(kArcSettings) / sizeof(kArcSettings[0]);
-int g_arcVal[kArcRows] = {0, 2, 0, 1, 0, 0};
+int g_arcVal[kArcRows] = {0, 2, 0, 1, 0, 0, 0};
 volatile LONG g_arcHeroes = 3;     // the launched Heroes value (1..3)
 bool g_arcLoaded = false;          // read from party.ini [arcade] once
 int g_arcRow = 0;
@@ -473,8 +520,12 @@ bool Uneven(int mode) { return mode >= 0 && mode < kVsCount && kVsModes[mode].le
 // Ratio: uneven teams in Tag Team or Team Play (Simultaneous needs even teams).
 bool RatioApplies() { return Uneven(g_val[kRowTeams]) && !SimulChosen(); }
 bool RowEnabled(int r) {
+    if (r == kRowLosers) return KnockoutChosen();
+    if (r == kRowFormat || r == kRowSeries) return TourneyChosen();
+    if (r == kRowRepick) return TourneyChosen() && g_val[kRowFormat] == 1;
+    if (TourneyChosen() && (r == kRowMatch || r == kRowAssists || r == kRowScreens)) return false;   // (its rounds use one screen)
     // Hero Clash (TheSplitScreenGuy): no Match, Assist Calls or Screens choice - it is its own match type.
-    if (g_val[kRowTeams] == kVsHeroClash && (r == kRowMatch || r == kRowAssists || r == kRowScreens)) return false;
+    if (ClashChosen() && (r == kRowMatch || r == kRowAssists || r == kRowScreens)) return false;
     // Heroes per Player is greyed out where only 1 hero fits (TheSplitScreenGuy): there is nothing to choose.
     if (r == kRowFighters) return ValueAllowed(kRowFighters, 1);
     // Match: nothing to choose in 1 vs 1 (uneven teams still have Team Play).
@@ -497,6 +548,8 @@ int BiggestTeam() {
     return kVsModes[t].left > kVsModes[t].right ? kVsModes[t].left : kVsModes[t].right;
 }
 bool ValueAllowed(int r, int v) {
+    if (r == kRowTeams && (v == kVsTournament || v == kVsBossClash)) return !g_training;
+    if (r == kRowMatch && (TourneyChosen() || BossChosen())) return true;   // (hidden: kept for the other modes)
     // Heroes per Player: an MvC2 team holds 3 fighters, so players x heroes must fit (1 vs 1: 1-3 heroes,
     // bigger teams: 1). Simultaneous gives every pair its own match: 1-3 always.
     if (r == kRowFighters && TeamPlayChosen()) return v == 0;   // Team Play: one hero each
@@ -522,6 +575,12 @@ bool OneScreen() { return GetSystemMetrics(SM_CMONITORS) < 2; }
 bool RowShown(int r) {
     if (r == kRowScreens && OneScreen()) return false;
     if (r == kRowRatio) return RatioApplies();
+    if (r == kRowLosers) return KnockoutChosen();
+    if (r == kRowFormat || r == kRowSeries) return TourneyChosen();
+    if (r == kRowRepick) return TourneyChosen() && g_val[kRowFormat] == 1;
+    if (r == kRowTimer) return !g_training;
+    if (TourneyChosen()) return r == kRowTeams || r == kRowFighters || r == kRowCpu;
+    if (BossChosen()) return r == kRowTeams || r == kRowCpu;   // (one life each)
     if (g_val[kRowTeams] == kVsHeroClash)
         return r != kRowMatch && r != kRowAssists && r != kRowFighters && r != kRowScreens;
     return r != kRowLives;
@@ -532,7 +591,9 @@ bool VisChanged() {
     for (int i = 0; i < g_shownRows; i++) if (!RowShown(g_vis[i])) return true;
     return false;
 }
-void BuildVis() { g_shownRows = 0; for (int r = 0; r < kRows; r++) if (RowShown(r)) g_vis[g_shownRows++] = r; }
+constexpr int kRowOrder[] = {kRowTeams, kRowFormat, kRowSeries, kRowRepick, kRowLosers, kRowMatch, kRowAssists, kRowFighters, kRowScreens, kRowCpu, kRowLives, kRowRatio, kRowTimer};   // top to bottom
+static_assert(sizeof(kRowOrder) / sizeof(kRowOrder[0]) == kRows, "every row once");
+void BuildVis() { g_shownRows = 0; for (int r : kRowOrder) if (RowShown(r)) g_vis[g_shownRows++] = r; }
 int SlotOf(int r) { for (int i = 0; i < g_shownRows; i++) if (g_vis[i] == r) return i; return -1; }
 
 void RowLook(uint8_t* o, int r) {
@@ -555,6 +616,7 @@ void ShowRow(uint8_t* o, int r) {
 void FixValues(uint8_t* o) {
     for (int r = 0; r < kRows; r++) {      // top to bottom: a row only depends on the rows above it
         if (ValueAllowed(r, g_val[r])) continue;
+        if (r == kRowTeams) { g_val[r] = kVsDefault; if (o) ShowRow(o, r); continue; }   // (Tournament in Training)
         for (int v = 0; v < kSettings[r].count; v++)
             if (ValueAllowed(r, v)) { g_val[r] = v; break; }
         if (o) ShowRow(o, r);
@@ -593,11 +655,14 @@ void CloseVs(uint8_t* o) {      // back to Arcade / Versus / Training: the popup
 
 void LogVs(const char* what) {
     if (!g_log) return;
-    char b[200];
-    wsprintfA(b, "mode popup: %s (%s, %s, assists: %s, %s, %s%s)", what, kSettings[kRowTeams].values[g_val[kRowTeams]],
-              kSettings[kRowMatch].values[g_val[kRowMatch]], kSettings[kRowAssists].values[g_val[kRowAssists]],
+    char b[240];
+    wsprintfA(b, "mode popup: %s (%s, %s, assists: %s, %s, %s%s%s%s)", what, kSettings[kRowTeams].values[g_val[kRowTeams]],
+              kSettings[kRowMatch].values[SimulChosen() ? kMatchRowSimul : g_val[kRowMatch]], kSettings[kRowAssists].values[g_val[kRowAssists]],
               kSettings[kRowFighters].values[g_val[kRowFighters]], kSettings[kRowScreens].values[g_val[kRowScreens]],
-              !RatioApplies() ? "" : g_val[kRowRatio] ? ", ratio: Auto" : ", ratio: Off");
+              !RatioApplies() ? "" : g_val[kRowRatio] ? ", ratio: Auto" : ", ratio: Off",
+              !TourneyChosen() ? "" : g_val[kRowSeries] ? (g_val[kRowFormat] ? ", tournament: Round Robin, one at a time" : g_val[kRowLosers] ? ", tournament: Knockout + losers bracket, one at a time" : ", tournament: Knockout, one at a time")
+                  : g_val[kRowFormat] ? ", tournament: Round Robin" : g_val[kRowLosers] ? ", tournament: Knockout + losers bracket" : ", tournament: Knockout",
+              g_val[kRowTimer] && !g_training ? ", infinite timer" : "");
     g_log(b);
 }
 
@@ -616,9 +681,10 @@ bool ArcEnabled(int r) {
     if (r == kArcAssists) return g_arcVal[kArcMatch] == 0 && g_arcVal[kArcPlayers] > 0 && g_arcVal[kArcHeroes] > 0;
     if (r == kArcHeroes) return g_arcVal[kArcPlayers] < 2;                                // 3 players: always 3 heroes
     if (r == kArcPool) return g_arcVal[kArcStages] == 0;                                  // Random Stages
+    if (r == kArcRatio) return g_arcVal[kArcHeroes] < 2;                                  // the CPU team always has 3
     return true;
 }
-static const wchar_t* const kArcKeys[kArcRows] = {L"players", L"heroes", L"match", L"assists", L"stages", L"pool"};
+static const wchar_t* const kArcKeys[kArcRows] = {L"players", L"heroes", L"match", L"assists", L"stages", L"pool", L"ratio"};
 void ArcLoad() {
     if (g_arcLoaded) return;
     g_arcLoaded = true;
@@ -689,11 +755,12 @@ void OpenArc(uint8_t* o) {
 void LogArc(const char* what) {
     if (!g_log) return;
     char b[200];
-    _snprintf_s(b, _TRUNCATE, "mode popup: %s (arcade: %s, %s, %s, assists: %s, %s, pool: %s)", what,
+    _snprintf_s(b, _TRUNCATE, "mode popup: %s (arcade: %s, %s, %s, assists: %s, %s, pool: %s%s)", what,
                 kArcSettings[kArcPlayers].values[g_arcVal[kArcPlayers]], kArcSettings[kArcHeroes].values[g_arcVal[kArcHeroes]],
                 kArcSettings[kArcMatch].values[g_arcVal[kArcMatch]],
                 kArcSettings[kArcAssists].values[g_arcVal[kArcAssists]], kArcSettings[kArcStages].values[g_arcVal[kArcStages]],
-                kArcSettings[kArcPool].values[g_arcVal[kArcPool]]);
+                kArcSettings[kArcPool].values[g_arcVal[kArcPool]],
+                !ArcEnabled(kArcRatio) ? "" : g_arcVal[kArcRatio] ? ", ratio: Auto" : ", ratio: Off");
     g_log(b);
 }
 
@@ -744,6 +811,7 @@ void ModeUpdateInner(uint8_t* o) {
             g_training = false;
             LeaveVersus();
             InterlockedExchange(&g_teamPlay, 0);
+            InterlockedExchange(&g_boss, 0);
             ArcFixValues();
             InterlockedExchange(&g_arcHeroes, g_arcVal[kArcHeroes] + 1);
             InterlockedExchange(&g_teamSize[0], g_arcVal[kArcHeroes] + 1);   // (Team Brawl seats: ClashSeat / ClashFighters)
@@ -753,6 +821,7 @@ void ModeUpdateInner(uint8_t* o) {
             InterlockedExchange(&g_arcBrawl, g_arcVal[kArcMatch] == 1);
             InterlockedExchange(&g_arcStages, g_arcVal[kArcStages]);
             InterlockedExchange(&g_arcPool, g_arcVal[kArcPool]);
+            InterlockedExchange(&g_ratio, ArcEnabled(kArcRatio) && g_arcVal[kArcRatio] == 1);
             InterlockedExchange(&g_arcBrawlLive, 0);
             // Assist calls: Each Player only means something in Tag Team with teammates (MatchType 1 = Player Assists)
             InterlockedExchange(&g_matchType, ArcEnabled(kArcAssists) && g_arcVal[kArcAssists] == 1 ? 1 : 0);
@@ -776,13 +845,20 @@ void ModeUpdateInner(uint8_t* o) {
             g_decideRow = SlotOf(g_row) < 0 ? 0 : SlotOf(g_row);
             InterlockedExchange(&g_arcade, 0);
             InterlockedExchange(&g_arcBrawlLive, 0);
-            InterlockedExchange(&g_vsMode, TeamPlayChosen() ? kVsHeroClash : g_val[kRowTeams]);   // Team Play runs as a Hero Clash fight
+            InterlockedExchange(&g_vsMode, TeamPlayChosen() || BossChosen() ? kVsHeroClash : TourneyChosen() ? kTeams3v3 : g_val[kRowTeams]);   // Team Play and Boss Clash run as a Hero Clash fight
+            InterlockedExchange(&g_boss, BossChosen());
             InterlockedExchange(&g_teamSize[0], kVsModes[g_val[kRowTeams]].left);
             InterlockedExchange(&g_teamSize[1], kVsModes[g_val[kRowTeams]].right);
             InterlockedExchange(&g_teamPlay, TeamPlayChosen() ? kVsModes[g_val[kRowTeams]].left + kVsModes[g_val[kRowTeams]].right : 0);
             InterlockedExchange(&g_matchType, MatchTypeOf());
+            InterlockedExchange(&g_infTimer, !g_training && g_val[kRowTimer] == 1);
             InterlockedExchange(&g_ratio, RatioApplies() && g_val[kRowRatio] == 1);
-            InterlockedExchange(&g_screens, OneScreen() ? 1 : g_val[kRowScreens] + 1);   // (row hidden on one screen)
+            InterlockedExchange(&g_tourney, TourneyChosen());
+            InterlockedExchange(&g_losers, KnockoutChosen() && g_val[kRowLosers] == 1);
+            InterlockedExchange(&g_repick, TourneyChosen() && g_val[kRowFormat] == 1 && g_val[kRowRepick] == 1);
+            InterlockedExchange(&g_robin, TourneyChosen() && g_val[kRowFormat] == 1);
+            InterlockedExchange(&g_oneByOne, TourneyChosen() && g_val[kRowSeries] == 1);
+            InterlockedExchange(&g_screens, OneScreen() || TourneyChosen() ? 1 : g_val[kRowScreens] + 1);   // (row hidden on one screen)
             InterlockedExchange(&g_fighters, g_val[kRowFighters]);
             InterlockedExchange(&g_cpuRandom, !g_training && g_val[kRowCpu] == 1);
             InterlockedExchange(&g_lives, g_val[kRowTeams] == kVsHeroClash ? g_val[kRowLives] + 1 : 1);
@@ -848,9 +924,13 @@ void ModeUpdateInner(uint8_t* o) {
             ShowHelp();
         } else if (kSettings[g_row].count > 1) {
             int n = kSettings[g_row].count;
-            if (int dir = reinterpret_cast<SelectFn>(kSelectLR)(o, &g_val[g_row], 0, n - 1, 3)) {
-                for (int guard = 0; guard < n && !ValueAllowed(g_row, g_val[g_row]); guard++)   // skip (wrapping)
-                    g_val[g_row] = (g_val[g_row] + (dir > 0 ? 1 : -1) + n) % n;
+            auto valueAt = [&](int at) { return g_row == kRowTeams ? kVsOrder[at] : at; };
+            int at = g_val[g_row];
+            if (g_row == kRowTeams) for (int i = 0; i < n; i++) if (kVsOrder[i] == g_val[g_row]) { at = i; break; }
+            if (int dir = reinterpret_cast<SelectFn>(kSelectLR)(o, &at, 0, n - 1, 3)) {
+                for (int guard = 0; guard < n && !ValueAllowed(g_row, valueAt(at)); guard++)   // skip (wrapping)
+                    at = (at + (dir > 0 ? 1 : -1) + n) % n;
+                g_val[g_row] = valueAt(at);
                 ShowRow(o, g_row);
                 FixValues(o);                                         // e.g. 1 vs 1 drops Each Player
                 RowLook(o, kRowMatch);                                // rows below grey out / back in
@@ -874,7 +954,8 @@ void ModeUpdateInner(uint8_t* o) {
             // The launch sets them again from the settings.)
             InterlockedExchange(&g_teamPlay, 0);
             InterlockedExchange(&g_arcBrawlLive, 0);
-            assign::Open(vm.left, vm.right, SimulChosen(), g_training, g_val[kRowTeams] == kVsHeroClash, TeamPlayChosen());
+            InterlockedExchange(&g_boss, BossChosen());
+            assign::Open(vm.left, vm.right, SimulChosen(), g_training, ClashChosen(), TeamPlayChosen(), false, false, BossChosen());
         } else if (o[8] == 4) {            // back -> Arcade / Versus / Training again
             o[8] = 1; o[9] = 0;
             g_vsOpen = false;
@@ -1170,7 +1251,7 @@ void DrawTally(const bool* seated) {
     menuovl::RectV(X0, Y0, X1, Y1, 0xFF14183A, 0xFF0A0C1E);
     menuovl::RectH(X0, Y0, X1, Y0 + 3, 0x00FFD040, 0xC0FFD040);
     menuovl::Frame(X0, Y0, X1, Y1, 2, 0x50FFFFFF);
-    const bool clash = g_vsMode == kVsHeroClash && !g_teamPlay;
+    const bool boss = BossClash(), clash = g_vsMode == kVsHeroClash && !g_teamPlay && !boss;
     // headline: this game's result
     char head[32] = "DRAW";
     uint32_t hc = 0xFFE0E4F0;
@@ -1182,6 +1263,9 @@ void DrawTally(const bool* seated) {
             if (seated[first]) _snprintf_s(head, _TRUNCATE, "%dP WINS!", first + 1);
             else strcpy_s(head, "CPU WINS!");
             hc = cursor::ColorArgbReal(first) | 0xFF000000;
+        } else if (boss) {
+            strcpy_s(head, (wm >> kBossRec) & 1 ? "THE BOSS WINS!" : "THE BOSS IS DOWN!");
+            hc = 0xFFFFD84A;
         } else {
             bool anyHuman = false;
             for (int i = 0; i < 6; i++) if ((wm & (1u << i)) && seated[i]) anyHuman = true;
@@ -1198,14 +1282,15 @@ void DrawTally(const bool* seated) {
     int order[6], n = 0;
     int most = 0;
     for (int i = 0; i < 6; i++) if (g_tally.inMask & (1u << i)) most = (std::max)(most, g_tally.wins[i]);
-    if (clash) { for (int i = 0; i < 6; i++) if (g_tally.inMask & (1u << i)) order[n++] = i; }
+    if (boss) { for (int i : {0, 2, 3, 4, 5, kBossRec}) if (g_tally.inMask & (1u << i)) order[n++] = i; }   // the challengers, "VS", the boss
+    else if (clash) { for (int i = 0; i < 6; i++) if (g_tally.inMask & (1u << i)) order[n++] = i; }
     else {
         for (int i = 0; i < 6; i += 2) if (g_tally.inMask & (1u << i)) order[n++] = i;
         for (int i = 1; i < 6; i += 2) if (g_tally.inMask & (1u << i)) order[n++] = i;
     }
     if (!n) return;
     int left = 0;
-    for (int k = 0; k < n; k++) if (!(order[k] & 1)) left++;
+    for (int k = 0; k < n; k++) if (boss ? order[k] != kBossRec : !(order[k] & 1)) left++;
     const float gap = 22, vs = clash ? 0.f : 110.f;
     float cw = (X1 - X0 - 60 - vs - gap * (n - 1)) / n;
     if (cw > 230) cw = 230;
@@ -1247,13 +1332,16 @@ void ResUpdate(uint8_t* o) {
     }
     __try {
         // Wait for the window's open animation before drawing on top of it.
-        if (!g_resOpenedAt || GetTickCount() - g_resOpenedAt < 450) return;
+        const bool champion = Tournament() && tourney::Champion(nullptr) >= 0;
+        const DWORD opening = champion ? 100 : 450;   // (e180o: a tournament covers the whole window, before the game's WIN / LOSE fades in)
+        if (!g_resOpenedAt || GetTickCount() - g_resOpenedAt < opening) return;
         bool seated[6] = {};   // player or CPU as it was when the game ended (controllers may come and go since)
         const bool tally = TallyMatchI() && g_tally.launch == g_launches && g_tally.games > 0;
         const unsigned hm = tally ? g_tally.humanMask : HumanSeats();
         for (int i = 0; i < 6; i++) seated[i] = (hm >> i) & 1;
         menuovl::Begin();
-        if (tally) DrawTally(seated);
+        if (champion) tourney::DrawResults(268, 232, 1652, 826, (GetTickCount() - g_resOpenedAt - opening) / 1000.f);
+        else if (tally) DrawTally(seated);
         else for (int side = 0; side < 2; side++) DrawResTags(side, seated, VersusSize(g_vsMode, side));
         menuovl::End();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1368,7 +1456,71 @@ int VersusModeCount() { return kVsCount; }
 int g_clashFighters = 6;
 // (Arcade Team Brawl, TheSplitScreenGuy 2026-12-19: while its fight is on it is a Team Play fight, the team's 1-3 heroes vs the
 // CPU's 3: g_teamSize = {Heroes, 3}, set at the launch, as a Versus Team Play 1 vs 3 / 2 vs 3)
-int ClashFighters() { return g_arcBrawlLive ? int(g_teamSize[0] + g_teamSize[1]) : g_teamPlay ? (int)g_teamPlay : g_clashFighters; }
+// Boss Clash (2026-12-30): a Hero Clash of six with two sides, the boss (record 1 = 2P, the right seat of the Controllers screen)
+// and the five others. SameSide: the two records never fight each other (Hero Clash: only i == j; Team Play: the teams).
+bool BossClash() { return g_boss != 0 && g_vsMode == kVsHeroClash && g_teamPlay == 0 && g_arcade == 0; }
+float BossSize() { return BossClash() ? g_bossSet[0] / 100.f : 1.f; }
+int BossDamage() { return BossClash() ? (int)g_bossSet[1] : 100; }
+int BossMeter() { return BossClash() ? (int)g_bossSet[2] : 100; }
+int BossHealth() { return BossClash() ? (std::max)(10, (int)g_bossSet[8]) : 100; }
+int BossBlocking() { return BossClash() ? (int)g_bossSet[3] : 2; }
+int BossArmorBack() { return 60 * (std::max)(1, (int)g_bossSet[7]); }
+int BossArmorDmg() { return BossClash() && g_bossSet[5] == 1 ? (std::max)(1, (int)g_bossSet[6]) : 0; }
+int BossArmor() { return BossClash() ? (std::max)(1, (int)g_bossSet[4]) : 1; }
+bool InfiniteTimer() { return g_infTimer != 0 && g_vsMode >= 0 && g_arcade == 0 && VersusMode() >= 0 && !TrainingLaunch(); }
+// The boss's settings (BossSet rows). The values as the screen shows them.
+struct BossRow { const char* label; const char* v[6]; int pct[6]; int n; const char* help[6]; };
+const BossRow kBossRows[kBossSetN] = {
+    {"SIZE", {"NORMAL", "1.25X", "1.5X", "1.75X", "2X", "3X"}, {100, 125, 150, 175, 200, 300}, 6,
+     {"AS BIG AS EVERYONE ELSE", "A BIT BIGGER, ATTACKS AND ALL", "HALF AS BIG AGAIN, ATTACKS AND ALL", "MUCH BIGGER, ATTACKS AND ALL",
+      "TWICE AS BIG. WORKS BEST FOR TALL CHARACTERS", "THREE TIMES AS BIG. BEST FOR SMALL ONES, LIKE SERVBOT"}},
+    {"DAMAGE", {"NORMAL", "1.25X", "1.5X", "2X", "3X"}, {100, 125, 150, 200, 300}, 5,
+     {"HITS AS HARD AS EVERYONE ELSE", "HITS A QUARTER HARDER", "HITS HALF AS HARD AGAIN", "HITS TWICE AS HARD", "HITS THREE TIMES AS HARD"}},
+    {"METER GAIN", {"NORMAL", "1.5X", "2X", "3X", "5X"}, {100, 150, 200, 300, 500}, 5,
+     {"GAINS HYPER METER LIKE EVERYONE ELSE", "GAINS HYPER METER HALF AS FAST AGAIN", "GAINS HYPER METER TWICE AS FAST",
+      "GAINS HYPER METER THREE TIMES AS FAST", "GAINS HYPER METER FIVE TIMES AS FAST"}},
+    {"BLOCKING", {"NEVER", "WHEN BROKEN", "ALWAYS"}, {0, 1, 2}, 3,
+     {"THE BOSS CAN'T BLOCK", "THE BOSS ONLY BLOCKS WHILE ITS ARMOR IS BROKEN", "THE BOSS CAN BLOCK. BLOCKED HYPERS STILL COUNT AGAINST ITS ARMOR"}},
+    {"HYPERS TO BREAK IT", {"1", "2", "3", "4", "5"}, {1, 2, 3, 4, 5}, 5,
+     {"ONE HYPER COMBO BREAKS THE ARMOR", "TWO HYPER COMBOS BREAK THE ARMOR", "THREE HYPER COMBOS BREAK THE ARMOR", "FOUR HYPER COMBOS BREAK THE ARMOR", "FIVE HYPER COMBOS BREAK THE ARMOR"}},
+    {"ARMOR BREAKS BY", {"HYPERS", "DAMAGE"}, {0, 1}, 2, {"ONLY HYPER COMBOS BREAK THE ARMOR", "EVERY HIT WEARS THE ARMOR DOWN, HYPERS THE MOST"}},
+    {"DAMAGE TO BREAK IT", {"5%", "10%", "15%", "20%"}, {5, 10, 15, 20}, 4,
+     {"BREAKS ONCE THE BOSS LOST 5% OF ITS HEALTH", "BREAKS ONCE THE BOSS LOST 10% OF ITS HEALTH", "BREAKS ONCE THE BOSS LOST 15% OF ITS HEALTH", "BREAKS ONCE THE BOSS LOST 20% OF ITS HEALTH"}},
+    {"ARMOR RETURNS", {"3 SECONDS", "5 SECONDS", "7 SECONDS", "10 SECONDS", "15 SECONDS"}, {3, 5, 7, 10, 15}, 5,
+     {"THE ARMOR IS BACK AFTER 3 SECONDS. HARD", "THE ARMOR IS BACK AFTER 5 SECONDS", "THE ARMOR IS BACK AFTER 7 SECONDS", "THE ARMOR IS BACK AFTER 10 SECONDS", "THE ARMOR IS BACK AFTER 15 SECONDS. EASY"}},
+    {"HEALTH", {"NORMAL", "1.5X", "3X", "4.5X", "6X", "9X"}, {100, 150, 300, 450, 600, 900}, 6,   // (against one challenger's: TheSplitScreenGuy 2026-12-30)
+     {"AS MUCH HEALTH AS A CHALLENGER", "HALF AS MUCH AGAIN AS A CHALLENGER. FOR SMALL FIGHTS", "THREE TIMES A CHALLENGER'S HEALTH", "FOUR AND A HALF TIMES A CHALLENGER'S HEALTH", "SIX TIMES A CHALLENGER'S HEALTH", "NINE TIMES A CHALLENGER'S HEALTH. A LONG FIGHT"}}};
+int BossSetIndex(int r) {   // the nearest value the row has
+    int best = 0;
+    for (int i = 1; i < kBossRows[r].n; i++) if (abs(kBossRows[r].pct[i] - (int)g_bossSet[r]) < abs(kBossRows[r].pct[best] - (int)g_bossSet[r])) best = i;
+    return best;
+}
+const char* BossSetLabel(int r) { return kBossRows[r].label; }
+const char* BossSetValue(int r, int pct) {
+    for (int i = 0; i < kBossRows[r].n; i++) if (kBossRows[r].pct[i] == pct) return kBossRows[r].v[i];
+    static char b[2][12]; static int k = 0; k ^= 1;
+    _snprintf_s(b[k], _TRUNCATE, "%d%%", pct);   // (a preset edited by hand)
+    return b[k];
+}
+const char* BossSetHelp(int r) { return kBossRows[r].help[BossSetIndex(r)]; }
+int BossSet(int r) { return (int)g_bossSet[r]; }
+void SetBossSet(int r, int pct) { if (r >= 0 && r < kBossSetN) InterlockedExchange(&g_bossSet[r], pct); }
+void StepBossSet(int r, int d) { const int n = kBossRows[r].n; SetBossSet(r, kBossRows[r].pct[(BossSetIndex(r) + d + n) % n]); }
+static const wchar_t* const kBossIni[kBossSetN] = {L"bossSize", L"bossDamage", L"bossMeter", L"bossBlocking", L"bossArmor", L"bossBreakBy", L"bossBreakDamage", L"bossArmorBack", L"bossHealth"};
+void LoadBossSet(const wchar_t* ini) {
+    for (int r = 0; r < kBossSetN; r++) {
+        SetBossSet(r, (int)GetPrivateProfileIntW(L"clash", kBossIni[r], (int)g_bossSet[r], ini));
+        SetBossSet(r, kBossRows[r].pct[BossSetIndex(r)]);
+    }
+}
+void SaveBossSet() {
+    if (input::IniPath().empty()) return;
+    for (int r = 0; r < kBossSetN; r++) { wchar_t b[12]; wsprintfW(b, L"%d", BossSet(r)); WritePrivateProfileStringW(L"clash", kBossIni[r], b, input::IniPath().c_str()); }
+}
+int BossChallengers() { return (int)g_bossSeats; }
+void SetBossChallengers(int n) { InterlockedExchange(&g_bossSeats, n < 1 ? 1 : n > 5 ? 5 : n); }
+bool SameSide(int i, int j) { return i == j || (BossClash() ? (i == kBossRec) == (j == kBossRec) : TeamPlay() && ((i ^ j) & 1) == 0); }
+int ClashFighters() { return g_boss && !g_arcBrawlLive && !g_teamPlay ? (int)g_bossSeats + 1 : g_arcBrawlLive ? int(g_teamSize[0] + g_teamSize[1]) : g_teamPlay ? (int)g_teamPlay : g_clashFighters; }
 bool TeamPlay() { return (g_teamPlay != 0 && g_vsMode == kVsHeroClash) || g_arcBrawlLive != 0; }
 bool ArcadeLaunch() { return g_arcade != 0 && g_choice == 1 && !g_sessionVanilla; }
 int ArcadePlayers() { return (int)g_arcPlayers; }
@@ -1389,6 +1541,9 @@ void NoteMatchEnd(unsigned winMask, unsigned inMask, const int ch[6]) { NoteMatc
 volatile LONG g_teamArrows = 1;   // [clash] teamArrows: Team Play arrows over the fighters (editor Game settings)
 bool TeamArrows() { return g_teamArrows != 0; }
 void SetTeamArrows(bool on) { InterlockedExchange(&g_teamArrows, on ? 1 : 0); }
+volatile LONG g_armorFx = 1;   // [clash] bossArmorFx: the super armor on the boss's sprite (TheSplitScreenGuy 2026-12-30: off for clean clips)
+bool ArmorFx() { return g_armorFx != 0; }
+void SetArmorFx(bool on) { InterlockedExchange(&g_armorFx, on ? 1 : 0); }
 // [clash] team1Color / team2Color = rrggbb (TheSplitScreenGuy 2026-12-10, editor Game settings): Team Play's arrows and card
 // backgrounds; -1 (unset) = 1P's / 2P's player colour
 volatile LONG g_teamColor[2] = {-1, -1};
@@ -1398,7 +1553,7 @@ uint32_t TeamColorArgb(int team) {
     const int c = TeamColorSetting(team & 1);
     return c >= 0 ? 0xFF000000u | uint32_t(c) : cursor::ColorArgbReal(team & 1) | 0xFF000000u;
 }
-int ClashLives() { return HeroClash() && !TeamPlay() ? (int)g_lives : 1; }   // (Team Play: one life - the Lives row is Hero Clash's)
+int ClashLives() { return HeroClash() && !TeamPlay() && !BossClash() ? (int)g_lives : 1; }   // (Team Play: one life - the Lives row is Hero Clash's)
 int ClashLivesLeft(int rec) { return rec >= 0 && rec < 6 ? (int)g_livesLeft[rec] : 0; }
 void SetClashLivesLeft(int rec, int n) { if (rec >= 0 && rec < 6) InterlockedExchange(&g_livesLeft[rec], n); }
 bool PauseMenuOpen() { return g_pauseState != 0 && GetTickCount() - g_pauseSeen < 150; }
@@ -1418,14 +1573,26 @@ int TeamPicks(int mode, int side) {
     n *= g_fighters + 1;
     return n > 3 ? 3 : n;
 }
+bool Tournament() { return g_tourney != 0 && g_arcade == 0 && g_vsMode == kTeams3v3; }
+bool TournamentChosen() { return TourneyChosen(); }
+bool LosersBracket() { return Tournament() && g_losers != 0; }
+bool RoundRobin() { return Tournament() && g_robin != 0; }
+bool RoundRobinChosen() { return TourneyChosen() && g_val[kRowFormat] == 1; }
+bool NewTeams() { return RoundRobin() && g_repick != 0; }
+bool OneAtATime() { return Tournament() && g_oneByOne != 0; }
 bool RatioMatch() {   // (Team Play runs as Hero Clash with its own team sizes)
-    if (g_ratio == 0 || g_arcade != 0) return false;
+    if (g_ratio == 0) return false;
+    if (g_arcade != 0) return ArcadeHeroes() < 3;   // (the player team is side 0, the CPU team always has 3)
     return TeamPlay() ? g_teamSize[0] != g_teamSize[1] : Uneven(g_vsMode);
+}
+int RatioSize(int side) {   // heroes on a team, for the ratio
+    if (g_arcade != 0) return (side & 1) == 0 ? ArcadeHeroes() : 3;
+    return VersusSize(g_vsMode, side & 1);
 }
 bool HealthRatio(int side, int* num, int* den) {
     *num = *den = 1;
     if (!RatioMatch()) return false;
-    const int own = VersusSize(g_vsMode, side), other = VersusSize(g_vsMode, side ^ 1);
+    const int own = RatioSize(side), other = RatioSize(side ^ 1);
     if (own >= other) return false;
     *num = other; *den = own;
     return true;

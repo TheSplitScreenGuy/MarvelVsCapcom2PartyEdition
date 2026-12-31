@@ -84,7 +84,7 @@ GUIDE_PARTS.push(...[
 <li>To change it later, click the skin in the <b>Skins</b> box, make your changes and <b>Save</b> again with the same name (it asks before replacing).</li>
 </ul>`
   },
-  { s: "Characters", t: "Saving and managing skins", k: "skins save delete load limit hyper background skin name party_palettes 100",
+  { s: "Characters", t: "Saving and managing skins", k: "skins save delete load limit hyper background super armor color boss clash skin name party_palettes 100",
     b: `<p>A <b>skin</b> is a character's colours plus any pixel edits and redrawn frames you made. Skins are kept in the mod's <code>party_palettes</code> folder in the game folder.</p>
 <h4>Saving</h4>
 <ol>
@@ -101,6 +101,8 @@ GUIDE_PARTS.push(...[
 </ul>
 <h4>Hyper background</h4>
 <p>Each skin can pick its own screen behind its hyper combos with <b>Hyper background</b>: <b>Game settings choice</b> (the default), <b>Player colour</b>, <b>This colour:</b> (pick one), <b>Game default (blue)</b> or <b>No effect</b>. It's saved with the skin.</p>
+<h4>Super armor colour</h4>
+<p>In <b>Boss Clash</b> the boss wears super armor. With <b>Super armor colour</b> a skin can have its own: pick <b>This colour:</b> and choose one. It colours the shine on the sprite and the shield on the boss's card. The default is blue. It's saved with the skin, so the built-in colours always wear the blue one.</p>
 <h4>Steady colours</h4>
 <p>Some fighters' colours shimmer or flash white in the game (Iceman, Silver Samurai...). Tick <b>Steady colours (no shimmer or white flashes)</b> to keep this skin's colours steady. It's saved with the skin.</p>
 <h4>Good to know</h4>

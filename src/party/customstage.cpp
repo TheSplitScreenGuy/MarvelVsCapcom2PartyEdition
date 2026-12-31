@@ -34,6 +34,7 @@ float PartyStageCamX();   // party.cpp: the Hero Clash camera's x ("camera" trig
 bool PartyFloorLift(float lift);   // party.cpp: every hero up by lift (Hero Clash camera only; false = not now)
 void PartySetFallCam(float c);     // party.cpp: the Hero Clash camera this far above its height (a breaking floor's fall)
 void PartyFallDeck(float y); float PartyFallGround(float x, float y);   // party.cpp: a fall onto a floor without ground ("noFloorFrom")
+void PartyStageGravity(float k);   // party.cpp: every frame: a trigger's "gravity" on the heroes in the air (1 = as usual)
 void PartyFallGravity(float k);    // party.cpp: every frame of a fall: heroes in the air fall with gravity x k (k <= 0: restore)
 void PartyFallDrive(int phase, float k);   // party.cpp: the smooth fall (1 the break, 2 every frame, 0 over)
 void PartyRegularWalls(float mw, float sw, float sc);  // party.cpp: a regular match's camera / walls held inside the stage's ends (all 0 = the game's own)
@@ -212,7 +213,7 @@ uint32_t HexColor(const std::string& s, uint32_t d) {
 // the last key it eases back to the first; <= the last key's time = no wrap, it starts over), "id" + "parent" (another
 // model layer's id): the child follows the parent's motion (keys, spins, bob) around the parent's pivot, keeping where
 // it was placed (its pose is relative to the parent's pose at time 0); its own keys / spins come on top.
-struct MKey { float t = 0, x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0, scale = 1; int ease = 0; };   // ease 0 smooth, 1 linear, 2 hold
+struct MKey { float t = 0, x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0, scale = 1, u = 0, v = 0; int ease = 0; };   // ease 0 smooth, 1 linear, 2 hold
 // More animations of one layer (future-work item 32, TheSplitScreenGuy 2026-12-10): "anims": [{"name", "keys": [...] (as "keys"),
 // "loop" s, "once"}]; a trigger's layer effect "anim": name swaps that one in (keys, loop, once) and restarts the
 // layer's clock at the effect. Without one, "keys" / "loop" play as before (the main animation).
@@ -232,7 +233,7 @@ struct MPose {
     // keyframed pictures ignored those effects in the game (Glitchlight's Bytewyrm never rose out of its lake)
     float fx = 0, fy = 0, fs = 1;
 };
-void SampleKeys(const MPose& p, double t, float o[7]);
+void SampleKeys(const MPose& p, double t, float o[9]);
 struct LayerDef {
     std::string name, image;
     float depth = -1;   // (a float since 2026-12-07: -1.5 / 0.3 were cut to -1 / 0 -> -1, so 'in front' grass sat behind the fighters)
@@ -315,6 +316,7 @@ struct LayerDef {
     // bubbling surface; 0 = all together); "uvScrollU" / "uvScrollV" = texture repeats per second. A model whose
     // uvs leave 0..1 (or scroll) tiles its picture.
     float wave = 0, waveT = 6, waveStep = 30, uvScrollU = 0, uvScrollV = 0;
+    bool keySlide = false;   // a keyframe with "slideU" / "slideV" (model layers)
     // a model's stretch along its own x / y / z (TheSplitScreenGuy 2026-12-08), on top of "scale"; children don't inherit it
     float scaleX = 1, scaleY = 1, scaleZ = 1;
     // more shapes of one model (2026-12-08, Cave (Lava)'s bats: 3 wing poses): "poses": [more OBJ files], shown in turn
@@ -378,6 +380,7 @@ struct LayerDef {
 //   {"target":"shake", "amount" (fighters' pixels)}   {"target":"flash", "color", "amount", "front", "add"}
 //   {"target":"shadow", "angle", "height", "dark", "flicker" (0..1: the light wavers like a fire)} (the fighters' shadows; "shadow" below)
 //   {"target":"fighters", "color", "amount" (0..1 towards the colour), "glow" (0..1 brighter)} (the fighters' tint; "fighterTint")
+//   {"target":"gravity", "amount" (0.2 .. 2: x MvC2's own, 0.6 = floaty; Hero Clash / Boss Clash only; 2026-12-30)}
 //   {"target":"sound", "file" (a .wav in the stage's folder), "volume" (x the game's effect volume, 0..2), "pan" (-1..1),
 //    "loop"}: once at the effect's start ("delay" after the fire), or a loop whose volume follows the envelope - loops of one
 //    file combine like the other effects (in fire order, each moves it towards its volume), starting from the stage's
@@ -386,7 +389,7 @@ constexpr int kMaxTrig = 64;
 enum { kFOpacity = 1, kFBright = 2, kFScale = 4, kFDx = 8, kFDy = 16, kFColor = 32, kFAmount = 64, kFIntensity = 128, kFRadius = 256,
        kFAngle = 512, kFHeight = 1024, kFDark = 2048, kFFlicker = 4096, kFGlow = 8192, kFStreak = 16384 };
 struct FxDef {
-    int kind = 0;                 // 0 layer, 1 light, 2 haze, 3 sky, 4 shake, 5 flash, 6 shadow, 7 fighters, 8 sound
+    int kind = 0;                 // 0 layer, 1 light, 2 haze, 3 sky, 4 shake, 5 flash, 6 shadow, 7 fighters, 8 sound, 9 gfx, 10 gravity
     std::string layer;            // kind 0
     std::vector<int> srcs;        // kind 0: the matching layers (stage.json indices; Apply)
     int light = 0;                // kind 1 (0-based)
@@ -665,7 +668,7 @@ bool ParseStage(const std::string& text, StageDef* d) {
                     if (f.t != JVal::Obj || T.fx.size() >= 32) continue;
                     FxDef F;
                     const std::string tg = f.str("target", "layer");
-                    F.kind = tg == "light" ? 1 : tg == "haze" ? 2 : tg == "sky" ? 3 : tg == "shake" ? 4 : tg == "flash" ? 5 : tg == "shadow" ? 6 : tg == "fighters" ? 7 : tg == "sound" ? 8 : tg == "gfx" ? 9 : 0;
+                    F.kind = tg == "light" ? 1 : tg == "haze" ? 2 : tg == "sky" ? 3 : tg == "shake" ? 4 : tg == "flash" ? 5 : tg == "shadow" ? 6 : tg == "fighters" ? 7 : tg == "sound" ? 8 : tg == "gfx" ? 9 : tg == "gravity" ? 10 : 0;
                     F.layer = f.str("layer", "");
                     F.light = int(f.num("light", 1)) - 1;
                     auto num = [&](const char* k, uint32_t bit, float* v, double lo, double hi) {
@@ -678,7 +681,7 @@ bool ParseStage(const std::string& text, StageDef* d) {
                     num("streak", kFStreak, &F.streak, 0, 1);
                     num("dx", kFDx, &F.dx, -5000, 5000);
                     num("dy", kFDy, &F.dy, -5000, 5000);
-                    num("amount", kFAmount, &F.amount, 0, F.kind == 4 ? 200 : 1);
+                    num("amount", kFAmount, &F.amount, F.kind == 10 ? 0.2 : 0, F.kind == 4 ? 200 : F.kind == 10 ? 2 : 1);
                     num("intensity", kFIntensity, &F.intensity, 0, 10);
                     num("radius", kFRadius, &F.radius, 1, 20000);
                     num("angle", kFAngle, &F.angle, -720, 720);
@@ -868,6 +871,9 @@ bool ParseStage(const std::string& text, StageDef* d) {
                     q.x = float(k.num("x", L.x)); q.y = float(k.num("y", L.y)); q.z = float(k.num("z", L.z));
                     q.yaw = float(k.num("yaw", L.yaw)); q.pitch = float(k.num("pitch", L.pitch)); q.roll = float(k.num("roll", L.roll));
                     q.scale = float(std::max(0.001, std::min(1000.0, k.num("scale", L.scale))));
+                    // the picture slid across the model at this key, in repeats: a globe that turns faster and faster (TheSplitScreenGuy 2026-12-30, Silo)
+                    q.u = float(k.num("slideU", 0)); q.v = float(k.num("slideV", 0));
+                    if (q.u != 0.f || q.v != 0.f) L.keySlide = true;
                     const std::string e = k.str("ease", "smooth");
                     q.ease = e == "linear" ? 1 : e == "hold" ? 2 : 0;
                     out.push_back(q);
@@ -1621,7 +1627,7 @@ struct DrawLayer {
     videolayer::ClipPtr video;              // a video layer's film (EmitLayer)
     float mz = 0, yaw = 0, pitch = 0, roll = 0, spinX = 0, spinY = 0, spinZ = 0, light = 0.5f;
     bool twoSided = false, depthTest = true, baked = false;
-    float wave = 0, waveT = 6, waveStep = 30, uvSU = 0, uvSV = 0;   // (LayerDef)
+    float wave = 0, waveT = 6, waveStep = 30, uvSU = 0, uvSV = 0; bool keySlide = false;   // (LayerDef)
     float msx = 1, msy = 1, msz = 1;   // (LayerDef scaleX / Y / Z)
     std::vector<int> poseEnd;                           // cumulative ms per shape (empty: one shape)
     bool poseBlend = false;                             // blend each shape into the next (LayerDef poseBlend)
@@ -1865,7 +1871,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
                     for (int f = 0; f < fr; f++) { acc += ld.ms.empty() ? 100 : ld.ms[std::min<size_t>(f, ld.ms.size() - 1)]; dl.endMs.push_back(acc); }
                 }
                 const float hu = 0.5f / pgi.width, hv = 0.5f / pgi.height;   // kept half a texel inside the picture
-                dl.msx = ld.scaleX; dl.msy = ld.scaleY; dl.msz = ld.scaleZ; dl.wave = ld.wave; dl.waveT = ld.waveT; dl.waveStep = ld.waveStep; dl.uvSU = ld.uvScrollU; dl.uvSV = ld.uvScrollV;
+                dl.msx = ld.scaleX; dl.msy = ld.scaleY; dl.msz = ld.scaleZ; dl.wave = ld.wave; dl.waveT = ld.waveT; dl.waveStep = ld.waveStep; dl.uvSU = ld.uvScrollU; dl.uvSV = ld.uvScrollV; dl.keySlide = ld.keySlide;
                 dl.pulse = ld.pulse; dl.pulseT = ld.pulseT; dl.pulsePhase = ld.pulsePhase; dl.pulsePow = ld.pulsePow;
                 dl.zoomGrow = ld.zoomGrow; dl.zoomGrowX = ld.zoomGrowX; dl.zoomGrowY = ld.zoomGrowY; dl.zoomGrowAtZ = ld.zoomGrowAtZ; dl.zoomGrowZ = ld.zoomGrowZ;
                 dl.zoomGrowWide = ld.zoomGrowWide; dl.zoomDark = ld.zoomDark; dl.zoomDarkFrom = ld.zoomDarkFrom; dl.zoomDarkTo = ld.zoomDarkTo;
@@ -1878,7 +1884,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
                     }
                 }
                 dl.mbu = bu; dl.mbv = bv; dl.msu = su; dl.msv = sv; dl.mhu = hu; dl.mhv = hv;
-                dl.tile = !w && (ld.uvScrollU != 0.f || ld.uvScrollV != 0.f);
+                dl.tile = !w && (ld.uvScrollU != 0.f || ld.uvScrollV != 0.f || ld.keySlide);
                 for (MeshVtx& v : m->v) {
                     v.ru = v.u; v.rv = v.v;
                     if (!w && (v.u < -0.002f || v.u > 1.002f || v.v < -0.002f || v.v > 1.002f)) dl.tile = true;
@@ -1901,7 +1907,7 @@ void Compose(Loaded* L, Composed* c, bool deferred) {
                         p.spinX = q.spinX; p.spinY = q.spin; p.spinZ = q.spinZ; p.bob = q.bob; p.bobT = q.bobT; p.bobPhase = q.bobPhase;
                         p.keys = q.keys; p.loop = q.loop; p.clock = q.clock; p.world = q.worldPose; p.once = q.once;
                         p.src = int(&q - L->def.layers.data());
-                        float v[7]; SampleKeys(p, 0.0, v);
+                        float v[9]; SampleKeys(p, 0.0, v);
                         p.rest.x = v[0]; p.rest.y = v[1]; p.rest.z = v[2]; p.rest.yaw = v[3]; p.rest.pitch = v[4]; p.rest.roll = v[5]; p.rest.scale = v[6]; p.hasRest = true;
                         return p;
                     };
@@ -2728,11 +2734,11 @@ int g_nDrawLeft = 0, g_nVtxLeft = 0;
 // the layer's bob / scroll / turn now (as EmitLayer). A scrolling layer's copy wraps, so the point jumps back then.
 // ---- model poses: keyframes + parents (MKey) ----
 // x, y, z, yaw, pitch, roll, scale at time t (seconds) from the keys (or the layer's own values without keys)
-void SampleKeys(const MPose& p, double t, float o[7]) {
-    o[0] = p.x; o[1] = p.y; o[2] = p.z; o[3] = p.yaw; o[4] = p.pitch; o[5] = p.roll; o[6] = p.scale;
+void SampleKeys(const MPose& p, double t, float o[9]) {   // [7], [8]: the picture's slide so far ("slideU" / "slideV", repeats)
+    o[0] = p.x; o[1] = p.y; o[2] = p.z; o[3] = p.yaw; o[4] = p.pitch; o[5] = p.roll; o[6] = p.scale; o[7] = o[8] = 0.f;
     const size_t n = p.keys.size();
     if (!n) return;
-    auto put = [&](const MKey& k) { o[0] = k.x; o[1] = k.y; o[2] = k.z; o[3] = k.yaw; o[4] = k.pitch; o[5] = k.roll; o[6] = k.scale; };
+    auto put = [&](const MKey& k) { o[0] = k.x; o[1] = k.y; o[2] = k.z; o[3] = k.yaw; o[4] = k.pitch; o[5] = k.roll; o[6] = k.scale; o[7] = k.u; o[8] = k.v; };
     const float first = p.keys.front().t, last = p.keys.back().t;
     const bool wrap = p.loop > last + 1e-3f;
     const double len = wrap ? p.loop : last;
@@ -2756,8 +2762,8 @@ void SampleKeys(const MPose& p, double t, float o[7]) {
     f = std::max(0.0, std::min(1.0, f));
     if (a->ease == 2) f = 0;                    // hold
     else if (a->ease == 0) f = f * f * (3 - 2 * f);   // smooth
-    const float fa[7] = {a->x, a->y, a->z, a->yaw, a->pitch, a->roll, a->scale}, fb[7] = {b->x, b->y, b->z, b->yaw, b->pitch, b->roll, b->scale};
-    for (int q = 0; q < 7; q++) o[q] = float(fa[q] + (fb[q] - fa[q]) * f);
+    const float fa[9] = {a->x, a->y, a->z, a->yaw, a->pitch, a->roll, a->scale, a->u, a->v}, fb[9] = {b->x, b->y, b->z, b->yaw, b->pitch, b->roll, b->scale, b->u, b->v};
+    for (int q = 0; q < 9; q++) o[q] = float(fa[q] + (fb[q] - fa[q]) * f);
 }
 struct M34 { float a[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; };   // rows of [3 x 3 | translation]
 M34 MulM(const M34& A, const M34& B) {
@@ -2784,7 +2790,7 @@ M34 InvM(const M34& A) {
 }
 // a layer's own placement at time t (rest: time 0, no spin / bob = where it was placed)
 M34 PoseMat(const MPose& p, double t, bool rest) {
-    float v[7];
+    float v[9];
     if (rest && p.hasRest) { const MKey& r = p.rest; v[0] = r.x; v[1] = r.y; v[2] = r.z; v[3] = r.yaw; v[4] = r.pitch; v[5] = r.roll; v[6] = r.scale; }
     else SampleKeys(p, rest ? 0.0 : t, v);
     if (!rest) { v[0] += p.fx; v[1] += p.fy; v[6] *= p.fs; }
@@ -3120,7 +3126,8 @@ void EmitModel(std::vector<uint8_t>& o, int& n, const DrawLayer& L) {
     if (out.size() < 3000) out.resize(3000);
     // "wave" (each vertex's y bob, out of step by waveStep per OBJ vertex) and the uv scroll (LayerDef)
     const double wph = 6.283185307179586 * std::fmod(now / double(L.waveT), 1.0), wstep = double(L.waveStep) * 0.017453292519943295;
-    const float scU = float(std::fmod(double(L.uvSU) * now, 1.0)), scV = float(std::fmod(double(L.uvSV) * now, 1.0));
+    float scU = float(std::fmod(double(L.uvSU) * now, 1.0)), scV = float(std::fmod(double(L.uvSV) * now, 1.0));
+    if (L.keySlide) { float kv[9]; SampleKeys(L.pose, ModelTime(L), kv); scU = std::fmod(scU + kv[7], 1.f); scV = std::fmod(scV + kv[8], 1.f); }
     // the shape shown now ("poses") and the brightness pulse
     int pose = 0;
     float poseF = 0.f;   // with poseBlend: how far into the next shape
@@ -3488,7 +3495,7 @@ void EmitLayerIn(std::vector<uint8_t>& o, int& n, const DrawLayer& L, float p00)
         // ("once": held at the last key, as ModelTime - TheSplitScreenGuy 2026-12-09: the giant Sentinel's rise looped in game)
         double tk = std::max(0.0, now - AnimStart(L)) / 1000.0;
         if (L.once) tk = std::min(tk, double(L.pose.keys.back().t) - 1e-4);
-        float v[7]; SampleKeys(L.pose, tk, v); kx = v[0] + L.pose.fx; ky = v[1] + L.keyDy + L.pose.fy; ks = v[6] * L.pose.fs;
+        float v[9]; SampleKeys(L.pose, tk, v); kx = v[0] + L.pose.fx; ky = v[1] + L.keyDy + L.pose.fy; ks = v[6] * L.pose.fs;
     }
     const float upt = kUnitsPerTexel * ks * k;
     const float w = L.wTex * upt * L.sx, h = L.hTex * upt * L.sy;
@@ -4040,7 +4047,7 @@ float NearX(const DrawStage& d, const TrigDef& t) {
     if (!L->pose.keys.empty()) {
         double tk = std::max(0.0, NowMs() - AnimStart(*L)) / 1000.0;
         if (L->once) tk = std::min(tk, double(L->pose.keys.back().t) - 1e-4);
-        float v[7]; SampleKeys(L->pose, tk, v); x = v[0];
+        float v[9]; SampleKeys(L->pose, tk, v); x = v[0];
     }
     return x + t.nearX;
 }
@@ -4397,7 +4404,7 @@ BoxMove MoveOf(const DrawStage& d, const DrawLayer& base, const Fired* fired, in
     if (!L.pose.keys.empty()) {
         double tk = std::max(0.0, now - AnimStart(L)) / 1000.0;
         if (L.once) tk = std::min(tk, double(L.pose.keys.back().t) - 1e-4);
-        float v[7]; SampleKeys(L.pose, tk, v); kx = v[0] + L.pose.fx; ky = v[1] + L.pose.fy; ks = v[6] * L.pose.fs;
+        float v[9]; SampleKeys(L.pose, tk, v); kx = v[0] + L.pose.fx; ky = v[1] + L.pose.fy; ks = v[6] * L.pose.fs;
     }
     const float upt = kUnitsPerTexel * ks * k, w = L.wTex * upt * L.sx, h = L.hTex * upt * L.sy, pitch = w + L.gapX * upt * L.sx;
     float ox = 0, oy = 0;
@@ -4712,6 +4719,20 @@ void RunTriggers(const DrawStage* d, bool active) {
         const double at = of + t.value * 1000.0;
         if (now >= at && (Cell().fire[i] < 0 || (t.every && Cell().fire[i] < at))) FireTrig(*d, int(i), at, "after");
     }
+}
+// Game thread, every stepped frame: the stage's gravity now (the "gravity" effects in fire order, each moves it towards its own).
+void RunGravity(const DrawStage* d, bool active) {
+    if (Fbr().falling) return;   // (a breaking floor's fall has its own)
+    float k = 1.f;
+    if (d && active) {
+        Fired fired[kMaxTrig];
+        const int nf = FiredNow(*d, fired);
+        const double now = NowMs();
+        for (int q = 0; q < nf; q++)
+            for (const FxDef& f : d->trig[size_t(fired[q].t)].fx)
+                if (f.kind == 10 && (f.has & kFAmount)) k += (f.amount - k) * Env(f, now - fired[q].at);
+    }
+    PartyStageGravity(k);
 }
 // Game thread, every stepped frame: the stage's sounds (stagesnd) - its ambient loop, trigger loops at their envelope's
 // volume, one-shots once per fire (none for a fire long past: a reloaded stage / a late frame doesn't replay it).
@@ -5123,6 +5144,7 @@ void TakeSnapshot(int slot, bool valid) {
     }
     // The round's triggers and their sounds: each Simultaneous match its own (Cell / Run / Fbr; 2026-12-23).
     RunTriggers(d.get(), s.active);
+    RunGravity(d.get(), s.active);
     RunSounds(d.get(), s.active && g_applied == d.get() && d);
     // Light effects: the override follows them while any runs (and once more after). The lights belong to the stage, which all
     // matches share: they follow the first match still fighting.

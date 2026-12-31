@@ -388,7 +388,7 @@ GUIDE_PARTS.push(...[
 <h4>Only near a spot</h4>
 <p><b>Hyper</b> and <b>Knockdown</b> have <b>only near</b>: tick it, then set <b>x</b> (stage units, minus = left) and <b>±</b> (how close). A hyper fires it when a fighter is that close while a hyper runs (once per hyper). A knockdown fires it when the fighter who went down is that close. Type a name in <b>layer</b> to measure from a moving layer instead, such as a walking figure.</p>` },
 
-  { s: "Stage editor: advanced", t: "Trigger effects: what a trigger can change", k: "effects layer opacity tint bright scale move play from start restart frames streak animation solid light haze sky colour shake flash shadows fighters sound effects kit wildcard", b: `<p>Pick an effect's target in its first list:</p>
+  { s: "Stage editor: advanced", t: "Trigger effects: what a trigger can change", k: "effects layer opacity tint bright scale move play from start restart frames streak animation solid light haze sky colour shake flash shadows fighters sound effects kit gravity low floaty heavy wildcard", b: `<p>Pick an effect's target in its first list:</p>
 <ul>
 <li><b>Layer</b>: type the layer's name. A <b>*</b> matches many ("Brazier*" = every layer starting with Brazier; "Brazier*glow" works too). Leave a box empty to keep that value as it is. It can change <b>Opacity</b>, <b>Tint</b>, <b>Bright</b> (0 to 1, it can only dim), <b>Scale</b>, and move it (<b>Move x</b>, <b>y</b>). <b>Play from start</b> restarts its animation; <b>Restart frames</b> restarts only its picture frames; <b>Animation</b> starts one of its named animations. <b>Streak</b> (0 to 1) tears the picture into glitchy rows, like a hologram wipe (not shown in the preview). <b>Solid</b> switches a platform on or off.</li>
 <li><b>Light</b>: pick the light by its number. Change <b>Colour</b>, <b>Intensity</b> and <b>Reach</b>.</li>
@@ -400,6 +400,7 @@ GUIDE_PARTS.push(...[
 <li><b>Fighters</b>: tints the fighters (<b>Colour</b>, <b>Amount</b>) and brightens them (<b>Glow</b>). A quick blue-white flash with lightning, orange as a fire grows.</li>
 <li><b>Sound</b>: plays a sound (see "Stage sounds").</li>
 <li><b>Effects kit</b>: fades the rain, snow, petals and so on to <b>Amount</b> (0 to 1) over the <b>in</b> time.</li>
+<li><b>Gravity</b>: how fast fighters fall, compared to normal. 0.6 gives high, floaty jumps and long juggles, 1.5 pulls everybody down fast. A long <b>in</b> time (2 or 3 seconds) makes it change smoothly. It works in Hero Clash and Boss Clash and is felt in the game, not in the preview. Show it on the stage too, for example with rocks that lift off the ground.</li>
 </ul>
 <p>Tips: tick <b>Additive</b> on fire, glow and lightning layers so they add light. Tick <b>No shake</b> on ground layers; the fighters and the floor never shake, so shaking ground looks like it slides under their feet.</p>` },
 

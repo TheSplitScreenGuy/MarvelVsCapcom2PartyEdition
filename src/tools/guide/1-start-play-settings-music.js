@@ -51,8 +51,10 @@ GUIDE_PARTS.push(...[
 <p>Without the launch option the game starts without the mod. With another Proton version, controllers can be missing or show up twice.</p>
 <p>To open the editor on the Deck, start the game in <b>Desktop Mode</b>, open a web browser and go to <code>http://127.0.0.1:8765</code>. With a keyboard, <kbd>F11</kbd> in the game opens it too. The offline Party Editor (<b>party_editor.exe</b>) is for Windows only.</p>` },
 
-  { s: "Getting started", t: "Reinstalling, replacing stages and uninstalling", k: "update reinstall replace backup replaced folder uninstall remove keep content party_stages",
+  { s: "Getting started", t: "Reinstalling, replacing stages and uninstalling", k: "update new version download github reinstall replace backup replaced folder uninstall remove keep content party_stages",
     b: `<p>You can run <b>MvC2PartySetup.exe</b> again at any time, for example to add a stage set you skipped the first time.</p>
+<h4>New versions</h4>
+<p>When you start the installer, it looks on GitHub for a newer version of the mod. If there is one, it shows what's new. Press <b>Download</b> to get it: the new installer opens by itself when it's ready. Press <b>Not now</b> to go on with the one you have. Without internet it just installs its own version.</p>
 <h4>Stages you already have</h4>
 <p>By default the installer <b>keeps</b> every stage that is already in your game folder, even if the installer has a newer version of it. That way a stage you changed in the editor is never overwritten.</p>
 <p>To get the installer's versions instead, tick <b>Replace stages I already have</b> before pressing <b>Install</b>. Your old copies are not deleted: they are moved to <code>party_stages\\replaced\\</code> in the game folder, in a folder named after today's date. The log says how many stages were replaced and where they went. To get an old copy back, move its folder from there back into <code>party_stages\\custom</code>.</p>
@@ -123,19 +125,21 @@ GUIDE_PARTS.push(...[
   { s: "Playing the Party Edition", t: "Starting a Party Edition game", k: "play start versus settings training select game players match assist calls heroes per player screens cpu opponents controllers modes overview",
     b: `<p>Start the game from Steam, go into the collection's offline menus and pick <b>Party Edition</b> on the <b>Select Game</b> screen. Then choose <b>Versus</b> (or <b>Training</b>). Instead of the usual popup you get the <b>Versus Settings</b> list (<b>Training Settings</b> from Training). Each row only depends on the rows above it:</p>
 <ul>
-<li><b>Players</b>: <b>1 vs 1</b>, <b>2 vs 2</b>, <b>3 vs 3</b>, <b>Hero Clash</b> (free-for-all), <b>1 vs 2</b>, <b>1 vs 3</b> or <b>2 vs 3</b>.</li>
+<li><b>Players</b>: <b>1 vs 1</b>, <b>2 vs 2</b>, <b>3 vs 3</b>, <b>Hero Clash</b> (free-for-all), <b>Boss Clash</b> (one boss against up to five), <b>Tournament</b> (six fighters, one champion), <b>1 vs 2</b>, <b>1 vs 3</b> or <b>2 vs 3</b>.</li>
 <li><b>Match</b>: <b>Tag Team</b> (one classic tag-team match), <b>Simultaneous</b> (every pair of players fights its own match at the same time) or <b>Team Play</b> (everyone on screen at once, two teams, no tagging).</li>
 <li><b>Assist Calls</b>: <b>On-screen Player</b> (the player on screen calls every assist) or <b>Each Player</b> (off-screen teammates call their own assist: A = alpha, B = beta, Y = gamma on the default buttons, which are LK / HK / HP).</li>
 <li><b>Heroes per Player</b>: 1, 2 or 3 heroes each.</li>
 <li><b>Screens</b> (Simultaneous): <b>1 Monitor</b> (split screen) or <b>2 Monitors</b>.</li>
+<li><b>Format</b>, <b>Matches</b>, <b>Teams</b> and <b>Losers Bracket</b> (Tournament only): see "Tournaments: Knockout and Round Robin" below.</li>
 <li><b>CPU Opponents</b>: <b>Player Picked</b> (a player picks the CPU fighters' characters and skins) or <b>Random</b>.</li>
 <li><b>Lives</b> (Hero Clash only): 1 to 5 lives.</li>
 <li><b>Ratio</b> (uneven teams: 1 vs 2, 1 vs 3, 2 vs 3): <b>Off</b>, or <b>Auto</b> to give the smaller team more health. See "Ratio" below.</li>
+<li><b>Timer</b>: <b>Normal</b>, or <b>Infinite</b> to keep the round timer at 99, so a fight only ends with a K.O.</li>
 </ul>
 <p>A greyed row has nothing to choose for the current setup. Each row shows a short help line for the value you're on.</p>
 <p>Next comes the <b>Controllers</b> screen, where every player joins with their own controller and takes a seat. Empty seats are played by the CPU. After that: character select, the stage selector and the music selector, then the fight.</p>` },
 
-  { s: "Playing the Party Edition", t: "Ratio: more health for the smaller team", k: "ratio uneven handicap health 1 vs 2 1 vs 3 2 vs 3 fair balance team x2 x3 x1.5",
+  { s: "Playing the Party Edition", t: "Ratio: more health for the smaller team", k: "arcade ratio uneven handicap health 1 vs 2 1 vs 3 2 vs 3 fair balance team x2 x3 x1.5",
     b: `<p>One hero against a team of three usually loses. Set <b>Ratio</b> to <b>Auto</b> in the Versus Settings and the smaller team's health is worth more:</p>
 <ul>
 <li><b>1 vs 2</b>: the lone hero has 2 times the health.</li>
@@ -143,7 +147,8 @@ GUIDE_PARTS.push(...[
 <li><b>2 vs 3</b>: each hero of the smaller team has 1.5 times the health.</li>
 </ul>
 <p>The health bar looks the same, it just goes down more slowly. A small <b>HEALTH x3</b> tag under the bar shows it is on; in Team Play the <b>x3</b> is on the player cards. If time runs out, the extra health counts too.</p>
-<p>The row only shows up for uneven teams with Match on <b>Tag Team</b> or <b>Team Play</b>, and starts on <b>Off</b>. It works in Training as well.</p>` },
+<p>The row only shows up for uneven teams with Match on <b>Tag Team</b> or <b>Team Play</b>, and starts on <b>Off</b>. It works in Training as well.</p>
+<p><b>Arcade</b> has its own <b>Ratio</b> row in the Arcade Settings, for a team of 1 or 2 heroes: 1 hero gets 3 times the health, 2 heroes get 1.5 times each. The CPU team keeps its normal health.</p>` },
 
   { s: "Playing the Party Edition", t: "Hero Clash: everyone against everyone", k: "hero clash free for all ffa six 6 camera zoom lives respawn facing right stick panel",
     b: `<p><b>Hero Clash</b> is a free-for-all: up to six heroes on one stage, everyone fighting everyone. Pick <b>Players: Hero Clash</b> in the Versus Settings.</p>
@@ -196,6 +201,59 @@ GUIDE_PARTS.push(...[
 <li><b>Team Play arrows</b> turns the arrows over the fighters on or off.</li>
 <li><b>Team Play colours</b> picks a colour for team 1 and team 2. The arrows and character panels change at once, even in a match in progress. <b>Default</b> goes back to 1P's colour for team 1 and 2P's colour for team 2.</li>
 </ul>` },
+
+  { s: "Playing the Party Edition", t: "Boss Clash: one boss against up to five", k: "boss clash boss screen health weaker stronger damage meter blocking block presets fewer challengers glass shatter super armor shield hyper combo break throw size giant big glass sweep knock down challengers cpu boss five against one crown",
+b: `<p>One boss with super armor fights up to five heroes on one team. In the Versus Settings pick <b>Players: Boss Clash</b>, next to Hero Clash. Everybody has one life, and the challengers can't hurt each other.</p>
+<p>On the Controllers screen the big seat on the right is the boss. Whoever takes it is the boss; if it stays empty, the computer is. The computer also plays every empty seat on the left. For fewer challengers, press <kbd>LB</kbd> / <kbd>RB</kbd> there: 1 to 5.</p>
+<ul>
+<li><b>Armor up:</b> hits, sweeps and launchers don't stagger or knock down the boss and only do a little damage. Throws don't work. Webs, ice and other holds don't catch the boss either. The boss glints while the armor is up; a skin can have its own armor colour (see "Saving and managing skins").</li>
+<li><b>Breaking it:</b> land a hyper combo. The boss screen (below) can ask for more of them, or let damage break it. The armor bursts off the boss like glass, and for ten seconds (you can change that too) the boss staggers, can be knocked down, can be thrown and takes twice as much damage. Then the armor comes back.</li>
+<li><b>The shield</b> on the boss's card shows it: whole, or broken and filling up again.</li>
+<li><b>Without the shine:</b> to keep the boss's sprite clean, for example for recording clips, untick <b>Boss Clash super armor effect</b> in the editor's Game settings (Party extras). The armor itself works the same.</li>
+</ul>
+<h4>The boss screen</h4>
+<p>Once everybody has picked, the boss screen opens, before the stage selector. It shows the boss at its size next to a challenger. The settings are kept for next time.</p>
+<ul>
+<li><b>Size</b>: <b>Normal</b>, <b>1.25x</b>, <b>1.5x</b>, <b>1.75x</b>, <b>2x</b> or <b>3x</b>. 2x works best for tall characters and 3x for small ones, like Servbot. Projectiles, beams, effects and hit boxes grow too, so a giant boss reaches further but is also easier to hit.</li>
+<li><b>Health</b>: how much health the boss has compared with one challenger, <b>Normal</b> (the same), <b>1.5x</b>, <b>3x</b>, <b>4.5x</b>, <b>6x</b> or <b>9x</b>. It starts on 3x. Turn it down for fewer challengers, up for a long fight.</li>
+<li><b>Damage</b>: how hard the boss hits, <b>Normal</b> to <b>3x</b>. It starts on 1.5x.</li>
+<li><b>Meter gain</b>: how fast the boss fills its hyper meter, <b>Normal</b> to <b>5x</b>. It starts on 2x.</li>
+<li><b>Blocking</b>: <b>Never</b> (the start value), <b>When broken</b> (only while the armor is off) or <b>Always</b>. A blocked hyper combo still counts against the armor.</li>
+<li><b>Armor breaks by</b>: <b>Hypers</b> (the start value) or <b>Damage</b>, where every hit wears the armor down.</li>
+<li><b>Hypers to break it</b>: how many hyper combos it takes to break the armor, <b>1</b> (the start value) to <b>5</b>. A hyper counts once, however many times it hits. The number on the shield is how many are left.</li>
+<li><b>Damage to break it</b> (with Damage): the armor breaks once the boss has lost <b>5%</b>, <b>10%</b> (the start value), <b>15%</b> or <b>20%</b> of its health. The shield on its card runs empty as you hit it.</li>
+<li><b>Armor returns</b>: how long the armor stays broken, <b>3</b>, <b>5</b>, <b>7</b>, <b>10</b> (the start value) or <b>15</b> seconds.</li>
+<li><b>Preset</b>: a saved boss with its skin and all of these settings.</li>
+</ul>
+<p>Press <kbd>A</kbd> on the green row to go on to the stage. <kbd>B</kbd> on the stage selector brings you back.</p>
+<h4>Presets</h4>
+<ul>
+<li>On the boss screen, <kbd>X</kbd> saves the boss as a preset (character, skin and settings) and <kbd>Y</kbd> saves the challengers.</li>
+<li>At character select, <kbd>LB</kbd> opens the presets. The boss player sees the boss presets; the challengers see only the presets for as many challengers as you play with.</li>
+</ul>
+<p>A crown with <b>BOSS</b> marks the boss on the character select and in the fight. When the time runs out, the side with the bigger share of its health left wins.</p>` },
+{ s: "Playing the Party Edition", t: "Tournaments: Knockout and Round Robin", k: "tournament knockout bracket losers bracket semifinal final champion round robin standings points tie six players cpu slots seats countdown one at a time simultaneous teams new each round",
+    b: `<p>Six fighters, one champion. In the Versus Settings pick <b>Players: Tournament</b>, next to Hero Clash. Then choose:</p>
+<ul>
+<li><b>Format</b>: <b>Knockout</b> (lose and you're out) or <b>Round Robin</b> (everyone fights everyone once).</li>
+<li><b>Matches</b>: <b>Simultaneous</b> (up to three fights at the same time) or <b>One at a Time</b> (one fight on the whole screen while the others watch).</li>
+<li><b>Heroes per Player</b>: 1, 2 or 3. The bracket and the standings show everyone's whole team.</li>
+</ul>
+<h4>Knockout</h4>
+<ul>
+<li><b>Round 1</b>: three fights.</li>
+<li><b>Semifinal</b>: the two winners with the least health left fight each other. The winner with the most health waits.</li>
+<li><b>Final</b>: the winner of the semifinal against the one who waited.</li>
+</ul>
+<p>Everyone keeps their heroes for the whole tournament.</p>
+<p>Set <b>Losers Bracket</b> to <b>On</b> and the three players who lost in round 1 play on, alongside the semifinal and the final. The two who lost most clearly fight first and the one who lost most closely waits. It decides the winner of the losers bracket; they don't fight the champion.</p>
+<h4>Round Robin</h4>
+<p>Five rounds of three fights, so everyone meets everyone once. A win is worth 1 point and the most points wins. If players are tied, the fight between them decides, then the health they had left over all their fights.</p>
+<p><b>Teams</b> sets whether you pick once (<b>Same All Tournament</b>) or pick a new team before every round (<b>New Each Round</b>).</p>
+<h4>Between the fights</h4>
+<p>The bracket or the standings show what changed, then count down 30 seconds to the next fight. Press <b>Start</b> once the countdown runs to begin right away. <b>Change Character</b> in the pause menu starts the tournament again from round 1.</p>
+<h4>Who sits where</h4>
+<p>On the Controllers screen each row is a match: 1P against 2P, 3P against 4P, 5P against 6P. In a tournament you can take any slot, also with empty ones in between. The computer plays every empty slot. Other modes keep their own seats.</p>` },
 
   { s: "Playing the Party Edition", t: "Simultaneous matches and two monitors", k: "simultaneous split screen two 2 monitors second screen single hero duo full team final match cells",
     b: `<p>In a <b>Simultaneous</b> game every pair of players fights its own match, all at the same time. Pick <b>Match: Simultaneous</b> in the Versus Settings. <b>Heroes per Player</b> sets how many heroes each player picks for their match.</p>
@@ -300,7 +358,7 @@ GUIDE_PARTS.push(...[
     b: `<p><b>Game settings</b> (left menu) holds the settings for the whole Party Edition, not for one character. Changes are saved the moment you make them, and apply right away, even to a game in progress. In the offline editor they are saved too and the game uses them at its next start.</p>
 <p>Every stage uses these unless it sets its own in the <b>Stage editor</b> (Lighting &amp; effects tab: <b>Light on fighters</b>, <b>Atmosphere</b> and the others marked "Game setting"). They are in groups:</p>
 <ul>
-<li><b>Shadows</b>, <b>Stage effects</b>, <b>Light on the fighters</b> and <b>Hyper combos</b>: how the fights look.</li><li><b>Party extras</b>: the song banner, the select sphere, Team Play arrows and colours, the RANDOM COLOURS skin.</li>
+<li><b>Shadows</b>, <b>Stage effects</b>, <b>Light on the fighters</b> and <b>Hyper combos</b>: how the fights look.</li><li><b>Party extras</b>: the song banner, the select sphere, the Boss Clash super armor effect, Team Play arrows and colours, the RANDOM COLOURS skin.</li>
 <li><b>Simultaneous</b>: what happens to a finished match's view (see the Simultaneous article in "Playing the Party Edition").</li>
 <li><b>Hero Clash</b>: <b>How players' heroes turn around</b>.</li>
 <li><b>Keys</b>: <b>Original look on / off</b>, the key that switches the visual extras off and on in a fight.</li>
@@ -333,7 +391,7 @@ GUIDE_PARTS.push(...[
 </ul>
 <p>If your PC struggles, turning off <b>Fighter shaders</b> or <b>Stage atmosphere</b> is the quickest way to make the game lighter.</p>` },
 
-  { s: "Game settings", t: "Hyper combos, Hero Clash and party settings", k: "hyper combo background player colour blue no effect light beams far glow flash streaks spin flash facing turn around team play arrows colours random colours",
+  { s: "Game settings", t: "Hyper combos, Hero Clash and party settings", k: "hyper combo background player colour blue no effect light beams far glow flash streaks spin flash facing turn around team play arrows colours random colours boss clash super armor shader shine glass effect off",
     b: `<h4>Hyper combos</h4>
 <ul>
 <li><b>Hyper combo background</b>: the screen behind a hyper combo. <b>Party Edition (player colour)</b> tints it in the colour of the player who did the hyper; <b>Game default (blue)</b> is the original; <b>No effect</b> keeps the stage as it is. Skins can choose their own in the Sprite editor (<b>Hyper background</b>).</li>
@@ -348,6 +406,7 @@ GUIDE_PARTS.push(...[
 </ul>
 <h4>Party extras</h4>
 <ul>
+<li><b>Boss Clash super armor effect</b>: the shine on the boss while its super armor is up, and the glass that bursts off when it breaks. Untick it for a clean sprite, for example when recording clips; the crystal on the boss's card still shows the armor.</li>
 <li><b>Team Play arrows</b>: the numbered arrows over the fighters in Team Play.</li>
 <li><b>Team Play colours</b>: a colour picker for <b>Team 1</b> and <b>Team 2</b>, each with a <b>Default</b> button.</li>
 <li><b>RANDOM COLOURS skin</b>: the row right after the six built-in colours in every character's skin list. Untick to take it away.</li>
@@ -368,10 +427,12 @@ GUIDE_PARTS.push(...[
 <li><b>2 vs 2 · 2 Heroes</b>: two characters.</li>
 <li><b>3 vs 3 · Full Team</b>: three characters.</li>
 <li><b>Hero Clash · 6 Heroes</b>: a whole Hero Clash line-up, 1P to 6P.</li>
+<li><b>Boss Clash · Boss</b>: a boss with its skin, size, health, damage, meter gain, blocking and the hypers it takes to break its armor.</li>
+<li><b>Boss Clash · Challengers</b>: a separate list each for 1, 2, 3, 4 and 5 challengers.</li>
 </ul>
 <h4>Two ways to make one</h4>
 <ul>
-<li><b>In the game</b>: once a team has locked its characters, assist types and skins, press <kbd>Y</kbd> before the VERSUS screen. In a six-fighter Hero Clash, once every fighter is locked, press <kbd>RB</kbd> before the VERSUS screen to save the whole line-up.</li>
+<li><b>In the game</b>: once a team has locked its characters, assist types and skins, press <kbd>Y</kbd> before the VERSUS screen. In a six-fighter Hero Clash, once every fighter is locked, press <kbd>RB</kbd> before the VERSUS screen to save the whole line-up. In Boss Clash, press <kbd>X</kbd> (the boss) or <kbd>Y</kbd> (the challengers) on the boss screen.</li>
 <li><b>In the editor</b>: on the <b>Presets</b> page (next article).</li>
 </ul>
 <p>Both end up in the same lists, saved in <code>party_presets.json</code> in the game folder. The editor shows teams you saved in the game too: it reloads the list whenever you come back to its window.</p>` },
@@ -379,7 +440,7 @@ GUIDE_PARTS.push(...[
   { s: "Presets", t: "Making and editing presets in the editor", k: "presets page new preset edit name character skin assist type alpha beta gamma move up down delete order",
     b: `<p>Open <b>Presets</b> in the left menu.</p>
 <ol>
-<li>Pick the list at the top: <b>1 vs 1 · Single Hero</b>, <b>2 vs 2 · 2 Heroes</b>, <b>3 vs 3 · Full Team</b> or <b>Hero Clash · 6 Heroes</b>.</li>
+<li>Pick the list at the top: <b>1 vs 1 · Single Hero</b>, <b>2 vs 2 · 2 Heroes</b>, <b>3 vs 3 · Full Team</b>, <b>Hero Clash · 6 Heroes</b>, <b>Boss Clash · Boss</b> or <b>Boss Clash · Challengers</b> (then choose how many).</li>
 <li>Press <b>+ New preset</b>. A new card appears with some starting characters, its name ready to type.</li>
 <li>Type a name for the preset.</li>
 <li>For each slot, choose the <b>Character</b>, the <b>Skin</b> and, in team presets, the <b>Assist type</b> (α alpha, β beta or γ gamma). The slots are named <b>Point (1st)</b>, <b>2nd</b> and <b>3rd</b> in a team, and <b>1P</b> to <b>6P</b> in a Hero Clash line-up.</li>
@@ -392,7 +453,8 @@ GUIDE_PARTS.push(...[
 <li><b>↑</b> / <b>↓</b> move a preset up or down. The game's presets panel lists them in this order, so put your favourites first.</li>
 <li><b>Delete</b> removes a preset (it asks first).</li>
 </ul>
-<p>Hero Clash line-ups have no assist types: everyone fights on their own.</p>` },
+<p>A boss preset also has <b>Boss size</b>, <b>Health</b>, <b>Damage</b>, <b>Meter gain</b>, <b>Blocking</b> and what breaks the armor, the same settings as the boss screen in the game.</p>
+<p>Hero Clash line-ups and Boss Clash presets have no assist types: everyone fights on their own.</p>` },
 
   // ------------------------------------------------------------------ Music
   { s: "Music", t: "Music in the Party Edition", k: "music overview songs tracks select music stage default random custom mvc2 page",

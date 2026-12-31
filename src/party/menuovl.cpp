@@ -225,7 +225,7 @@ ID3D11Texture2D* g_ftex = nullptr;           // the collection's font sheets (BC
 ID3D11ShaderResourceView* g_fsrv = nullptr;
 // Pictures (Image / SetImage): kImgSlots RGBA 256x256 slices; the game thread hands in pixels (g_imgPend, under
 // g_lock), the draw thread uploads a slot when its generation changed.
-constexpr int kImgSlots = 6, kImgSize = 256;
+constexpr int kImgSlots = 18, kImgSize = 256;   // (slot = player + 6 * hero; the other modes use 0..5)
 ID3D11Texture2D* g_img = nullptr;
 ID3D11ShaderResourceView* g_imgSrv = nullptr;
 std::vector<uint32_t> g_imgPend[kImgSlots];
@@ -847,6 +847,10 @@ void Tri(float ax, float ay, float bx, float by, float cx, float cy, uint32_t c)
     Push(ax, ay, c); Push(bx, by, c); Push(cx, cy, c);
 }
 
+void TriC(float ax, float ay, uint32_t ca, float bx, float by, uint32_t cb, float cx, float cy, uint32_t cc) {
+    Push(ax, ay, ca); Push(bx, by, cb); Push(cx, cy, cc);
+}
+
 void Quad(const float* p, uint32_t c) {
     Tri(p[0], p[1], p[2], p[3], p[4], p[5], c);
     Tri(p[0], p[1], p[4], p[5], p[6], p[7], c);
@@ -1027,6 +1031,32 @@ void Image(int slot, float x0, float y0, float x1, float y1, uint32_t c, float u
     const float L = 1000.f + slot;
     Push(x0, y0, c, u0, v0, L); Push(x1, y0, c, u1, v0, L); Push(x0, y1, c, u0, v1, L);
     Push(x1, y0, c, u1, v0, L); Push(x1, y1, c, u1, v1, L); Push(x0, y1, c, u0, v1, L);
+}
+
+void ImageQ(int slot, const float* xy8, const float* uv8, uint32_t c) {
+    if (slot < 0 || slot >= kImgSlots) return;
+    struct P { float x, y, t[2]; };
+    P a[12], b[12];
+    int n = 4;
+    for (int k = 0; k < 4; k++) a[k] = {xy8[2 * k], xy8[2 * k + 1], {uv8[2 * k], uv8[2 * k + 1]}};
+    for (int side = 0; side < 4 && n; side++) {   // cut at u = 0, u = 1, v = 0, v = 1
+        const int axis = side / 2;
+        auto in = [&](const P& p) { return side % 2 ? 1.f - p.t[axis] : p.t[axis]; };
+        int m = 0;
+        for (int k = 0; k < n; k++) {
+            const P &p = a[k], &q = a[(k + 1) % n];
+            const float dp = in(p), dq = in(q);
+            if (dp >= 0) b[m++] = p;
+            if ((dp >= 0) != (dq >= 0)) {
+                const float f = dp / (dp - dq);
+                b[m++] = {p.x + (q.x - p.x) * f, p.y + (q.y - p.y) * f, {p.t[0] + (q.t[0] - p.t[0]) * f, p.t[1] + (q.t[1] - p.t[1]) * f}};
+            }
+        }
+        n = m;
+        for (int k = 0; k < n; k++) a[k] = b[k];
+    }
+    const float L = 1000.f + slot;
+    for (int k = 1; k + 1 < n; k++) for (const P* p : {&a[0], &a[k], &a[k + 1]}) Push(p->x, p->y, c, p->t[0], p->t[1], L);
 }
 
 void End() {

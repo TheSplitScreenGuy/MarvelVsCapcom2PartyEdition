@@ -68,7 +68,13 @@ struct Snap {
     // + floor height (+0x574), health (+0x578 u16), an attack box live now (the step's box record, pointer at +0x260:
     // u16 +0 / +2 = attack shapes, +2 bit 15 = a throw's reach box, not an attack - NOTES "Hit / hurt boxes")
     float recFloor[6] = {}; uint16_t recHealth[6] = {}; bool recAtk[6] = {};
+    int bossBank = -1; float bossX = 0.f, bossY = 0.f, bossFx[5] = {}; uint32_t bossRgb = 0;   // Boss Clash: the boss's bank (index into banks), place, armor / crack / grow / flash / size
 };
+// Boss Clash's armor on the sprite (SetBossGlass): game thread -> snapshot -> draw thread
+struct BossGlass { int rec = -1; float armor = 0.f, crack = 0.f, grow = 0.f, flash = 0.f, size = 1.f; uint32_t rgb = 0; };
+BossGlass g_bossGlass;
+ULONGLONG g_bossGlassAt = 0;
+SRWLOCK g_bossTileLock = SRWLOCK_INIT; std::vector<float> g_bossTileW, g_bossTiles; uint64_t g_bossTilesAt = 0;   // BossTiles: being filled (draw thread) / the last whole frame's
 Snap g_snap[kSlots];
 SRWLOCK g_lock = SRWLOCK_INIT;
 
@@ -2709,6 +2715,17 @@ float ArchFloorShade(float x, float z) {
     // grid and the arch's slanted one are read at the same point)
     return 0.5f * fmaxf(CoverAt(x, z), CoverDownAt(x, z)) * (g_fxNow / 100.f);
 }
+void SetBossGlass(int rec, float armor, float crack, float grow, float flash, float size, uint32_t rgb) {
+    g_bossGlass = {rec, armor, crack, grow, flash, size, rgb};   // (the snapshot is taken on the same thread)
+    g_bossGlassAt = GetTickCount64();
+}
+int BossTiles(float* out, int max) {
+    AcquireSRWLockShared(&g_bossTileLock);
+    const int n = GetTickCount64() - g_bossTilesAt > 500 ? 0 : (std::min)(max, int(g_bossTiles.size() / 4));   // (shaders turned off since: no old place)
+    if (n) memcpy(out, g_bossTiles.data(), size_t(n) * 16);
+    ReleaseSRWLockShared(&g_bossTileLock);
+    return n;
+}
 void SetSnowTest(bool on) { g_snowTest = on; if (on) Logf("atmos: snowTest - a pretend hyper every 12 s on the glacier"); }
 int FighterSnow(float* ndcX, float* amount, int max) {
     AcquireSRWLockShared(&g_fsLock);
@@ -2773,6 +2790,12 @@ void TakeSnapshot(int slot, bool valid) {
                         uint16_t pm[8];
                         if (s.bankFxOn[nb] && ((teamPhase >= 2 && teamPhase <= 3) || (teamPhase >= 6 && teamPhase <= 9)) && fxcolors::PoseMasks(chId, pm))
                             for (int k = 0; k < 8; k++) s.bankFx[nb][k] &= pm[k];
+                        if (i == g_bossGlass.rec && GetTickCount64() - g_bossGlassAt < 250) {
+                            const BossGlass& g = g_bossGlass;
+                            const float v[5] = {g.armor, g.crack, g.grow, g.flash, g.size};
+                            s.bossBank = nb; memcpy(s.bossFx, v, sizeof(v)); s.bossRgb = g.rgb;
+                            s.bossX = *reinterpret_cast<float*>(r + 0x50); s.bossY = *reinterpret_cast<float*>(r + 0x54);
+                        }
                         s.bankRight[nb] = r[0x282] ? 1 : 0; s.banks[s.nBanks++] = r[0x172];
                     }
                 }
@@ -3189,7 +3212,8 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
     const bool bigSky = fill && Zoom() > 1.01f && HasSkyRules(s.stage);   // Hero Clash: far backdrops scaled up
     const bool bgFix = fill && Zoom() > 1.01f && BackgroundColours(s.stage, nullptr, nullptr);
     const bool moveOn = slot == 3 && g_movePct > 0 && (s.stage != 0x0B || custom);   // the live frame; not in Training's void
-    if (!fx && !light && !mark && !shade && !skyFix && !gapFix && !bigSky && !bgFix && !moveOn) return false;
+    const bool boss = s.bossBank >= 0 && shaderfx::Enabled();   // Boss Clash: the armor's glint / cracks
+    if (!fx && !light && !mark && !shade && !boss && !skyFix && !gapFix && !bigSky && !bgFix && !moveOn) return false;
     Plan& pl = g_pl;
     if (!PlanFrame(buf, bytes, count, pl, s.stage == 0x00 ? 0xC1Bu : 0u)) return false;
 
@@ -3300,7 +3324,7 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
     }
     BodyBox bodyBox[6];   // the fighters' palette-0 boxes: their other palettes inside count too (Tron in Gustaff)
     g_nFxRows = 0;   // the mixed tiles' effect-colour rows of this frame (TileFx / FxRow)
-    if (light || mark || shade || aurora) { __try { BodyBoxes(buf, pl, s, bodyBox); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    if (light || mark || shade || aurora || boss) { __try { BodyBoxes(buf, pl, s, bodyBox); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
     size_t cap = size_t(bytes) + g_bBack.b.size() + g_bFront.b.size() + g_bSky.b.size() + 0x400;
     if (gapFix) cap += size_t(bytes);   // room for the gap copies
     int gapAdded = 0;
@@ -3324,7 +3348,7 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
                 if (hh[0] == 1 && hh[1] == 4 && n >= 0x1C) outBlend = *reinterpret_cast<const uint32_t*>(e + 0x18);
             }
             uint16_t tileFx = 0;
-            const int cls = (light || mark || shade || aurora) && i >= pl.first && i <= pl.last ? TileFx(e, s, bodyBox, &tileFx) : 0;
+            const int cls = (light || mark || shade || aurora || boss) && i >= pl.first && i <= pl.last ? TileFx(e, s, bodyBox, &tileFx) : 0;
             if (cls) {
                 auto* v = reinterpret_cast<Vtx*>(e + 0x18);
                 // the fighter marker (fighter_ps.hlsl): 0xA5 = facing left, 0xA6 = facing right (facing-aware sun light);
@@ -3332,6 +3356,15 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
                 const bool right = TileFacesRight(e, s);
                 uint32_t markA = right ? 0xA6000000u : 0xA5000000u;
                 if (cls == 2) { const int row = FxRow(tileFx); if (row >= 0) markA = uint32_t(0x40 + row * 2 + (right ? 1 : 0)) << 24; }
+                // the boss's tiles: 0xB0 + right + 2 x also lit; a mixed one 0x80 + row * 2 + right (rows 0..15)
+                const bool glass = boss && TileBank(e, s, nullptr) == s.bossBank;
+                if (glass && outBlend != kAdd && g_bossTileW.size() < 4 * 512) {
+                    const float z = Zoom(), hx = 320.f * z, hy = 240.f * z;
+                    const float bx0 = fminf(fminf(v[0].x, v[1].x), fminf(v[2].x, v[3].x)), bx1 = fmaxf(fmaxf(v[0].x, v[1].x), fmaxf(v[2].x, v[3].x));
+                    const float by0 = fminf(fminf(v[0].y, v[1].y), fminf(v[2].y, v[3].y)), by1 = fmaxf(fmaxf(v[0].y, v[1].y), fmaxf(v[2].y, v[3].y));
+                    for (float q : {s.camX + bx0 * hx, s.camY - 95.f + (by0 + 0.46f) * hy, s.camX + bx1 * hx, s.camY - 95.f + (by1 + 0.46f) * hy}) g_bossTileW.push_back(q);
+                }
+                if (glass) markA = markA >= 0x40000000u && markA < 0x60000000u ? markA + 0x40000000u : uint32_t(0xB0 + (right ? 1 : 0) + (mark ? 2 : 0)) << 24;
                 // (vertex light / shade colour the whole tile: on a mixed tile only when it is mostly body colours)
                 const bool vtxLight = cls == 1 || __popcnt16(tileFx) < 8;
                 if (aurora && vtxLight) for (int k = 0; k < 4; k++) AuroraVertex(v[k], t);   // glacier: aurora + the arch's shade
@@ -3340,7 +3373,7 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
                     if (light && vtxLight) LightVertex(v[k], t);
                     if (shade && vtxLight) ShadeVertex(v[k], sh);
                     // (an additive quad would fill the fighter mask as a rectangle: the tint showed it, 2026-12-07)
-                    if (mark && outBlend != kAdd) v[k].offset = (v[k].offset & 0x00FFFFFFu) | markA;
+                    if ((mark || glass) && outBlend != kAdd) v[k].offset = (v[k].offset & 0x00FFFFFFu) | markA;
                 }
             }
             if (skyFix && i <= pl.skyEnd) {
@@ -3387,6 +3420,18 @@ bool Rewrite(const uint8_t* buf, int bytes, int count, int slot, std::vector<uin
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+    if (boss) {   // the pattern sits on the sprite: its feet in NDC (the ground is at -0.46 at every zoom, party.cpp kGroundNdc), its texels
+        const float z = Zoom(), k = s.bossFx[4];
+        const float v[11] = {(s.bossX - s.camX) / (320.f * z), -0.46f + (s.bossY - s.camY + 95.f) / (240.f * z), 5.f / 3.f * k / (320.f * z),
+                            15.f / 7.f * k / (240.f * z), s.bossFx[0], s.bossFx[1], s.bossFx[2], s.bossFx[3],
+                             (s.bossRgb >> 16 & 255) / 255.f, (s.bossRgb >> 8 & 255) / 255.f, (s.bossRgb & 255) / 255.f};
+        shaderfx::SetBossGlass(v);
+        AcquireSRWLockExclusive(&g_bossTileLock);
+        g_bossTiles.swap(g_bossTileW);
+        g_bossTilesAt = GetTickCount64();
+        ReleaseSRWLockExclusive(&g_bossTileLock);
+        g_bossTileW.clear();
     }
     shaderfx::SetFxRows(g_fxRows, g_nFxRows);   // (mixed tiles' effect colours -> fighter_ps.hlsl)
     outBytes = int(w);

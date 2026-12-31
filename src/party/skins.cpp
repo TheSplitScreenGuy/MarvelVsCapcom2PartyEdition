@@ -78,6 +78,11 @@ bool Parse(const std::string& s, Palette* p, double* created) {
         size_t q = s.find('#', k);
         if (q != std::string::npos && q < k + 24) p->hyperColor = uint32_t(strtoul(s.c_str() + q + 1, nullptr, 16)) & 0xFFFFFF;
     }
+    k = s.find("\"armorColor\"");
+    if (k != std::string::npos) {
+        size_t q = s.find('#', k);
+        if (q != std::string::npos && q < k + 24) { p->armorColor = uint32_t(strtoul(s.c_str() + q + 1, nullptr, 16)) & 0xFFFFFF; p->hasArmor = true; }
+    }
     k = s.find("\"steady\"");
     if (k != std::string::npos) {   // "steady": true
         size_t v = s.find(':', k) + 1;
@@ -691,6 +696,16 @@ bool HyperOverride(int rec, int ch, int* mode, uint32_t* rgb) {
     return true;
 }
 
+bool ArmorColor(int rec, int ch, uint32_t* rgb) {
+    if (rec < 0 || rec >= 6) return false;
+    const Assignment& a = g_assign[rec];
+    if (a.ch != ch || a.c < kBuiltIn) return false;
+    const Palette* p = Get(ch, a.c - kBuiltIn);
+    if (!p || !p->hasArmor) return false;
+    *rgb = p->armorColor;
+    return true;
+}
+
 bool FxOverride(int rec, int ch, uint16_t out[8]) {
     if (rec < 0 || rec >= 6) return false;
     const Assignment& a = g_assign[rec];
@@ -709,6 +724,12 @@ int g_cinst = 0;
 void ApplyPalettes(uintptr_t st, const Assignment* assign, int inst);
 }  // namespace
 
+// MvC2 started again (rematch from the results): its mode bytes still say "in a match" for a moment while the fighters'
+// records are already cleared, and rebuilding their frames then ran into a null pointer (caught; 2026-12-29). The fighters'
+// graphics are left alone until the old match is seen to be over (at most 300 calls).
+volatile long g_restartHold = 0;
+void GameRestarted() { g_restartHold = 300; }
+
 void Apply(bool inMatch) {
     uintptr_t st = 0;
     __try { st = *reinterpret_cast<uintptr_t*>(kStatePtr); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
@@ -722,7 +743,9 @@ void Apply(bool inMatch) {
     bool anyAnim = false;
     for (int r = 0; r < 6; r++)
         anyAnim |= animedit::Has(ReadU8(st + game::kCharRecBase + size_t(r) * game::kSideBlockStride + game::kRecCharId));
-    if (inMatch && (anySkin || !g_ours.empty() || boxedit::Any() || anyAnim)) ApplyGraphics(st);
+    if (!inMatch) g_restartHold = 0;
+    else if (g_restartHold > 0) g_restartHold = g_restartHold - 1;
+    if (inMatch && !g_restartHold && (anySkin || !g_ours.empty() || boxedit::Any() || anyAnim)) ApplyGraphics(st);
     if (!inMatch) for (auto& sp : g_slot) sp.precached[0] = sp.precached[1] = 0;
     ApplyPalettes(st, g_assign, g_cinst);
 }

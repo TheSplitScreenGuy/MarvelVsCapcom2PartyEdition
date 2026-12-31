@@ -18,6 +18,7 @@
 !/src/installer/
 !/src/monitor/
 !/src/tools/
+!/src/version.h
 
 # tools: only what the builds use, plus the generators of checked-in files (2026-12-20).
 # Test drivers, memory / reverse-engineering probes and one-off stage scripts stay out.
@@ -65,6 +66,7 @@
 # shader headers: build.ps1 makes them with fxc every build
 /src/party/fighter_ps.h
 /src/party/fighter_pal_ps.h
+/src/party/fighter_boss_ps.h
 /src/party/rim_vs.h
 /src/party/rim_ps.h
 /src/party/rim_tint_ps.h

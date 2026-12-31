@@ -12,6 +12,11 @@
 #include <sys/types.h>
 #include <unistd.h>
 #ifndef _WIN32
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#endif
+#ifndef _WIN32
 #include <sys/statvfs.h>
 #endif
 #include <cerrno>
@@ -38,6 +43,7 @@
 #include "menupatch.h"
 #include "thumbinstall.h"
 #include "canvas.h"
+#include "update.h"
 #ifndef _WIN32
 #include "x11.h"
 #endif
@@ -689,6 +695,116 @@ void WriteLogFile() {
     WriteText(p, g_logText);
 }
 
+// ---- Updates (TheSplitScreenGuy 2026-12-29, as installer.cpp): asks GitHub for the releases with the system's curl (this program has no
+// TLS of its own). A newer one is offered with its notes; the new setup is saved next to this one, checked against GitHub's
+// SHA-256 and started. No curl or no internet: one line in the log, nothing else.
+update::Info g_up;
+std::string g_upUrl = update::kReleases, g_upMine = PARTY_VERSION, g_upDownloads = update::kDownloads;   // (--uptest: a test server)
+std::atomic<bool> g_cancel{false};
+// Runs curl with these arguments (no shell); its output goes into out, or (outFile) curl writes the file itself. false = failed.
+bool Curl(std::vector<std::string> args, std::string* out, const std::string& outFile = "", uint64_t full = 0) {
+    args.insert(args.begin(), {"curl", "-fsSL", "-A", "MvC2PartySetup", "--connect-timeout", "8"});
+#ifdef _WIN32
+    (void)outFile; (void)full;   // (test build: the check only)
+    std::string cmd;
+    for (const std::string& a : args) cmd += "\"" + a + "\" ";
+    FILE* p = _popen(("\"" + cmd + "\"").c_str(), "rb");
+    if (!p) return false;
+    char b[4096];
+    for (size_t n; out && (n = fread(b, 1, sizeof(b), p)) > 0;) out->append(b, n);
+    return _pclose(p) == 0;
+#else
+    int fd[2] = {-1, -1};
+    if (out && pipe(fd) != 0) return false;
+    const pid_t pid = fork();
+    if (pid < 0) { if (out) { close(fd[0]); close(fd[1]); } return false; }
+    if (pid == 0) {
+        if (out) { dup2(fd[1], 1); close(fd[0]); close(fd[1]); }
+        const int null = open("/dev/null", O_RDWR);
+        if (null >= 0) { dup2(null, 2); dup2(null, 0); }
+        std::vector<char*> v;
+        for (std::string& a : args) v.push_back(a.data());
+        v.push_back(nullptr);
+        unsetenv("LD_LIBRARY_PATH");   // (started from Steam: its own libraries don't fit the system's curl)
+        unsetenv("LD_PRELOAD");
+        execvp("curl", v.data());
+        _exit(127);
+    }
+    if (out) {
+        close(fd[1]);
+        char b[4096];
+        for (ssize_t n; (n = read(fd[0], b, sizeof(b))) > 0;) if (out->size() < (8u << 20)) out->append(b, size_t(n));
+        close(fd[0]);
+    }
+    for (;;) {
+        int st = 0;
+        const pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        if (r < 0) return false;
+        if (g_cancel) { kill(pid, SIGTERM); waitpid(pid, &st, 0); return false; }
+        if (full) Progress(0.97 * double(std::max<int64_t>(0, FileSize(outFile))) / double(full));
+        usleep(100000);
+    }
+#endif
+}
+void CheckForUpdate() {
+    std::string body;
+    if (Curl({"--max-time", "20", g_upUrl}, &body)) g_up = update::Read(body, g_upMine, false, uint64_t(FileSize(g_self)), g_upDownloads);
+}
+void LogUpdate() {
+    if (!g_up.ok) Log("Couldn't ask GitHub for a newer version (no internet?). You can install this one.");
+    else if (!g_up.newer) Log("This is the newest version (" + g_upMine + ").");
+    else Log("Version " + g_up.version + " is out: " + std::string(update::kPage));
+}
+// Downloads the new setup and returns its path ("" = failed, the log says why).
+std::string DownloadUpdate() {
+    if (g_up.sha256.empty()) { Log("GitHub lists no checksum for the new version, so it isn't downloaded from here. Get it from " + std::string(update::kPage) + "."); return ""; }
+    std::string dir = DirOf(g_self);
+    if (access(dir.c_str(), W_OK) != 0) dir = Home();
+    const std::string to = dir + "/MvC2PartySetup-SteamDeck-" + g_up.version, part = to + ".part";
+    const int64_t free = FreeBytes(dir);
+    if (free >= 0 && uint64_t(free) < g_up.size + (64ull << 20)) { Log("Not enough space for the download: it needs " + Mb(g_up.size) + ", " + dir + " has " + Mb(uint64_t(free)) + " free."); return ""; }
+    Log("Downloading version " + g_up.version + " (" + Mb(g_up.size) + ") to " + to);
+    remove(part.c_str());
+    bool ok = false;
+    for (int i = 0; i < 5 && !ok && !g_cancel; i++) {   // (a dropped connection goes on where it stopped)
+        ok = Curl({"--speed-limit", "1000", "--speed-time", "30", "-C", "-", "-o", part, g_up.url}, nullptr, part, g_up.size);
+        if (!ok && !g_cancel) usleep(2000000);
+    }
+    auto fail = [&](const std::string& why) { remove(part.c_str()); Log(why); return std::string(); };
+    if (g_cancel) return fail("Download cancelled.");
+    if (!ok || uint64_t(FileSize(part)) != g_up.size) return fail("The download stopped. Try again, or get it from " + std::string(update::kPage) + ".");
+    {
+        update::Sha256 sha;
+        FILE* f = fopen(part.c_str(), "rb");
+        if (!f) return fail("The downloaded file can't be read.");
+        std::vector<char> b(1 << 20);
+        for (size_t n; (n = fread(b.data(), 1, b.size(), f)) > 0;) sha.Add(b.data(), n);
+        fclose(f);
+        if (sha.Hex() != g_up.sha256) return fail("The downloaded file isn't the one on GitHub, so it was thrown away. Try again.");
+    }
+    chmod(part.c_str(), 0755);
+    if (rename(part.c_str(), to.c_str()) != 0) return fail("The new setup couldn't be saved as " + to + ".");
+    Progress(1);
+    return to;
+}
+// This program becomes the new setup, with the same game folder and options. Only returns if that failed.
+void StartSetup(const std::string& file, const std::string& game, bool text) {
+#ifndef _WIN32
+    std::vector<std::string> a{file};
+    if (text) a.push_back("--text");
+    if (Exists(game + "/" + kExeName)) { a.push_back("--folder"); a.push_back(game); }
+    for (const Opt& o : g_opts) if (o.on == (o.group == -2)) a.push_back(o.flag);
+    std::vector<char*> v;
+    for (std::string& s : a) v.push_back(s.data());
+    v.push_back(nullptr);
+    execv(file.c_str(), v.data());
+#else
+    (void)game; (void)text;
+#endif
+    Log("Downloaded. Start it yourself: " + file);
+}
+
 // ---- the text menu
 std::string Ask(const std::string& prompt) {
     printf("%s", prompt.c_str());
@@ -700,7 +816,7 @@ std::string Ask(const std::string& prompt) {
 }
 void ShowMenu(const std::string& game, bool found) {
     printf("\n%s  MvC2 PARTY EDITION %s %s- Setup for Steam Deck / Linux%s", PINK, OFF, BLUE, OFF);
-    if (!g_built.empty()) printf("   %s(build %s)%s", DIM, g_built.c_str(), OFF);
+    if (!g_built.empty()) printf("   %s(version %s, build %s)%s", DIM, PARTY_VERSION, g_built.c_str(), OFF);
     printf("\n  %sDeveloped by Claude Code - Directed by TheSplitScreenGuy%s\n\n", DIM, OFF);
     printf("%s  GAME FOLDER%s\n  %s\n", BLUE, OFF, game.empty() ? "(not found: press F and type it)" : game.c_str());
     if (!game.empty()) printf("  %s%s%s\n", DIM, found ? "(found through Steam)" : "(typed in)", OFF);
@@ -723,9 +839,18 @@ void ShowMenu(const std::string& game, bool found) {
 }
 void WaitEnter() { if (g_tty) Ask("\nPress Enter to close."); }
 
-int Menu() {
-    std::string game = FindGame();
-    bool found = !game.empty();
+int Menu(const std::string& given) {
+    std::string game = given.empty() ? FindGame() : given;
+    bool found = !game.empty() && given.empty();
+    CheckForUpdate();
+    LogUpdate();
+    if (g_up.newer) {
+        printf("\n%s  Version %s is out%s (this is the setup of version %s). What's new:\n\n%s\n\n", BLUE, g_up.version.c_str(), OFF, g_upMine.c_str(), g_up.notes.c_str());
+        if (Lower(Ask("  Download it (" + Mb(g_up.size) + ")? (y/N) ")) == "y") {
+            const std::string f = DownloadUpdate();
+            if (!f.empty()) StartSetup(f, game, true);
+        }
+    }
     for (;;) {
         ShowMenu(game, found);
         std::string a = Ask("\n> ");
@@ -821,6 +946,9 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') folder = Trim(argv[++i]);
         } else if (a == "--help" || a == "-h") { Usage(); return 0; }
         else if (a == "--text") text = true;
+        else if (a == "--folder" && i + 1 < argc) { folder = argv[++i]; }   // (from an older setup that downloaded this one)
+        else if (a == "--uptest" && i + 3 < argc) { g_upUrl = argv[++i]; g_upMine = argv[++i]; g_upDownloads = argv[++i]; }   // test: <address of the list> <version to pretend> <where downloads may come from>
+        else if (a == "--check-update") mode = a;
         else if (a == "--x11-check") mode = a;
         else if (a == "--screenshot" && i + 1 < argc) shot = argv[++i];   // (tests: the window drawn into a PNG)
         else if (a == "--shot-open" && i + 1 < argc) shotOpen = atoi(argv[++i]);
@@ -849,7 +977,7 @@ int main(int argc, char** argv) {
     if (mode.empty() && !text && !getenv("MVC2SETUP_IN_TERMINAL")) {   // the window (the text menu if no window can open)
         std::string why;
         g_gui = true;
-        if (gui::Run(why)) return 0;
+        if (gui::Run(why, folder)) return 0;
         g_gui = false;
         {
             std::lock_guard<std::mutex> l(g_logMutex);
@@ -865,6 +993,11 @@ int main(int argc, char** argv) {
         execlp("xterm", "xterm", "-e", g_self.c_str(), "--text", static_cast<char*>(nullptr));
     }
 #endif
+    if (mode == "--check-update") {   // (tests: what GitHub says)
+        CheckForUpdate();
+        printf("ok %d newer %d version %s size %llu sha %s\n%s\n%s\n", g_up.ok, g_up.newer, g_up.version.c_str(), static_cast<unsigned long long>(g_up.size), g_up.sha256.c_str(), g_up.url.c_str(), g_up.notes.c_str());
+        return g_up.ok ? 0 : 1;
+    }
     if (mode == "--find") {
         const std::string g = FindGame();
         printf("%s\n", g.empty() ? "(not found)" : g.c_str());
@@ -880,5 +1013,5 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
     if (!payload) printf("(No files inside this installer: build it with src\\tools\\makelinuxinstaller.ps1.)\n");
-    return Menu();
+    return Menu(folder);
 }

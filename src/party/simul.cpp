@@ -1,4 +1,5 @@
 #include "simul.h"
+#include "tourney.h"
 #include "testkeys.h"
 #include "monitors.h"
 #include <windows.h>
@@ -15,8 +16,10 @@
 #include "gfx.h"
 #include "overlay.h"
 #include "selui.h"
+#include "cardart.h"
 #include "artrep.h"
 #include "input.h"
+#include "vsel.h"
 
 namespace simul {
 namespace {
@@ -175,6 +178,15 @@ int  g_lastReq[4];
 bool g_haveReq = false;
 int  g_rtRect[4];
 int  g_logRects = 0;
+int g_labelPlayers[kMaxMatches][2] = {{0, 1}, {2, 3}, {4, 5}};   // players (0..5) on the left / right side (SetCellPlayers)
+bool (*g_roundOver)(const int*, const int*, const int*, int) = nullptr;   // knockout tournament (SetRoundHooks)
+void (*g_roundGo)() = nullptr;
+void (*g_fightOver)(int, int, int, int) = nullptr;   // One at a Time (SetRoundHooks)
+bool (*g_staleFn)() = nullptr;
+// Tournament, One at a Time (TheSplitScreenGuy 2026-12-29): all cells of the round load as always, then only one is stepped and
+// shown, full screen; the others wait at their first fight frame. g_seqAt = that cell, -1 = everybody still in the select.
+int g_seqAt = -1;
+bool g_seqCard = false;    // between two fights: the card is up, nothing is stepped
 
 uintptr_t App() { return *reinterpret_cast<uintptr_t*>(game::kAppPtr); }
 
@@ -204,16 +216,18 @@ void CellRect(const int* f, int i, int n, int* out) {
     int fw = f[2] - f[0], fh = f[3] - f[1];
     int cx0, cy0, cw, ch;
     int layout = (g_layout == 2 && n < 3) ? 0 : g_layout;   // grid with 2 matches = side by side
+    bool letterbox = g_letterbox;
+    if (g_roundOver) { layout = n < 2 ? 0 : 2; letterbox = true; }   // tournament: the bottom corners stay free for its panels
     if (layout == 2) {
         // 2 on top, 1 centred below; letterbox = each 4:3 at half size, stretch = top row full width each half.
         cw = fw / 2; ch = fh / 2;
         if (i < 2) { cx0 = f[0] + i * cw; cy0 = f[1]; }
         else       { cx0 = f[0] + (fw - cw) / 2; cy0 = f[1] + ch; }
-        if (!g_letterbox && i == 2) { cx0 = f[0]; cw = fw; }
+        if (!letterbox && i == 2) { cx0 = f[0]; cw = fw; }
     } else if (layout == 0) {
-        cw = fw / n; ch = g_letterbox ? fh / n : fh; cx0 = f[0] + i * cw; cy0 = f[1] + (fh - ch) / 2;
+        cw = fw / n; ch = letterbox ? fh / n : fh; cx0 = f[0] + i * cw; cy0 = f[1] + (fh - ch) / 2;
     } else {
-        ch = fh / n; cw = g_letterbox ? fw / n : fw; cy0 = f[1] + i * ch; cx0 = f[0] + (fw - cw) / 2;
+        ch = fh / n; cw = letterbox ? fw / n : fw; cy0 = f[1] + i * ch; cx0 = f[0] + (fw - cw) / 2;
     }
     out[0] = cx0; out[1] = cy0; out[2] = cx0 + cw; out[3] = cy0 + ch;
 }
@@ -537,7 +551,7 @@ void DrawPerMonitor(uintptr_t app, uintptr_t ctx, uintptr_t rt) {
 void HookDrawJackInner(uintptr_t app, uintptr_t ctx, uintptr_t rt) {
     if (g_trace > 0) { g_trace--; Logf("trace drawJack ctx %p rt %p (%u frames left)", (void*)ctx, (void*)rt, g_trace); }
     if (g_drawFilter && !(g_on && g_view == View::Split)) g_drawFilter();
-    if (!g_on || g_view != View::Split || !g_renderOk) { DrawCmds(app, ctx, rt, kMaxMatches); return; }
+    if (!g_on || g_view != View::Split || !g_renderOk || (g_staleFn && g_staleFn())) { DrawCmds(app, ctx, rt, kMaxMatches); return; }
     if (!g_drawThread) { g_drawThread = GetCurrentThreadId(); Logf("simul: draw thread %lu", g_drawThread); }
     uint32_t dim = *reinterpret_cast<uint32_t*>(rt + 0x30);
     int rw = dim & 0xFFFF, rh = (dim >> 16) & 0x3FFF;
@@ -768,7 +782,6 @@ bool PreparePalettes() {
 // ---- Match labels -------------------------------------------------------------------------------------
 // Each match shows who plays it: a corner bracket in the player's colour at each top corner with an "nP"
 // tag box in it. Drawn into the match's own commands (after its render), so they land in its cell.
-int g_labelPlayers[kMaxMatches][2] = {{0, 1}, {2, 3}, {4, 5}};   // players (0..5) on the left / right side
 bool g_labels = true;
 
 // Re-emit the frame's final values of state commands 1, 2, 8, 9 (blend, shading, blend state, list
@@ -1239,13 +1252,14 @@ constexpr uintptr_t kSndQueue = 0x14006B5D0;
 bool g_hiddenStep = false;
 int  g_bgmDropped = 0;
 bool (*g_bgmFilter)(uint32_t op, uint32_t& a, uint32_t& b, uint32_t& c) = nullptr;   // music.cpp (stage music)
+void (*g_bgmHidden)(uint32_t a, uint32_t b, uint32_t c) = nullptr;   // music.cpp: a hidden match's play
 void HookSndQueue(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     if (g_hiddenStep && op != 8) {
         static uint32_t seenOps = 0;
         // op 0 = stop BGM, 1 = play BGM, 2 = BGM volume (dispatcher FUN_14006B6E0); 5 = stop SE (kept).
         bool bgm = op <= 2;
         if (op < 32 && !(seenOps & (1u << op))) { seenOps |= 1u << op; Logf("simul: sound op %u from a hidden match (%s)", op, bgm ? "dropped" : "kept"); }
-        if (bgm) { g_bgmDropped++; return; }
+        if (bgm) { g_bgmDropped++; if (op == 1 && g_bgmHidden) g_bgmHidden(a, b, c); return; }
     }
     if (op <= 2 && g_bgmFilter && !g_bgmFilter(op, a, b, c)) return;   // false = dropped (custom track plays)
     uintptr_t mgr = *reinterpret_cast<uintptr_t*>(0x142EBC010);
@@ -1280,6 +1294,7 @@ void InstallSndQueueHook() {
 // longer stepped, so the game never reaches its win poses / VERSUS result screen; a results card replaces
 // it. A fight that leaves the match without a KO (time over) is finished when InMatch drops (fallback).
 constexpr int kKoFrames = 120, kGameOverFrames = 300;
+constexpr int kKoFramesTourney = 270;   // a tournament: time for the winner's pose before the card (TheSplitScreenGuy 2026-12-29: 2 s was too fast)
 struct CellResult {
     bool live = false;     // both sides had health in this fight
     bool done = false;
@@ -1287,6 +1302,7 @@ struct CellResult {
     int winner = -1;       // side 0 / 1, -1 = draw
     uint16_t hp[6] = {};   // fighter health (record order) at the KO / last fight frame
     int doneAt = -1;       // g_frames when it finished (collapse countdown)
+    int steps = 0;         // how long the fight ran
     CellHero heroes[6] = {};   // the same moment as hp, with red health / team order / assist type (deciding round)
 };
 CellResult g_res[kMaxMatches];
@@ -1310,15 +1326,29 @@ void ReadHealth(uint16_t* hp, int* sum0, int* sum1) {
     }
 }
 
+// The portraits of cell i's fighters (its state must be the live one).
+void TakeArt(int i) {
+    for (int side = 0; side < 2; side++)
+        for (int pick = 0; pick < 3; pick++) {
+            std::vector<uint32_t>& img = g_art[i][side][pick];
+            img.clear();
+            if (pick < g_cellTeam && !artrep::WinnerRgba(side + 2 * pick, &img)) img.clear();
+        }
+}
+
 // After match i's step: update its result.
 void TrackResult(int i, bool inMatch, bool winScreen) {
     CellResult& r = g_res[i];
     if (r.done) return;
     uint16_t hp[6]; int s0, s1;
     ReadHealth(hp, &s0, &s1);
-    if (inMatch && s0 > 0 && s1 > 0) r.live = true;
+    if (inMatch && s0 > 0 && s1 > 0 && !r.live) {
+        r.live = true;
+        if (g_roundOver && tourney::OneAtATime()) TakeArt(i);   // the first card already shows everybody
+    }
     if (!r.live) return;
     if (inMatch && r.koAt < 0) {
+        r.steps++;
         memcpy(r.hp, hp, sizeof(hp));
         for (int k = 0; k < 6; k++) {
             const uint8_t* rec = Block() + game::kCharRecBase + k * game::kSideBlockStride;
@@ -1327,7 +1357,7 @@ void TrackResult(int i, bool inMatch, bool winScreen) {
         }
         if (s0 == 0 || s1 == 0) { r.koAt = int(g_frames); Logf("simul: match %d K.O. (%s down)", i + 1, s0 == 0 ? (s1 == 0 ? "both sides" : "left side") : "right side"); }
     }
-    bool koDone = r.koAt >= 0 && int(g_frames) - r.koAt >= kKoFrames;
+    bool koDone = r.koAt >= 0 && int(g_frames) - r.koAt >= (g_roundOver ? kKoFramesTourney : kKoFrames);
     // No K.O. but the fight is over (time over): the game is on its winner screen. InMatch stays true
     // there, so that's the signal; the winner is the side with more health left (as the game decides).
     if (koDone || !inMatch || winScreen) {
@@ -1336,13 +1366,13 @@ void TrackResult(int i, bool inMatch, bool winScreen) {
         r.winner = a > b ? 0 : b > a ? 1 : -1;
         r.done = true;
         r.doneAt = int(g_frames);
-        for (int side = 0; side < 2; side++)
-            for (int pick = 0; pick < 3; pick++) {
-                std::vector<uint32_t>& img = g_art[i][side][pick];
-                img.clear();
-                if (pick < g_cellTeam && !artrep::WinnerRgba(side + 2 * pick, &img)) img.clear();
-            }
-        Logf("simul: match %d card art: team size %d, left %d/%d/%d, right %d/%d/%d", i + 1, g_cellTeam,
+        TakeArt(i);
+        {   // the characters that really fought (a test compares them with the select's picks)
+        int id[6];
+        for (int r = 0; r < 6; r++) id[r] = *(Block() + game::kCharRecBase + r * game::kSideBlockStride + 0x6C0);
+        Logf("simul: match %d fought with %02X %02X %02X vs %02X %02X %02X", g_live + 1, id[0], id[2], id[4], id[1], id[3], id[5]);
+    }
+    Logf("simul: match %d card art: team size %d, left %d/%d/%d, right %d/%d/%d", i + 1, g_cellTeam,
              !g_art[i][0][0].empty(), !g_art[i][0][1].empty(), !g_art[i][0][2].empty(),
              !g_art[i][1][0].empty(), !g_art[i][1][1].empty(), !g_art[i][1][2].empty());
         g_cardDirty[i] = g_cardDirty[kMaxMatches] = true;
@@ -1368,67 +1398,11 @@ void Rgb(uint32_t argb, float* c) { c[0] = float((argb >> 16) & 0xFF); c[1] = fl
 // Builds the card image (rows bottom-up, RGBA bytes): backdrop in `color`, portraits right-aligned, the
 // first one in front (as the game's winner screen).
 void BuildCard(uint32_t color, const std::vector<const std::vector<uint32_t>*>& art, gfx::Image* img) {
-    const int W = kCardW, H = kCardH;
-    img->width = W; img->height = H;
-    img->px.assign(size_t(W) * H, 0);
-    float base[3], acc[3];
-    Rgb(color, base);
-    std::vector<float> buf(size_t(W) * H * 3);
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            // Diagonal: bright colour top-left, deep shade bottom-right; light streaks across; darker band
-            // along the bottom for the text.
-            float t = (float(x) / W) * 0.55f + (float(y) / H) * 0.45f;
-            float k = 0.95f - 0.78f * t;
-            float s = fmodf(float(x) + float(y) * 1.4f, 190.f);
-            float streak = s < 22.f ? 0.16f * (1.f - fabsf(s - 11.f) / 11.f) : 0.f;
-            float thin = fabsf(s - 60.f) < 2.f ? 0.10f : 0.f;
-            float bottom = y > H * 0.62f ? (float(y) - H * 0.62f) / (H * 0.38f) * 0.35f : 0.f;
-            for (int c = 0; c < 3; c++) {
-                float v = base[c] * k * (1.f - bottom) + 255.f * (streak + thin);
-                buf[(size_t(y) * W + x) * 3 + c] = v > 255.f ? 255.f : v;
-            }
-        }
-    // Portraits: back ones first, each step further left, smaller and shaded.
-    int n = int(art.size());
-    for (int i = n - 1; i >= 0; i--) {
-        const std::vector<uint32_t>& src = *art[i];
-        if (src.size() != 256 * 256) continue;
-        // The art is centred in its 256 box, so teammates step well to the left to stay visible.
-        float size = (i == 0 ? 360.f : 290.f) * (n >= 3 ? 0.9f : 1.f);
-        float shade = i == 0 ? 1.f : 0.68f;
-        float front = (n >= 3 ? 0.9f : 1.f) * 360.f;
-        float x0 = W - 8.f - front + (front - size) * 0.5f - float(i) * (n >= 3 ? 150.f : 205.f);
-        float y0 = H - size + (i == 0 ? 0.f : 6.f);
-        for (int y = int(y0 > 0 ? y0 : 0); y < H && y < int(y0 + size); y++)
-            for (int x = int(x0 > 0 ? x0 : 0); x < W && x < int(x0 + size); x++) {
-                float u = (x + 0.5f - x0) / size * 256.f - 0.5f, v = (y + 0.5f - y0) / size * 256.f - 0.5f;
-                int iu = int(floorf(u)), iv = int(floorf(v));
-                float fu = u - iu, fv = v - iv;
-                float px[4] = {0, 0, 0, 0};
-                for (int q = 0; q < 4; q++) {
-                    int su = iu + (q & 1), sv = iv + (q >> 1);
-                    su = su < 0 ? 0 : su > 255 ? 255 : su; sv = sv < 0 ? 0 : sv > 255 ? 255 : sv;
-                    uint32_t p = src[size_t(255 - sv) * 256 + su];   // source rows bottom-up
-                    float w = ((q & 1) ? fu : 1 - fu) * ((q >> 1) ? fv : 1 - fv);
-                    float a = float(p >> 24) / 255.f;
-                    px[0] += float(p & 0xFF) * a * w; px[1] += float((p >> 8) & 0xFF) * a * w;
-                    px[2] += float((p >> 16) & 0xFF) * a * w; px[3] += a * w;
-                }
-                if (px[3] <= 0.f) continue;
-                float* d = &buf[(size_t(y) * W + x) * 3];
-                for (int c = 0; c < 3; c++) d[c] = d[c] * (1.f - px[3]) + px[c] * shade;
-            }
-    }
-    (void)acc;
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const float* s = &buf[(size_t(y) * W + x) * 3];
-            uint32_t r = uint32_t(s[0]), g = uint32_t(s[1]), b = uint32_t(s[2]);
-            img->px[size_t(H - 1 - y) * W + x] = r | g << 8 | b << 16 | 0xFF000000u;   // texture rows bottom-up
-        }
+    // (2026-12-29: the picture is drawn in cardart.h, the look of the tournament's graphics - rays, dots, a hard shadow under
+    // the portraits; a match's own card has a dark strip along the bottom for its status line, the team result has none.)
+    img->width = kCardW; img->height = kCardH;
+    cardart::Build(color, art, kCardW, kCardH, &img->px, g_gameOverAt < 0);
 }
-
 // Makes texture `id` show the card (created once, refilled when its content changed) and puts it in every
 // match's texture table (cards are replayed with their match's table).
 void UploadCard(uint32_t id, const gfx::Image& img) {
@@ -1452,12 +1426,17 @@ void CaptureCard(int m) {
     int key = team ? kMaxMatches : m;
     uint32_t tex = kCardTex + uint32_t(key);
     uint32_t color;
-    if (team) color = g_final ? 0xFFC9952F : g_teamWinner < 0 ? 0xFF6A7088 : g_teamWinner == 0 ? 0xFFE3141F : 0xFF1A56C4;
-    else color = r.winner >= 0 ? cursor::ColorArgb(2 * m + r.winner) : 0xFF6A7088;
+    if (team && g_roundOver) color = tourney::CardColor();
+    else if (team) color = g_final ? 0xFFC9952F : g_teamWinner < 0 ? 0xFF6A7088 : g_teamWinner == 0 ? 0xFFE3141F : 0xFF1A56C4;
+    else color = r.winner >= 0 ? cursor::ColorArgb(g_labelPlayers[m][r.winner]) : 0xFF6A7088;
     if (g_cardDirty[key]) {
         g_cardDirty[key] = false;
         std::vector<const std::vector<uint32_t>*> art;
-        if (team) {   // the winning team's players: each one's first hero
+        if (team && g_roundOver) {   // tournament: one match = the winner's whole team, else every winner's first hero
+            for (int k = 0; k < g_count; k++)
+                for (int p = 0; p < (g_count == 1 ? 3 : 1) && g_res[k].winner >= 0; p++)
+                    if (!g_art[k][g_res[k].winner][p].empty()) art.push_back(&g_art[k][g_res[k].winner][p]);
+        } else if (team) {   // the winning team's players: each one's first hero
             int side = g_teamWinner >= 0 ? g_teamWinner : 0;
             if (!g_final && g_teamWinner >= 0)
                 for (int k = 0; k < g_count; k++) if (!g_art[k][side][0].empty()) art.push_back(&g_art[k][side][0]);
@@ -1476,50 +1455,28 @@ void CaptureCard(int m) {
     overlay::SetBlendFunc(1, 0);
     if (gfx::EngineTexture(tex)) overlay::TexQuad(-1.f, 1.f, 1.f, -1.f, tex, 0xFFFFFFFF);
     else overlay::Quad(-1.f, 1.f, 1.f, -1.f, Mul(color, 0.4f));
-    // Text with a drop shadow, left-aligned at x (or centred when x is NAN).
-    auto text = [](const char* s, float x, float y, float px, uint32_t argb) {
-        float w = float(strlen(s)) * 6.f * px / 772.f;
-        if (x != x) x = -w / 2.f;
-        float o = px * 0.35f / 772.f;
-        selui::Text(x + o, y - o * 1.3f, s, px, 0xC0000000);
-        selui::Text(x, y, s, px, argb);
-    };
+    // The lettering (cardart.h, 2026-12-29): recorded every frame, so the waiting dots and the countdown move.
     const float L = -0.9f;
-    char buf[40];
-    if (team) {
-        int w0 = 0, w1 = 0;
-        for (int k = 0; k < g_count; k++) { if (g_res[k].winner == 0) w0++; if (g_res[k].winner == 1) w1++; }
-        if (g_final) text("FINAL MATCH", L, 0.72f, 14.f, 0xFFFFFFFF);
-        else if (g_teamWinner < 0) text("DRAW", L, 0.72f, 14.f, 0xFFFFFFFF);
-        else { _snprintf_s(buf, _TRUNCATE, "TEAM %d", g_teamWinner + 1); text(buf, L, 0.72f, 14.f, 0xFFFFFFFF);
-               text("WINS", L, 0.42f, 14.f, 0xFFFFFFFF); }
-        _snprintf_s(buf, _TRUNCATE, "%d - %d", w0, w1);
-        text(buf, L, 0.08f, 10.f, 0xFFFFFFFF);
+    if (team && g_roundOver) {
+        cardart::Styled(L, 0.78f, tourney::CardTitle(), 13.f, 0xFFFFFFFF, cardart::kGold, 0xFF000000, 0xFF6A3C00);
+        uint32_t c = 0;
+        for (int i = 0; const char* s = tourney::CardLine(i, &c); i++) cardart::Plain(L, 0.2f - 0.2f * i, s, 6.5f, c | 0xFF000000);
+    } else if (team) {
+        int w0 = 0, w1 = 0, won[kMaxMatches];
+        uint32_t wonCol[kMaxMatches];
         for (int k = 0; k < g_count; k++) {
-            const CellResult& rk = g_res[k];
-            if (rk.winner >= 0) _snprintf_s(buf, _TRUNCATE, "MATCH %d   %dP WINS", k + 1, 2 * k + rk.winner + 1);
-            else _snprintf_s(buf, _TRUNCATE, "MATCH %d   DRAW", k + 1);
-            text(buf, L, -0.3f - 0.15f * k, 5.f, rk.winner >= 0 ? cursor::ColorArgb(2 * k + rk.winner) : 0xFFD0D0D0);
+            if (g_res[k].winner == 0) w0++;
+            if (g_res[k].winner == 1) w1++;
+            won[k] = g_res[k].winner >= 0 ? g_labelPlayers[k][g_res[k].winner] : -1;
+            wonCol[k] = won[k] >= 0 ? cursor::ColorArgb(won[k]) | 0xFF000000 : 0xFFD0D0D0;
         }
+        cardart::Team(g_final ? 2 : g_teamWinner < 0 ? 1 : 0, g_teamWinner, w0, w1, g_count, won, wonCol);
     } else {
-        _snprintf_s(buf, _TRUNCATE, "MATCH %d", m + 1);
-        text(buf, L, 0.86f, 6.f, 0xE0FFFFFF);
-        if (r.winner >= 0) {
-            _snprintf_s(buf, _TRUNCATE, "%dP", 2 * m + r.winner + 1);
-            text(buf, L, 0.3f, 22.f, 0xFFFFFFFF);
-            text("WINS", L, -0.12f, 14.f, 0xFFFFFFFF);
-        } else {
-            text("DRAW", L, 0.2f, 18.f, 0xFFFFFFFF);
-        }
         int active = 0;
         for (int k = 0; k < g_count; k++) if (!g_res[k].done) active++;
         int left = g_collapseDelay * 60 - (int(g_frames) - r.doneAt);
-        if (g_collapse && active > 0 && left > 0) {
-            _snprintf_s(buf, _TRUNCATE, "CLOSING IN %d", (left + 59) / 60);
-            text(buf, L, -0.68f, 7.f, 0xFFFFFFFF);
-        } else if (active > 0) {
-            text("WAITING FOR THE OTHER MATCHES", L, -0.72f, 4.5f, 0xE0FFFFFF);
-        }
+        const bool closing = g_collapse && !g_roundOver && active > 0 && left > 0;
+        cardart::Cell(m, r.winner >= 0 ? g_labelPlayers[m][r.winner] : -1, color | 0xFF000000, closing ? (left + 59) / 60 : 0, active > 0, unsigned(g_frames));
     }
     uint8_t* start = *reinterpret_cast<uint8_t**>(app + kCmdStart);
     int bytes = *reinterpret_cast<int*>(app + kCmdBytes);
@@ -1629,6 +1586,7 @@ void SelfTest(StepWith step) {
 
 void SetLog(void (*log)(const char*)) { g_log = log; }
 void SetRender(void (*raw)()) { g_rawRender = raw; }
+void SetHiddenBgm(void (*fn)(uint32_t a, uint32_t b, uint32_t c)) { g_bgmHidden = fn; }
 void SetBgmFilter(bool (*fn)(uint32_t op, uint32_t& a, uint32_t& b, uint32_t& c)) { g_bgmFilter = fn; InstallSndQueueHook(); }
 void SetLayout(int layout, bool letterbox) { g_layout = layout < 0 || layout > 2 ? 0 : layout; g_letterbox = letterbox; }
 bool Active() { return g_on; }
@@ -1890,7 +1848,7 @@ void SetSelectHooks(void (*splitStep)(int), void (*context)(int), void (*extras)
     g_splitStep = splitStep; g_ctx = context; g_extras = extras;
 }
 void RequestSelectSplit(int matches) {
-    g_selSplitReq = matches < 2 ? 0 : matches > kMaxMatches ? kMaxMatches : matches;
+    g_selSplitReq = matches < 1 ? 0 : matches > kMaxMatches ? kMaxMatches : matches;
 }
 bool SelectSplit() { return g_on && g_selSplit; }
 bool SelectCopyPending() { return g_on && g_selSplit && g_baseWait >= 0; }
@@ -1900,11 +1858,32 @@ bool CellHeroes(int cell, CellHero out[6]) {
     memcpy(out, g_res[cell].heroes, sizeof(g_res[cell].heroes));
     return true;
 }
+void SetCellPlayers(int k, int left, int right) { if (k >= 0 && k < kMaxMatches) { g_labelPlayers[k][0] = left; g_labelPlayers[k][1] = right; } }
+int CellPlayer(int k, int side) { return k >= 0 && k < kMaxMatches ? g_labelPlayers[k][side & 1] : -1; }
+void SetRoundHooks(bool (*over)(const int*, const int*, const int*, int), void (*go)(), void (*fight)(int, int, int, int)) {
+    g_roundOver = go ? over : nullptr; g_roundGo = go; g_fightOver = fight;
+}
+void SetStaleHook(bool (*stale)()) { g_staleFn = stale; }
+const uint32_t* CellArt(int k, int side, int hero) {
+    if (k < 0 || k >= kMaxMatches || hero < 0 || hero > 2) return nullptr;
+    const auto& a = g_art[k][side & 1][hero];
+    return a.size() == 256 * 256 ? a.data() : nullptr;
+}
+bool CellDone(int k) { return g_on && k >= 0 && k < g_count && g_res[k].done; }
+bool CellFighting(int k) { return g_on && k >= 0 && k < g_count && g_res[k].live && !g_res[k].done; }
+bool CellState(int k, int hp[2], int* winner) {
+    if (!g_on || !g_selSplit || k < 0 || k >= g_count) return false;
+    const CellResult& r = g_res[k];
+    hp[0] = r.hp[0] + r.hp[2] + r.hp[4]; hp[1] = r.hp[1] + r.hp[3] + r.hp[5];
+    *winner = r.done ? r.winner : -1;
+    return true;
+}
 bool EndedByGameOver() { return g_endedByGameOver; }
 void SetWinScreenHook(bool (*winScreen)(int)) { g_winScreenFn = winScreen; }
 int LiveMatch() { return g_live; }
 int FirstRunningCell() {   // the first cell whose fight isn't finished (0 when none / no split)
     if (!g_on) return 0;
+    if (g_seqAt >= 0) return g_seqAt;   // One at a Time: the one being fought
     for (int k = 0; k < g_count && k < kMaxMatches; k++) if (!g_res[k].done) return k;
     return 0;
 }
@@ -1977,7 +1956,7 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
         // in cell 1, the 2nd in cell 2 (so the deciding round has something to leave out). Ctrl+Shift+Space+F4: the
         // left side wins every cell (a clear 2-0).
         static int next = 0;
-        int k0 = next % g_count;
+        int k0 = g_seqAt >= 0 ? g_seqAt : next % g_count;   // (One at a Time: the one being fought)
         next++;
         for (int k = k0; k == k0; k++) {
             uint8_t* st = (k == g_live) ? Block() : g_m[k].block.data();
@@ -2043,6 +2022,8 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
             ResetBase(g_selSplit);   // the copy itself: MaybeSaveBase, after match 1's steps
             g_final = false;
             g_endedByGameOver = false;
+            g_seqAt = -1; g_seqCard = false;
+            artrep::SetWinnerArt(nullptr);
             g_count = forkCount;
             for (auto& r : g_res) r = CellResult{};
             for (auto& cell : g_art) for (auto& side : cell) for (auto& img : side) img.clear();
@@ -2081,10 +2062,35 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
     LARGE_INTEGER t0, t1, fq;
     QueryPerformanceCounter(&t0);
     int hiddenCaptured = 0, active = 0;
+    auto seqOver = [&]() {   // One at a Time: the fight being shown is over, its card goes up
+        const CellResult& f = g_res[g_seqAt];
+        int health = 0;
+        for (int q = f.winner; q >= 0 && q < 6; q += 2) health += f.hp[q];
+        g_fightOver(g_seqAt, f.winner, health, f.steps);
+        g_seqCard = true;
+    };
     if (g_selSplit) {
         // The live (real-render) match must be a running one: move off a finished cell.
         for (int k = 0; k < g_count; k++) if (!g_res[k].done) active++;
-        if (active > 0 && g_res[g_shown].done)
+        if (active > 0 && g_roundOver && tourney::OneAtATime() && g_fightOver) {
+            if (g_seqAt < 0 && g_frames > 30 && !vsel::AnyInSelect()) {
+                g_seqAt = tourney::CurrentCell();
+                if (g_seqAt < 0 || g_seqAt >= g_count) g_seqAt = 0;
+                Logf("simul: one at a time: match %d of %d first", g_seqAt + 1, g_count);
+            }
+            if (g_seqAt >= 0 && g_res[g_seqAt].done) {
+                if (!g_seqCard) {
+                    seqOver();
+                } else if (tourney::CardOver()) {
+                    tourney::CardDone();
+                    g_seqCard = false;
+                    g_seqAt = tourney::CurrentCell();
+                    g_layoutReset = true;
+                    Logf("simul: one at a time: match %d", g_seqAt + 1);
+                }
+            }
+            if (g_seqAt >= 0 && !g_seqCard) g_shown = g_seqAt;
+        } else if (active > 0 && g_res[g_shown].done)
             for (int k = 0; k < g_count; k++) if (!g_res[k].done) { g_shown = k; break; }
     }
     {
@@ -2096,10 +2102,13 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
         if (g_selSplit && active == 0) {
             present[0] = true;
             tgt[0][2] = tgt[0][3] = 1.f;
+        } else if (g_seqAt >= 0) {
+            present[g_seqAt] = true;
+            CellRectN(0, 1, tgt[g_seqAt]);
         } else {
             int order[kMaxMatches], n = 0;
             for (int k = 0; k < g_count; k++) {
-                bool keep = !g_selSplit || !g_res[k].done || !g_collapse ||
+                bool keep = !g_selSplit || !g_res[k].done || !g_collapse || g_roundOver ||
                             int(g_frames) - g_res[k].doneAt < g_collapseDelay * 60;
                 if (keep) order[n++] = k;
             }
@@ -2113,6 +2122,7 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
             if (g_view == View::Split && SlotVisible(i)) CaptureCard(i);
             continue;
         }
+        if (g_seqAt >= 0 && (g_seqCard || (i != g_seqAt && g_res[i].live))) continue;   // One at a Time: waits for its turn
         LARGE_INTEGER a, b, c;
         QueryPerformanceCounter(&a);
         StepMatch(i, word(2 * i), word(2 * i + 1), step);
@@ -2126,7 +2136,14 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
         QueryPerformanceCounter(&c);
         g_tStep += QpcMs(a, b); g_tCap += QpcMs(b, c);
     }
-    g_drawCell = (g_selSplit && active == 0) ? -1 : g_shown;
+    g_drawCell = (g_selSplit && (active == 0 || g_seqCard)) ? -1 : g_shown;
+    // e180n: a tournament's card goes up in the step its last fight ends in. One step later, one picture of the cells
+    // moving (or of the "waiting for the other matches" card, One at a Time) showed first.
+    if (g_selSplit && g_roundOver && active > 0) {
+        active = 0;
+        for (int k = 0; k < g_count; k++) if (!g_res[k].done) active++;
+        if (active > 0 && tourney::OneAtATime() && g_fightOver && g_seqAt >= 0 && g_res[g_seqAt].done && !g_seqCard) seqOver();
+    }
     if (g_selSplit && active == 0) {
         if (g_gameOverAt < 0) {
             g_gameOverAt = int(g_frames);
@@ -2134,9 +2151,18 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
             for (int k = 0; k < g_count; k++) { if (g_res[k].winner == 0) w0++; if (g_res[k].winner == 1) w1++; }
             g_teamWinner = w0 > w1 ? 0 : w1 > w0 ? 1 : -1;
             g_final = w0 > 0 && w1 > 0 && g_followUpFn && !g_base.block.empty();
-            Logf("simul: every match finished: %d - %d, %s", w0, w1, g_final ? "survivors on both teams: final match" :
+            if (g_roundOver) {
+                int winner[kMaxMatches], health[kMaxMatches], endAt[kMaxMatches];
+                for (int k = 0; k < g_count; k++) {
+                    winner[k] = g_res[k].winner; health[k] = 0; endAt[k] = g_res[k].steps;
+                    for (int r = winner[k]; r >= 0 && r < 6; r += 2) health[k] += g_res[k].hp[r];
+                }
+                g_final = g_roundOver(winner, health, endAt, g_count);
+                g_cardDirty[kMaxMatches] = true;
+            }
+            Logf("simul: every match finished: %d - %d, %s", w0, w1, g_roundOver ? (g_final ? "tournament: next round" : "tournament over") : g_final ? "survivors on both teams: final match" :
                  g_teamWinner < 0 ? "draw" : g_teamWinner == 0 ? "team 1 wins" : "team 2 wins");
-        } else if (g_final && int(g_frames) - g_gameOverAt >= kGameOverFrames) {
+        } else if (g_final && (g_roundOver ? tourney::CardOver() : int(g_frames) - g_gameOverAt >= kGameOverFrames)) {
             int winner[kMaxMatches], health[kMaxMatches];
             for (int k = 0; k < g_count; k++) {
                 winner[k] = g_res[k].winner;
@@ -2152,17 +2178,28 @@ bool Frame(bool (*inMatchFn)(), StepWith step, PlayerWord word, bool (*connected
             g_shown = 0;
             bool restored = RestoreBase();
             CollectTextures(restored);
+            if (g_roundOver) {
+                Logf("simul: tournament: %s after %llu frames", restored ? "back to the select for the next round" : "select copy missing", (unsigned long long)g_frames);
+                g_final = false;
+                g_roundGo();
+                return true;
+            }
             bool taken = restored && g_followUpFn(winner, health, g_count);
             Logf("simul: final match: %s after %llu frames", !restored ? "select copy missing" :
                  taken ? "back to the select with the survivors" : "refused", (unsigned long long)g_frames);
             g_final = false;
             return true;
-        } else if (int(g_frames) - g_gameOverAt >= kGameOverFrames) {
+        } else if (g_roundOver ? tourney::CardOver() : int(g_frames) - g_gameOverAt >= kGameOverFrames) {
             // The game ends through one match: it resumes after its K.O. and plays the game's own win screen
             // and the collection's Versus results (1P side = team 1, 2P side = team 2), so keep a match the
             // winning team won — the result screen and the win tally then show the team result.
-            int keep = 0;
-            for (int k = 0; k < g_count; k++) if (g_res[k].winner == g_teamWinner) { keep = k; break; }
+            int keep = 0;   // (a tournament ends with the final, always cell 1)
+            for (int k = 0; k < g_count && !g_roundOver; k++) if (g_res[k].winner == g_teamWinner) { keep = k; break; }
+            if (g_roundOver) {
+                int ac = -1, as = 0;
+                keep = tourney::EndCell(&ac, &as);
+                if (ac >= 0) artrep::SetWinnerArt(g_art[ac][as]);
+            }
             g_shown = keep;
             stop("game over", keep);
             g_endedByGameOver = true;

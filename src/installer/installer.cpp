@@ -14,6 +14,10 @@
 // game_50.arc / game_NN.arc (rebuild.h). Uninstall removes everything the mod added (all party* entries, the player's own content included; TheSplitScreenGuy 2026-12-17) and restores menu.arc.
 #include <windows.h>
 #include <shlobj.h>
+#include <shellapi.h>
+#include <winhttp.h>
+#include <atomic>
+#include <functional>
 #include <tlhelp32.h>
 #include <cstdint>
 #include <cstdio>
@@ -32,13 +36,15 @@
 #include "unpack.h"
 #include "menupatch.h"
 #include "thumbinstall.h"
+#include "update.h"
+#pragma comment(lib, "winhttp.lib")
 
 namespace {
 constexpr char kMagic[8] = {'M', 'V', 'C', '2', 'P', 'T', 'Y', '2'};
 constexpr wchar_t kExeName[] = L"MarvelVsCapcomFightingCollection.exe";
 constexpr int kAppId = 2634890;
 enum { kCore = 0, kOurStages = 1, kCota = 2, kMenuArc = 3, kMsh = 4, kXvsf = 5, kMshvsf = 6, kMvc = 7, kExamples = 8, kPalettes = 9, kTracks = 10, kMeta = 255 };
-enum { idPath = 100, idBrowse, idInstall, idUninstall, idClose, idLog, idCard0 = 200 };
+enum { idPath = 100, idBrowse, idInstall, idUninstall, idClose, idLog, idUpYes, idUpNo, idUpNotes, idCard0 = 200 };
 
 // The option cards: a stage set (group) or the shortcut (group -1).
 struct Card { int group; const wchar_t* title; const wchar_t* blurb; const wchar_t* flag; bool on; HWND h; bool open = false; };   // open: the accordion (TheSplitScreenGuy 2026-12-16)
@@ -721,8 +727,10 @@ void PaintHeader(HDC dc, int w) {
     Text(dc, L"Setup for MARVEL vs. CAPCOM Fighting Collection: Arcade Classics. The mod, the editor and the rebuilt MvC2 stages are always installed.",
          s2, g_fSub, RGB(214, 206, 230), DT_LEFT | DT_WORDBREAK);
     if (!g_built.empty()) {
-        RECT bt{w - S(300), S(10), w - S(14), S(30)};
-        Text(dc, L"Build " + g_built, bt, g_fSmall, kBlue, DT_RIGHT | DT_SINGLELINE);
+        RECT plate{w - S(166), S(7), w - S(8), S(31)};   // (the text ran over the slashes)
+        Fill(dc, plate, RGB(20, 16, 40));
+        RECT bt{w - S(300), S(10), w - S(16), S(30)};
+        Text(dc, L"Version " + Widen(PARTY_VERSION) + L"  \x00B7  " + g_built, bt, g_fSmall, kBlue, DT_RIGHT | DT_SINGLELINE);
     }
 }
 
@@ -944,7 +952,7 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
     HDC dc = d->hDC;
     RECT r = d->rcItem;
     Fill(dc, r, kBg);
-    const bool primary = d->CtlID == idInstall, down = (d->itemState & ODS_SELECTED) != 0, dis = (d->itemState & ODS_DISABLED) != 0;
+    const bool primary = d->CtlID == idInstall || d->CtlID == idUpYes, down = (d->itemState & ODS_SELECTED) != 0, dis = (d->itemState & ODS_DISABLED) != 0;
     COLORREF fill = primary ? (down ? RGB(180, 16, 170) : kPink) : (down ? kEdge : kPanel);
     if (dis) fill = kPanel;
     RoundBox(dc, r, fill, primary && !dis ? fill : kEdge, S(8));
@@ -958,6 +966,239 @@ void SetBusy(bool b) {
     g_busy = b;
     for (HWND w : {g_install, g_uninstall, g_close, g_browse}) EnableWindow(w, !b);
     for (Card& c : g_cards) EnableWindow(c.h, !b);
+}
+
+// ---- Updates (TheSplitScreenGuy 2026-12-29): "it should show if theres a new version if u run it, and the release notes, and an option to
+// install". When the window opens, a thread asks GitHub for the releases (update.h). A newer one: a window with its notes and
+// "Download"; the new setup is saved next to this one (else the Downloads folder / %TEMP%), checked against GitHub's SHA-256 and
+// started with the same game folder and options. No internet: one line in the log, nothing else.
+constexpr UINT kMsgChecked = WM_APP + 1, kMsgDownloaded = WM_APP + 2;
+constexpr wchar_t kAgent[] = L"MvC2PartySetup";
+update::Info g_up;
+std::string g_upUrl = update::kReleases, g_upMine = PARTY_VERSION, g_upDownloads = update::kDownloads;   // (/uptest: a test server)
+std::atomic<bool> g_cancel{false}, g_downloading{false};
+std::atomic<uint64_t> g_got{0};
+std::thread g_upThread;
+std::wstring g_newSetup, g_upError;
+HWND g_upWnd = nullptr;
+
+// GET url from byte `from` on. sink gets the data (restart = the server sent the whole file again); false from it stops.
+bool HttpGet(const std::wstring& url, uint64_t from, const std::function<bool(const void*, size_t, bool restart)>& sink) {
+    wchar_t host[256], path[2048];
+    URL_COMPONENTS u{sizeof(u)};
+    u.lpszHostName = host; u.dwHostNameLength = 256;
+    u.lpszUrlPath = path; u.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &u)) return false;
+    HINTERNET s = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) s = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return false;
+    DWORD tls = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    WinHttpSetOption(s, WINHTTP_OPTION_SECURE_PROTOCOLS, &tls, sizeof(tls));
+    WinHttpSetTimeouts(s, 8000, 8000, 15000, 30000);
+    bool ok = false;
+    HINTERNET c = WinHttpConnect(s, host, u.nPort, 0);
+    HINTERNET q = c ? WinHttpOpenRequest(c, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                         u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+    wchar_t range[64] = L"";
+    if (from) swprintf_s(range, L"Range: bytes=%llu-", static_cast<unsigned long long>(from));
+    if (q && WinHttpSendRequest(q, from ? range : WINHTTP_NO_ADDITIONAL_HEADERS, from ? DWORD(-1) : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(q, nullptr)) {
+        DWORD code = 0, n = sizeof(code);
+        WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &n, WINHTTP_NO_HEADER_INDEX);
+        if (code == 200 || (code == 206 && from)) {
+            bool restart = from && code == 200;
+            std::vector<uint8_t> b(1 << 18);
+            for (ok = true;;) {
+                DWORD got = 0;
+                if (!WinHttpReadData(q, b.data(), DWORD(b.size()), &got)) { ok = false; break; }
+                if (!got) break;
+                if (!sink(b.data(), got, restart)) { ok = false; break; }
+                restart = false;
+            }
+        }
+    }
+    if (q) WinHttpCloseHandle(q);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    return ok;
+}
+void CheckForUpdate() {   // (thread)
+    std::string body;
+    const bool got = HttpGet(Widen(g_upUrl), 0, [&](const void* d, size_t n, bool) { body.append(static_cast<const char*>(d), n); return body.size() < (8u << 20); });
+    wchar_t self[MAX_PATH * 2];
+    GetModuleFileNameW(nullptr, self, MAX_PATH * 2);
+    if (got) g_up = update::Read(body, g_upMine, true, uint64_t(FileSize(self)), g_upDownloads);
+    PostMessageW(g_wnd, kMsgChecked, 0, 0);
+}
+// Where the new setup goes: this one's folder if it can be written, else %TEMP%.
+std::wstring NewSetupPath() {
+    wchar_t self[MAX_PATH * 2], tmp[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH * 2);
+    std::wstring dir = self;
+    dir.resize(dir.find_last_of(L'\\') + 1);
+    const std::wstring name = L"MvC2PartySetup-" + Widen(g_up.version) + L".exe";
+    HANDLE t = CreateFileW((dir + name + L".part").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (t != INVALID_HANDLE_VALUE) { CloseHandle(t); return dir + name; }
+    GetTempPathW(MAX_PATH, tmp);
+    return tmp + name;
+}
+void DownloadUpdate() {   // (thread)
+    const std::wstring part = g_newSetup + L".part";
+    HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) g_upError = L"The new setup can't be saved in " + g_newSetup.substr(0, g_newSetup.find_last_of(L'\\')) + L".";
+    else {
+        update::Sha256 sha;
+        uint64_t at = 0;
+        bool diskFull = false;
+        for (int tries = 0; tries < 8 && at < g_up.size && !g_cancel && !diskFull; tries++) {   // (a dropped connection goes on where it stopped)
+            if (tries) for (int i = 0; i < 20 && !g_cancel; i++) Sleep(100);
+            const uint64_t before = at;
+            HttpGet(Widen(g_up.url), at, [&](const void* d, size_t n, bool restart) {
+                if (restart) { SetFilePointer(f, 0, nullptr, FILE_BEGIN); SetEndOfFile(f); sha = update::Sha256(); at = 0; }
+                DWORD w = 0;
+                if (!WriteFile(f, d, DWORD(n), &w, nullptr) || w != n) { diskFull = true; return false; }
+                sha.Add(d, n);
+                at += n;
+                g_got = at;
+                return !g_cancel && at <= g_up.size;
+            });
+            if (at > before + (4u << 20)) tries = 0;
+        }
+        CloseHandle(f);
+        if (g_cancel) g_upError = L"Download cancelled.";
+        else if (diskFull) g_upError = L"The new setup couldn't be written: is the drive full?";
+        else if (at != g_up.size) g_upError = L"The download stopped. Try again, or get it from " + Widen(update::kPage) + L".";
+        else if (sha.Hex() != g_up.sha256) g_upError = L"The downloaded file isn't the one on GitHub, so it was thrown away. Try again.";
+        else if (!MoveFileExW(part.c_str(), g_newSetup.c_str(), MOVEFILE_REPLACE_EXISTING)) g_upError = L"The new setup couldn't be saved as " + g_newSetup + L".";
+        if (!g_upError.empty()) DeleteFileW(part.c_str());
+    }
+    PostMessageW(g_wnd, kMsgDownloaded, 0, 0);
+}
+void StartDownload() {
+    if (g_busy) return;
+    if (g_up.sha256.empty()) {   // nothing to check the file against: never started
+        Log(L"GitHub lists no checksum for the new version, so it isn't downloaded from here. Get it from " + Widen(update::kPage) + L".");
+        return;
+    }
+    g_newSetup = NewSetupPath();
+    ULARGE_INTEGER room{};
+    const std::wstring dir = g_newSetup.substr(0, g_newSetup.find_last_of(L'\\') + 1);
+    if (GetDiskFreeSpaceExW(dir.c_str(), &room, nullptr, nullptr) && room.QuadPart < g_up.size + (64ull << 20)) {
+        DeleteFileW((g_newSetup + L".part").c_str());
+        Log(L"Not enough space for the download: it needs " + Mb(g_up.size) + L", " + dir + L" has " + Mb(room.QuadPart) + L" free.");
+        return;
+    }
+    g_upError.clear();
+    g_got = 0;
+    g_cancel = false;
+    g_downloading = true;
+    SetBusy(true);
+    SetWindowTextW(g_close, L"Cancel");
+    EnableWindow(g_close, TRUE);
+    Log(L"Downloading version " + Widen(g_up.version) + L" (" + Mb(g_up.size) + L") to " + g_newSetup);
+    if (g_upThread.joinable()) g_upThread.join();
+    SetTimer(g_wnd, 1, 200, nullptr);
+    g_upThread = std::thread(DownloadUpdate);
+}
+void Downloaded() {
+    KillTimer(g_wnd, 1);
+    if (g_upThread.joinable()) g_upThread.join();
+    g_downloading = false;
+    SetWindowTextW(g_close, L"Close");
+    SetBusy(false);
+    if (!g_upError.empty()) { SetProgress(-1); Log(g_upError); return; }
+    SetProgress(1);
+    std::wstring args;
+    if (Exists(GameFolder() + L"\\" + kExeName)) args = L"/folder \"" + GameFolder() + L"\"";
+    for (const Card& c : g_cards) if (c.on == (c.group == -2)) args += std::wstring(L" ") + c.flag;
+    SHELLEXECUTEINFOW x{sizeof(x)};
+    x.hwnd = g_wnd;
+    x.lpFile = g_newSetup.c_str();
+    x.lpParameters = args.c_str();
+    x.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&x)) DestroyWindow(g_wnd);
+    else Log(L"Downloaded. Start it yourself: " + g_newSetup);
+}
+constexpr int kUpW = 600, kUpH = 440;
+LRESULT CALLBACK UpdateProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT r;
+        GetClientRect(h, &r);
+        Fill(dc, r, kBg);
+        RECT t{S(20), S(14), r.right - S(20), S(40)};
+        Text(dc, L"Version " + Widen(g_up.version) + L" is out", t, g_fCard, kBlue, DT_LEFT | DT_SINGLELINE);
+        t = RECT{S(20), S(38), r.right - S(20), S(60)};
+        Text(dc, L"You are running the setup of version " + Widen(g_upMine) + L". What's new:", t, g_font, kText, DT_LEFT | DT_SINGLELINE);
+        t = RECT{S(20), r.bottom - S(46), r.right - S(290), r.bottom - S(12)};
+        Text(dc, Mb(g_up.size) + L" from GitHub. The new setup opens when it's done.", t, g_fSmall, kMuted, DT_LEFT | DT_WORDBREAK);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_DRAWITEM: DrawButton(reinterpret_cast<const DRAWITEMSTRUCT*>(l)); return TRUE;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+        SetTextColor(reinterpret_cast<HDC>(w), kText);
+        SetBkColor(reinterpret_cast<HDC>(w), kEditBg);
+        return reinterpret_cast<LRESULT>(g_editBrush);
+    case WM_COMMAND:
+        if (HIWORD(w) != BN_CLICKED || (LOWORD(w) != idUpYes && LOWORD(w) != idUpNo && LOWORD(w) != IDCANCEL)) break;
+        {
+            const bool yes = LOWORD(w) == idUpYes;
+            SendMessageW(h, WM_CLOSE, 0, 0);
+            if (yes) StartDownload();
+        }
+        return 0;
+    case WM_CLOSE:
+        EnableWindow(g_wnd, TRUE);   // (before it goes: Windows then activates the main window)
+        g_upWnd = nullptr;
+        DestroyWindow(h);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+void ShowUpdate() {
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = UpdateProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.lpszClassName = L"MvC2PartyUpdate";
+    RegisterClassW(&wc);
+    const DWORD st = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    RECT rc{0, 0, S(kUpW), S(kUpH)}, o;
+    AdjustWindowRect(&rc, st, FALSE);
+    GetWindowRect(g_wnd, &o);
+    const int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+    g_upWnd = CreateWindowW(wc.lpszClassName, L"New version", st, (o.left + o.right - ww) / 2, (std::max)(0L, (o.top + o.bottom - wh) / 2), ww, wh, g_wnd, nullptr, inst, nullptr);
+    if (!g_upWnd) return;
+    std::wstring notes;
+    for (wchar_t c : Widen(g_up.notes)) { if (c == L'\n') notes += L'\r'; notes += c; }
+    auto ctl = [&](const wchar_t* cls, const std::wstring& text, DWORD style, int x, int y, int w, int h, int id) {
+        HWND c = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | style, S(x), S(y), S(w), S(h), g_upWnd, reinterpret_cast<HMENU>(INT_PTR(id)), inst, nullptr);
+        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
+        return c;
+    };
+    HWND e = ctl(L"EDIT", notes, ES_MULTILINE | ES_READONLY | WS_VSCROLL, 20, 66, kUpW - 40, kUpH - 66 - 60, idUpNotes);
+    SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
+    HWND yes = ctl(L"BUTTON", L"Download", BS_OWNERDRAW, kUpW - 20 - 170, kUpH - 46, 170, 34, idUpYes);
+    ctl(L"BUTTON", L"Not now", BS_OWNERDRAW, kUpW - 30 - 170 - 90, kUpH - 46, 90, 34, idUpNo);
+    EnableWindow(g_wnd, FALSE);
+    ShowWindow(g_upWnd, SW_SHOW);
+    SetFocus(yes);
+}
+void Checked() {
+    if (g_upThread.joinable()) g_upThread.join();
+    if (!g_up.ok) Log(L"Couldn't ask GitHub for a newer version (no internet?). You can install this one.");
+    else if (!g_up.newer) Log(L"This is the newest version (" + Widen(g_upMine) + L").");
+    else {
+        Log(L"Version " + Widen(g_up.version) + L" is out: " + Widen(update::kPage));
+        if (!g_busy) ShowUpdate();   // (already installing: only the line)
+    }
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -1000,7 +1241,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case idInstall: SetBusy(true); Install(); SetBusy(false); return 0;
         case idUninstall: SetBusy(true); Uninstall(); SetBusy(false); return 0;
-        case idClose: if (!g_busy) DestroyWindow(h); return 0;
+        case idClose: if (g_downloading) g_cancel = true; else if (!g_busy) DestroyWindow(h); return 0;
         }
         break;
     }
@@ -1020,7 +1261,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEWHEEL: return SendMessageW(g_panel, m, w, l);
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: Paint(h); return 0;
-    case WM_CLOSE: if (g_busy) return 0; break;
+    case WM_CLOSE: if (g_downloading) g_cancel = true; if (g_busy) return 0; break;
+    case WM_TIMER: SetProgress(g_up.size ? 0.999 * double(g_got.load()) / double(g_up.size) : 0); return 0;
+    case kMsgChecked: Checked(); return 0;
+    case kMsgDownloaded: Downloaded(); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -1038,6 +1282,7 @@ HFONT Font(int px, int weight, const wchar_t* face) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
+    SetDllDirectoryW(L"");   // no DLLs from the current folder (the ones this program names come from System32 only: /DEPENDENTLOADFLAG, makeinstaller.ps1)
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::wstring mode, folder;
@@ -1045,6 +1290,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
         std::wstring a = argv[i];
         if ((a == L"/install" || a == L"/uninstall") && i + 1 < argc) { mode = a; folder = argv[++i]; }
         else if (a == L"/shortcutdir" && i + 1 < argc) g_shortcutDir = argv[++i];
+        else if (a == L"/folder" && i + 1 < argc) { folder = argv[++i]; }   // (from an older setup that downloaded this one)
+        else if (a == L"/uptest" && i + 3 < argc) {   // test: <address of the list> <version to pretend> <where downloads may come from>
+            auto n8 = [](const wchar_t* s) { std::string r; while (*s) r += char(*s++); return r; };
+            g_upUrl = n8(argv[++i]); g_upMine = n8(argv[++i]); g_upDownloads = n8(argv[++i]);
+        }
         else if (a == L"/open" && i + 1 < argc) { const int k = _wtoi(argv[++i]); if (k >= 0 && k < kCards) g_cards[k].open = true; }   // (test: a card opened, for pictures)
         else if (a == L"/maxheight" && i + 1 < argc) g_maxH = _wtoi(argv[++i]);   // (test: as if the screen had only this much height)
         else for (Card& c : g_cards) if (a == c.flag) c.on = c.group == -2;   // (/replace turns its card on, the others' flags turn theirs off)
@@ -1098,7 +1348,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
     g_uninstall = Ctl(L"BUTTON", L"Uninstall", BS_OWNERDRAW | WS_TABSTOP, kW - kPad - 2 * 120 - 10, kBtnY, 120, 34, idUninstall);
     g_close = Ctl(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kW - kPad - 120, kBtnY, 120, 34, idClose);
     Layout();
-    std::wstring game = FindGame();
+    std::wstring game = !g_silent && !folder.empty() && Exists(folder + L"\\" + kExeName) ? folder : FindGame();
     SetWindowTextW(g_path, game.c_str());
     Log(game.empty() ? L"Couldn't find the game through Steam: press Browse... and pick its folder." : L"Found the game through Steam.");
     { Reader r; if (!r.Open()) Log(L"(No files inside this installer: build it with src\\tools\\makeinstaller.ps1.)"); }
@@ -1118,11 +1368,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
         return g_installFailed ? 1 : 0;
     }
     ShowWindow(g_wnd, show);
+    g_upThread = std::thread(CheckForUpdate);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
-        if (IsDialogMessageW(g_wnd, &msg)) continue;
+        if (IsDialogMessageW(g_upWnd ? g_upWnd : g_wnd, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    return 0;
+    g_cancel = true;
+    if (g_upThread.joinable()) g_upThread.detach();   // (closing never waits for the internet)
+    ExitProcess(0);
 }

@@ -16,6 +16,7 @@
 #include "selui.h"
 #include "sprdata.h"
 #include "vsel.h"
+#include "selgame.h"
 
 namespace presetui {
 namespace {
@@ -149,10 +150,11 @@ const IdleImg& Idle(const presets::Pick& q) {
 struct TexState { void* obj = nullptr; std::string key; };
 TexState g_tex[vsel::kInstances][24];   // index = id - kTexBase
 
-// colW = one pick's column (portrait centred in it); the texture spans size * colW.
+// colW = one pick's column (portrait centred in it); texW = the texture's width: the same for every list that shares the
+// id (gfx::Write refuses another size), so the boss list's narrower column leaves the rest of it empty.
 bool BuildTex(uint32_t id, TexState& ts, const std::string& key, const std::vector<presets::Preset>& list, int top,
-              int rows, int size, float colW) {
-    const int w = int(size * colW), h = int(rows * kRowH);
+              int rows, int size, float colW, float texW) {
+    const int w = int(texW), h = int(rows * kRowH);
     void* obj = gfx::EngineTexture(id);
     if (obj && obj == ts.obj && ts.key == key) return true;
     if (!obj) obj = gfx::CreateTexture(id, uint32_t(w), uint32_t(h));
@@ -256,7 +258,8 @@ void Prompt(int side, float k, const char* key, uint32_t keyBg, const std::strin
 }
 
 void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
-    const auto& list = presets::List(pv.size);
+    const auto& list = presets::List(pv.list);
+    const bool bossList = pv.list == presets::kBossList, chalList = pv.list > presets::kChalList;   // Boss Clash
     const int n = int(list.size());
     const int size = pv.size;
     // Almost half the game area wide (TheSplitScreenGuy 2026-11-24: room for the names); each pick gets an equal column
@@ -266,8 +269,11 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
     const bool wide = size > 3;
     const float pw = wide ? kAreaW - kMargin * 2.f : kAreaW / 2.f - kMargin * 3.f;   // frame px; in split cells (k > 1) the contents scale, not the width
     const float tpx = wide ? 2.2f : 1.5f;   // character / skin name text
-    const float blockW = pw / k - 2 * kPad, colW = (std::max)(size > 3 ? 60.f : 130.f, blockW / size);
+    const float blockW = pw / k - 2 * kPad;
+    float colW = (std::max)(size > 3 ? 60.f : 130.f, blockW / size);
     Layout(colW, tpx);
+    const float texW = size * colW;
+    if (bossList) colW = (std::min)(colW, kPortrait + 60.f);   // the boss at the left, its settings beside it (they ran over the right edge, 2026-12-31)
     const float top = (kMargin + kPromptH + 8.f) * k;           // below the corner prompt line
     int rows = int((kAreaH / k - kMargin * 2 - kPromptH - 8.f - kHeadH - kFootH - 2 * kPad) / kRowH);
     rows = (std::max)(1, (std::min)(rows, size > 3 ? 7 : 5));   // line-ups: smaller rows, more of them
@@ -290,7 +296,11 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
     // Header: "FULL TEAM PRESETS   2 / 7", player tag. Hero Clash: a tab strip "1 HERO | 3 HEROES | 6 HEROES".
     static const char* kTitle[3] = {"SINGLE HERO PRESETS", "2 HEROES PRESETS", "FULL TEAM PRESETS"};
     float hx = x0 + kPad * k, hy = top + kPad * k;
-    if (pv.nTabs > 1) {
+    if (bossList || chalList) {
+        char lab[32];
+        snprintf(lab, sizeof(lab), bossList ? "BOSS PRESETS" : size == 1 ? "PRESETS FOR 1 CHALLENGER" : "PRESETS FOR %d CHALLENGERS", size);
+        T(hx, hy, lab, px, 0xFFFFFFFF);
+    } else if (pv.nTabs > 1) {
         float tx = hx;
         for (int i = 0; i < pv.nTabs; i++) {
             char lab[16];
@@ -311,11 +321,11 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
     }
     Q(x0 + kPad * k, top + (kPad + kHeadH - 10.f) * k, x1 - kPad * k, top + (kPad + kHeadH - 8.f) * k, 0xFF404050);
     const float ly = top + (kPad + kHeadH) * k;                    // list top
-    const float bx = x0 + (pw / k - size * colW) / 2.f * k;        // picks block left (centred)
+    const float bx = bossList ? x0 + kPad * k : x0 + (pw / k - size * colW) / 2.f * k;        // picks block left (centred)
 
     if (n == 0) {
         T(x0 + kPad * k, ly + 30.f * k, "NO PRESETS YET", px, 0xFFFFFFFF);
-        T(x0 + kPad * k, ly + 60.f * k, "PICK A TEAM, THEN PRESS Y", 1.8f * k, 0xFFA0A0B0);
+        T(x0 + kPad * k, ly + 60.f * k, bossList ? "ON THE BOSS SCREEN PRESS X" : chalList ? "ON THE BOSS SCREEN PRESS Y" : "PICK A TEAM, THEN PRESS Y", 1.8f * k, 0xFFA0A0B0);
         T(x0 + kPad * k, ly + 80.f * k, "TO SAVE IT. OR MAKE ONE IN", 1.8f * k, 0xFFA0A0B0);
         T(x0 + kPad * k, ly + 100.f * k, "THE EDITOR'S PRESETS PAGE.", 1.8f * k, 0xFFA0A0B0);
     } else {
@@ -332,8 +342,8 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
             for (int c = 0; c < size; c++) key += "|" + std::to_string(list[size_t(tp + r)].picks[c].ch) + "." + std::to_string(list[size_t(tp + r)].picks[c].color) + list[size_t(tp + r)].picks[c].skin;
         TexState& ts = g_tex[vsel::Instance()][id - kTexBase];
         key += "/" + std::to_string(int(colW));
-        if (BuildTex(id, ts, key, list, tp, rows, size, colW))
-            overlay::TexQuad(X(bx), Y(ly), X(bx + size * colW * k), Y(ly + rows * kRowH * k), id, 0xFFFFFFFF);
+        if (BuildTex(id, ts, key, list, tp, rows, size, colW, texW))
+            overlay::TexQuad(X(bx), Y(ly), X(bx + texW * k), Y(ly + rows * kRowH * k), id, 0xFFFFFFFF);
         const size_t nameMax = size_t((pw / k - 2 * kPad) / (6.f * 2.2f));
         const size_t charMax = size_t(kPortrait / (6.f * tpx));             // over the portrait
         const size_t skinMax = size_t((colW - 6.f) / (6.f * tpx));          // under it: the whole column
@@ -347,7 +357,7 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
                 const presets::Pick& q = pr.picks[c];
                 const float colX = bx + c * colW * k, colMid = colX + colW * k / 2.f;
                 const float cx = colX + (colW - kPortrait) / 2.f * k, cy = ry + kNameH * k;
-                if (size > 1 && size <= 3) {   // assist type badge on the portrait's lower right (alpha / beta / gamma)
+                if (size > 1 && size <= 3 && !chalList) {   // assist type badge on the portrait's lower right (alpha / beta / gamma)
                     const float bw = 22.f * k;
                     Q(cx + kPortrait * k - bw, cy + kPortrait * k - bw, cx + kPortrait * k, cy + kPortrait * k, 0xE0000000);
                     const char as[2] = {"abg"[q.assist % 3], 0};
@@ -368,6 +378,13 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
                     Q(cx, sy0, cx + kPortrait * k, sy1, 0xFF303040);   // skin missing: an empty strip
                 }
             }
+            if (bossList)   // the boss's settings, right of its portrait
+                for (int row = 0; row < selgame::kBossRowN; row++) {
+                    const int q = selgame::BossRowSet(row, pr.boss[5]);
+                    const float bxs = bx + (colW + 10.f) * k, bys = ry + (kNameH + 6.f + row * (kPortrait - 6.f) / selgame::kBossRowN) * k;
+                    T(bxs, bys, selgame::BossSetLabel(q), 1.9f * k, 0xFFA0A0B0);
+                    T(bxs + 232.f * k, bys, selgame::BossSetValue(q, pr.boss[q]), 1.9f * k, 0xFFF0C040);
+                }
             if (sel) Frame(x0 + 5.f * k, ry - 2.f * k, x1 - 5.f * k, ry + (kRowH - 6.f) * k, 3.f * k, col);
         }
         if (tp > 0) T(x1 - kPad * k - 12.f * k, ly - 4.f * k, "\x01", 2.f * k, 0xFFFFFFFF);
@@ -391,6 +408,13 @@ void DrawPanel(int side, const vsel::PanelView& pv, float k, bool split) {
 }
 
 }  // namespace
+
+const std::vector<uint32_t>* IdlePose(const presets::Pick& q, int* w, int* h) {
+    const IdleImg& i = Idle(q);
+    *w = i.w; *h = i.h;
+    return i.w > 0 ? &i.px : nullptr;
+}
+std::string SkinName(const presets::Pick& q) { return Upper(SkinLabel(q), 64); }
 
 void Draw(float boost) {
     const bool split = boost > 1.f;

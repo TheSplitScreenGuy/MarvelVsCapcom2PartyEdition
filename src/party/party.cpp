@@ -45,6 +45,8 @@
 #include "drset.h"
 #include "artrep.h"
 #include "simul.h"
+#include "tourney.h"
+#include "robin.h"
 #include "monitors.h"
 #include "assign.h"
 #include "testkeys.h"
@@ -56,6 +58,8 @@
 #include "shaderfx.h"
 #include "stagecfg.h"
 #include "stagelight.h"
+#include "crystal.h"
+#include "glassfx.h"
 #include "hyperbg.h"
 #include "selfx.h"
 #include "customstage.h"
@@ -214,6 +218,7 @@ void StartInput() {
     skins::SetDir(dir + L"\\party_palettes");
     skins::SetRandomPalette(GetPrivateProfileIntW(L"select", L"randomPalette", 1, ini.c_str()) != 0);
     selgame::SetTeamArrows(GetPrivateProfileIntW(L"clash", L"teamArrows", 1, ini.c_str()) != 0);
+    selgame::SetArmorFx(GetPrivateProfileIntW(L"clash", L"bossArmorFx", 1, ini.c_str()) != 0);
     music::SetSongBanner(GetPrivateProfileIntW(L"music", L"songBanner", 1, ini.c_str()) != 0);
     selfx::SetEnabled(GetPrivateProfileIntW(L"select", L"sphereFx", 1, ini.c_str()) != 0);   // select sphere colours + disco beams
     music::SetTestSongSecs(GetPrivateProfileIntW(L"debug", L"songSecs", 0, ini.c_str()));
@@ -268,6 +273,8 @@ void StartInput() {
         selgame::SetClashFacing((int)GetPrivateProfileIntW(L"clash", L"facing", selgame::kFaceBoth, ini2.c_str()));
         // [clash] fighters = 2..6 (Hero Clash, set on the controllers screen).
         selgame::SetClashFighters((int)GetPrivateProfileIntW(L"clash", L"fighters", 6, ini2.c_str()));
+        selgame::SetBossChallengers((int)GetPrivateProfileIntW(L"clash", L"challengers", 5, ini2.c_str()));   // Boss Clash, as above
+        selgame::LoadBossSet(ini2.c_str());
         // [gfx] shadows = 2 sprite shadows projected on the stage (default) / 1 flat sprite shadows / 0 the
         // game's round ones (shadow.cpp).
         shadow::SetLog(LogLine);
@@ -430,8 +437,20 @@ uint32_t HyperRecColor(int rec) {
 // assist, and the team loses when its real fighters are down. Called before and after the MvC2 step so a
 // round start that refills health never shows for a frame.
 bool g_fillersLogged = false;
+// Versus Settings "Timer: Infinite" (TheSplitScreenGuy 2026-12-30): the round timer (S+0x32540, 99 down) is put back to 99 before and after every
+// step; its fraction (+1) keeps running, so stage triggers that watch it still start.
+void HoldTimer() {
+    __try {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        if (!st) return;
+        uint8_t* t = reinterpret_cast<uint8_t*>(st + 0x32540);
+        if (*t > 0 && *t < 99) *t = 99;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 void KillFillers() {
     if (g_mode != Mode::Party || Online() || !InMatch()) { g_fillersLogged = false; return; }
+    if (selgame::InfiniteTimer()) HoldTimer();
     if (vsel::TeamSize(0) >= 3 && vsel::TeamSize(1) >= 3) return;
     __try {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
@@ -510,6 +529,7 @@ bool PartyWord(int side, uint32_t* out) {
     const bool arcade = ArcadeOn();
     // Party Edition Arcade: Team 2 is the arcade's CPU team - no input at all, so no pad joins as a challenger.
     if (arcade && side == 1) { *out = 0; return true; }
+    if (vsel::SpeedMenuWord(side, out)) return true;   // "Free Select" speed: the select waits for this team's answer
     // A team with nobody connected keeps the game's own input, unless the party select is running it for
     // a player from the other team (single player: they pick both teams).
     if (!SideHasPlayers(side) && !vsel::Managed(side)) {
@@ -658,7 +678,7 @@ void SelectContext(int k) {
         vsel::SetInstance(0); cursor::SetInstance(0); selui::SetInstance(0); skins::SetInstance(0);
         return;
     }
-    int map[6] = {2 * k, 2 * k + 1, -1, -1, -1, -1};
+    int map[6] = {simul::CellPlayer(k, 0), simul::CellPlayer(k, 1), -1, -1, -1, -1};   // (2k, 2k + 1; a tournament's later rounds: its pairs)
     input::SetRemap(map);
     vsel::SetInstance(k); cursor::SetInstance(k); selui::SetInstance(k); skins::SetInstance(k);
 }
@@ -692,9 +712,12 @@ void RefreshBanners(int cell) {
     ReuploadBanners();
 }
 
+extern volatile long g_rematchCover;
+extern bool g_coverPick;
 // One match's whole step in the select split: its party select, routing, the MvC2 step, cursor colours.
 void SplitStep(int k) {
     SelectContext(k);
+    if (g_rematchCover && g_coverPick && vsel::InSelect()) return;   // nobody picks behind the ROUND card
     uint32_t* cur = reinterpret_cast<uint32_t*>(Machine() + game::kMachCur);
     vsel::SetPartyActive(true);
     // All-CPU Simultaneous: the director pad is player 1 only while this cell is not fighting (its select).
@@ -757,8 +780,16 @@ void AssistMemory() {
     }
     wasMatch = m;
 }
+// A game launched from the settings (or MvC2 started again) that the step hasn't handled yet: what the last game showed must not be
+// drawn any more (2026-12-29: a quit tournament's panels flashed up before the next game's select).
+long g_seenLaunch = -1;
+bool LaunchPending() { return g_seenLaunch >= 0 && selgame::Launches() != g_seenLaunch; }
+const char* g_coverTitle = "REMATCH";
+const char* g_coverSub = "SAME FIGHTERS - GET READY!";
+bool g_coverPick = false;   // the card before a select of its own (Round Robin, New Each Round); a rematch enters the kept picks behind its card
 void RematchSameCharacters() {
     auto cover = [] {
+        g_coverTitle = "REMATCH"; g_coverSub = "SAME FIGHTERS - GET READY!"; g_coverPick = false;
         g_rematchCoverSince = GetTickCount();
         // A new bar colour every rematch (TheSplitScreenGuy 2026-11-24): any hue, fairly saturated.
         g_rematchHue = float((GetTickCount() * 2654435761u) >> 16 & 0xFFFF) / 65536.f;
@@ -767,7 +798,9 @@ void RematchSameCharacters() {
     if (selgame::MatchType() == kMatchSimultaneous) {
         const int mode = selgame::VersusMode();
         const int cells = (std::min)(selgame::VersusSize(mode, 0), selgame::VersusSize(mode, 1));
-        if (!vsel::ReplaySplit(cells, selgame::Fighters() + 1)) { Log("rematch: Simultaneous: not every match's picks known -> normal select"); return; }
+        static const int kRound1[3][2] = {{0, 1}, {2, 3}, {4, 5}};
+        // (a tournament starts again from round 1: its last split was only the final)
+        if (selgame::Tournament() ? !vsel::ReplayPairs(3, kRound1) : !vsel::ReplaySplit(cells, selgame::Fighters() + 1)) { Log("rematch: Simultaneous: not every match's picks known -> normal select"); return; }
         cover();
         Log("rematch: same characters (Simultaneous, %d matches replayed)", cells);
         return;
@@ -817,6 +850,7 @@ uint32_t HsvArgb(float h, float s, float v) {
 constexpr DWORD kRematchInMs = 450, kRematchExitMs = 350;
 void DrawRematchCover() {
     if (!g_rematchCover) return;
+    if (LaunchPending()) { InterlockedExchange(&g_rematchCover, 0); menuovl::Hide(); return; }   // (quit while it was up)
     // Until the preset select has run and the match is in (right after the reboot the team tables can still
     // look valid, so InMatch alone ends it at once).
     static bool sawSelect = false;
@@ -825,7 +859,8 @@ void DrawRematchCover() {
     if (now - g_rematchCoverSince < 100) { sawSelect = false; exitAt = 0; }
     const bool inSelect = vsel::AnyInSelect();   // (Simultaneous: until every cell is past its select)
     if (inSelect) sawSelect = true;
-    if (!exitAt && ((sawSelect && !inSelect && InMatch()) || now - g_rematchCoverSince > 30000))
+    const bool repick = g_coverPick && simul::Active() && now - g_rematchCoverSince > 3500;   // the card, then the select
+    if (!exitAt && (repick || (sawSelect && !inSelect && InMatch()) || now - g_rematchCoverSince > 30000))
         exitAt = now;   // the match is ready: the title leaves first
     if (exitAt && now - exitAt >= kRematchExitMs) {
         sawSelect = false;
@@ -834,69 +869,18 @@ void DrawRematchCover() {
         menuovl::Hide();   // the published overlay frame stays until cleared
         return;
     }
-    const float t = float(now - g_rematchCoverSince);
     // Look (TheSplitScreenGuy 2026-12-26: "slightly redesign our rematch screen to use that font as well"): the winner screen's - its dark
     // violet, pixel blocks along the bar, "REMATCH" as "nP WINS", the line below in the results table's font.
-    const float y0 = 404.f, y1 = 684.f, bh = y1 - y0;
-    const uint32_t base = HsvArgb(g_rematchHue, 0.72f, 0.62f), dark = HsvArgb(g_rematchHue, 0.85f, 0.24f),
-                   light = HsvArgb(g_rematchHue, 0.45f, 1.00f);
+    // 2026-12-29 ("boost the visuals of the rematch art, because that's the same as the semi-final art"): drawn in tourney.cpp
+    // now, with the tournament's cards. A tournament's next round gets its SEMIFINALS / FINALS card (both players, "VS");
+    // everything else the REMATCH card in this rematch's random colour. The parts fly in during kRematchInMs and out
+    // during kRematchExitMs, as the title did.
+    const float t = float(now - g_rematchCoverSince) / 1000.f;
+    const float in = (std::min)(1.f, float(now - g_rematchCoverSince) / kRematchInMs);
+    const float out = exitAt ? (std::min)(1.f, float(now - exitAt) / kRematchExitMs) : 0.f;
     menuovl::Begin();
-    menuovl::RectV(0, 0, 1920, 540, 0xFF060412, 0xFF1A0E3C);
-    menuovl::RectV(0, 540, 1920, 1080, 0xFF1A0E3C, 0xFF060412);
-    menuovl::RectV(0, y0, 1920, y1, base, dark);
-    {   // slanted stripes scrolling right
-        const float period = 120.f, w = 48.f, slant = bh * 0.32f, off = fmodf(t * 0.12f, period);
-        for (float sx = -period - slant + off; sx < 1920.f + period; sx += period) {
-            float q[8] = {sx + slant, y0, sx + slant + w, y0, sx + w, y1, sx, y1};
-            menuovl::Quad(q, 0x12FFFFFF);
-        }
-    }
-    {   // edges: a bright line, then two rows of blocks thinning out away from the bar, scrolling against each other
-        const float c = 16.f, off = fmodf(t * 0.06f, 4.f * c);
-        const uint32_t rgb = light & 0x00FFFFFF;
-        menuovl::Rect(0, y0 - 6, 1920, y0, light);
-        menuovl::Rect(0, y1, 1920, y1 + 6, light);
-        for (float x = -4.f * c; x < 1920.f + 4.f * c; x += 2.f * c) {
-            menuovl::Rect(x + off, y0 - 6 - c, x + off + c, y0 - 6, 0xB0000000 | rgb);
-            menuovl::Rect(x - off + 2.f * c, y1 + 6, x - off + 3.f * c, y1 + 6 + c, 0xB0000000 | rgb);
-        }
-        for (float x = -4.f * c; x < 1920.f + 4.f * c; x += 4.f * c) {
-            menuovl::Rect(x + off + c, y0 - 6 - 2 * c, x + off + 2 * c, y0 - 6 - c, 0x58000000 | rgb);
-            menuovl::Rect(x - off + 3 * c, y1 + 6 + c, x - off + 4 * c, y1 + 6 + 2 * c, 0x58000000 | rgb);
-        }
-    }
-    // Line motion (title and subtitle, TheSplitScreenGuy 2026-11-24): ease-out in from off-screen left, slow creep
-    // (+70 px, easing), ease-in out to the right. delay = ms behind the title (the subtitle trails it); the
-    // exit of a delayed line starts that much later but still ends with the cover.
-    auto line = [&](float delay, float y, const char* s, float px, uint32_t rgb, bool title) {
-        const float halfW = menuovl::TextWidth(s, px) / 2 + (title ? 2.f * px : 0.f), size = 8.f * px;
-        const float tt = t - delay, start = -halfW - 60.f, end = 1920.f + halfW + 60.f;
-        if (tt <= 0.f) return;
-        float x, speed = 0.f;   // speed for the streak: 1 = fastest
-        if (tt < kRematchInMs) {
-            float u = tt / kRematchInMs;
-            x = start + (960.f - start) * (1.f - (1.f - u) * (1.f - u) * (1.f - u));
-            speed = 1.f - u;
-        } else {
-            x = 960.f + 70.f * (1.f - expf(-(tt - kRematchInMs) / 1500.f));
-        }
-        if (exitAt) {
-            float d = delay * 0.5f, e = float(now - exitAt);
-            float u = e <= d ? 0.f : (std::min)(1.f, (e - d) / (kRematchExitMs - d));
-            x = x + (end - x) * u * u * u;
-            speed = (std::max)(speed, u);
-        }
-        if (speed > 0.05f)   // motion streak: fading copies trailing on the left (it only moves right)
-            for (int k = 3; k >= 1; k--) {
-                uint32_t a = uint32_t(70.f * speed / k);
-                menuovl::Text(x - k * size * 0.6f * speed, y, s, px, (a << 24) | rgb, 1);
-            }
-        if (title) { menuovl::StyledText(x, y, s, px, 0xFFFFFFFF, light, 0xFF06102E, 0xFF14306A, 1); return; }
-        menuovl::Text(x + px, y + px, s, px, 0xC0000000, 1);
-        menuovl::Text(x, y, s, px, 0xFF000000u | rgb, 1);
-    };
-    line(0.f, 440, "REMATCH", 20, 0xFFFFFF, true);
-    line(120.f, 620, "SAME FIGHTERS - GET READY!", 5, 0xFFD040, false);
+    if (!(tourney::On() && g_coverTitle == tourney::CoverTitle() && tourney::DrawCover(t, in, out)))
+        tourney::DrawRematchCard(g_coverTitle, g_coverSub, g_rematchHue, t, in, out);
     menuovl::End();
 }
 
@@ -918,13 +902,84 @@ void RatioTag() {
         if (!selgame::HealthRatio(s, &num, &den)) continue;
         const char* t = num % den ? "HEALTH x1.5" : num / den == 3 ? "HEALTH x3" : "HEALTH x2";
         const float size = 36.f, w = menuovl::FontWidth(t, size) + 40.f, h = 46.f;
-        const float y = 138.f + (selgame::VersusSize(selgame::VersusMode(), s) - 1) * 50.f, x = s ? 1920.f - 66.f - w : 66.f, sl = s ? -12.f : 12.f;
+        const float y = 138.f + (selgame::RatioSize(s) - 1) * 50.f, x = s ? 1920.f - 66.f - w : 66.f, sl = s ? -12.f : 12.f;
         const float body[8] = {x + sl, y, x + w + sl, y, x + w, y + h, x, y + h};
         menuovl::Quad(body, 0xD0101420);
         const float line[8] = {x + 3.f * sl / h, y + h - 3, x + w + 3.f * sl / h, y + h - 3, x + w, y + h, x, y + h};
         menuovl::Quad(line, 0xFFFFC040);
         menuovl::FontText(x + 20.f + sl / 2, y + 3, t, size, 0xFFFFE090, 0, true);
     }
+}
+// Knockout tournament (tourney.h): its graphics during the fights. Round 1: panels in the two free bottom corners; the
+// full screen fights: tags under the life bars. Not on the cards between rounds or the select of a later round.
+int TourneyInfoNow() {   // 0 nothing, 1 panels, 2 tags, 3 the bracket (every match of the round is over)
+    // e180n: the champion's card stays up until the game's winner screen has started (about a second; the finished fight showed).
+    if (tourney::On() && g_mode == Mode::Party && !Online() && !LaunchPending() && !g_gameRestarted && simul::EndedByGameOver() && tourney::CardOn() &&
+        tourney::Champion(nullptr) >= 0 && tourney::CardTime() < 17.f && InMatch() && !selui::WinnerScreenSeen()) return 3;
+    if (!tourney::On() || !simul::SelectSplit() || g_mode != Mode::Party || Online() || LaunchPending() || g_gameRestarted) return 0;
+    bool running = false;
+    int hp[2], w;
+    for (int k = 0; simul::CellState(k, hp, &w); k++) running |= !simul::CellDone(k);
+    if (!running || tourney::CardOn()) return tourney::CardOn() ? 3 : 0;
+    if (tourney::OneAtATime()) return simul::CellFighting(tourney::CurrentCell()) && !vsel::AnyInSelect() ? 2 : 0;
+    if (tourney::Cells() > 1) return 1;
+    return simul::CellFighting(0) ? 2 : 0;
+}
+void TourneyInfo(int what) {
+    if (what == 2) { tourney::DrawTags(); return; }
+    if (what == 3) { tourney::DrawBracket(); return; }
+    int hp[3][2] = {}, w[3] = {-1, -1, -1};
+    bool fighting = false;
+    for (int k = 0; k < 3; k++) { if (!simul::CellState(k, hp[k], &w[k])) break; fighting |= simul::CellFighting(k) || simul::CellDone(k); }
+    tourney::DrawPanels(hp, w, fighting);
+}
+// The first card of a tournament: everybody's picks and portraits are kept for the later rounds.
+void TourneyKeep() {
+    if (!tourney::TakeFirst()) return;
+    if (!tourney::Robin() || robin::Get().doneFights == 0) vsel::KeepRound();
+    for (int h = 0; h < 3; h++) for (int p = 0; p < 6; p++) tourney::SetPortrait(tourney::Player(p / 2, p % 2), h, simul::CellArt(p / 2, p % 2, h));   // the cards' portraits
+}
+void TourneyStandings() {   // round robin: the table in the log
+    if (!tourney::Robin()) return;
+    char b[160]; int n = 0;
+    for (const auto& r : robin::Get().now) n += _snprintf_s(b + n, sizeof(b) - size_t(n), _TRUNCATE, " %dP %d (%d%%)", r.player + 1, r.wins, r.health);
+    Log("tournament: standings after %d fights:%s", robin::Get().doneFights, b);
+}
+// simul, One at a Time: a fight that isn't the round's last one is over.
+void TourneyFightOver(int cell, int winner, int health, int steps) {
+    TourneyKeep();
+    Log("tournament: match %d: winner side %d, health %d, %d steps", cell + 1, winner + 1, health, steps);
+    tourney::FightOver(cell, winner, health, steps);
+    const int c = tourney::CurrentCell();
+    Log("tournament: next fight: match %d, %dP vs %dP", c + 1, tourney::Player(c, 0) + 1, tourney::Player(c, 1) + 1);
+    TourneyStandings();
+}
+// simul: every match of this round is over / the select is back for the next one.
+bool TourneyRoundOver(const int* winner, const int* health, const int* endedAt, int cells) {
+    TourneyKeep();
+    const bool more = tourney::RoundOver(winner, health, endedAt, cells);
+    for (int k = 0; k < cells; k++) Log("tournament: match %d: winner side %d, health %d", k + 1, winner[k] + 1, health[k]);
+    if (tourney::LosersWinner() >= 0) Log("tournament: losers bracket won by %dP", tourney::LosersWinner() + 1);
+    if (more) for (int k = 0; k < tourney::Cells(); k++) Log("tournament: next (stage %d): %dP vs %dP", tourney::Stage(), tourney::Player(k, 0) + 1, tourney::Player(k, 1) + 1);
+    else Log("tournament: champion %dP", tourney::Champion(nullptr) + 1);
+    TourneyStandings();
+    return more;
+}
+void TourneyRoundGo() {
+    int pl[3][2] = {};
+    for (int k = 0; k < tourney::Cells() && k < 3; k++) for (int s = 0; s < 2; s++) pl[k][s] = tourney::Player(k, s);
+    if (tourney::Repick()) vsel::ReplayNone();   // round robin, New Each Round: a select of its own
+    else if (!vsel::ReplayPairs(tourney::Cells(), pl)) { Log("tournament: round 1 picks missing -> stopped"); tourney::Stop(); return; }
+    tourney::WantNext();
+    // The select that comes back starts unsplit, as after a new launch: without this it would enter the kept picks itself,
+    // before the split gives them to its cells (seen: the final with the game's default heroes, never split).
+    for (int k = 0; k < vsel::kInstances; k++) { vsel::SetInstance(k); vsel::Update(false, LogLine); }
+    SelectContext(-1);
+    vsel::SetSizeOverride(0);
+    g_coverTitle = tourney::CoverTitle(); g_coverSub = tourney::CoverSub(); g_coverPick = tourney::Repick();
+    g_rematchCoverSince = GetTickCount();
+    g_rematchHue = float((GetTickCount() * 2654435761u) >> 16 & 0xFFFF) / 65536.f;
+    InterlockedExchange(&g_rematchCover, 1);
 }
 void DrawSongBanner() {
     static uint32_t seen = 0, pending = 0;
@@ -945,15 +1000,16 @@ void DrawSongBanner() {
     pending = music::SongBanner() ? pending : 0;
     const bool busy = g_rematchCover || assign::IsOpen() || assign::ButtonsOpen();
     const bool tag = !busy && RatioTagNow();
+    const int tour = busy ? 0 : TourneyInfoNow();
     if (step < 0 || busy || name.empty()) {
-        if (tag) { menuovl::Begin(); RatioTag(); menuovl::End(); drew = true; return; }
+        if (tag || tour) { menuovl::Begin(); if (tag) RatioTag(); if (tour) TourneyInfo(tour); menuovl::End(); drew = true; return; }
         if (drew && !busy) { menuovl::Hide(); drew = false; }
         if (busy && step >= 0) step = -1;
         return;
     }
     constexpr int kIn = 22, kHold = 260, kOut = 20;   // steps (60 per second)
     const int s = step++;
-    if (s >= kIn + kHold + kOut) { step = -1; if (!tag) { menuovl::Hide(); drew = false; } return; }
+    if (s >= kIn + kHold + kOut) { step = -1; if (!tag && !tour) { menuovl::Hide(); drew = false; } return; }
     auto ease = [](float u) { u = u < 0 ? 0 : u > 1 ? 1 : u; return 1.f - (1.f - u) * (1.f - u) * (1.f - u); };
     // Tab colour as the music selector's chips: MvC2 blue, the collection's games orange, custom green.
     const uint32_t accent = game == music::kGameCustom ? 0xFF40C070 : game == 0 ? 0xFF4C8CFF : 0xFFFF9040;
@@ -971,6 +1027,7 @@ void DrawSongBanner() {
     else off = 0.f;
     const float x1 = off + panelW;   // right edge (bottom corner; the top corner leans right by `slant`)
     menuovl::Begin();
+    if (tour) TourneyInfo(tour);
     {   // drop shadow, dark body (slanted right end), accent stripe along the bottom, thin light line on top
         float sh[8] = {off, y0 + 6, x1 + slant + 8, y0 + 6, x1 + 8, y1 + 6, off, y1 + 6};
         menuovl::Quad(sh, 0x60000000);
@@ -1267,14 +1324,16 @@ uint32_t Rnd() {
 // spawns truly random, so i dont spawn in the same place over and over"). Not where it started last time, not on top of
 // each other where there is room, all inside the widest view. Team Play: each team on its own side, which one is random.
 float g_startMid = 0.f;   // the middle of the starting places (CameraOn)
+bool BossNow();
 void RandomStarts(const float (*c)[2], int n, float* sx, float* sy) {
     static int last[6] = {-1, -1, -1, -1, -1, -1};
     int seat[6], ns = 0, pick[6] = {}, idx[32];
     for (int i = 0; i < 6; i++) if ((i >> 1) < vsel::TeamSize(i & 1)) seat[ns++] = i;
     if (n < 6 || n > 32 || !ns) return;
     const float mw = customstage::MatchMaxWidth(), view = (mw >= 640.f ? (std::min)(mw, 3200.f) : 1920.f) - 160.f;
-    const bool team = selgame::TeamPlay();
+    const bool boss = BossNow(), team = selgame::TeamPlay() || boss;   // (Boss Clash: the boss at one end, the five beyond)
     for (int k = 0; k < n; k++) idx[k] = k;
+    auto side = [boss](int i) { return boss ? int(i == selgame::kBossRec) : i & 1; };
     bool ok = false;
     for (int t = 0; t < 240 && !ok; t++) {
         const float gap = t < 80 ? 150.f : t < 160 ? 80.f : 0.f;
@@ -1296,9 +1355,9 @@ void RandomStarts(const float (*c)[2], int n, float* sx, float* sy) {
         std::sort(pick, pick + ns, [c](int a, int b) { return c[a][0] < c[b][0]; });
         const int first = Rnd() & 1;
         int order[6], m = 0;
-        for (int s : {first, first ^ 1}) for (int q = 0; q < ns; q++) if ((seat[q] & 1) == s) order[m++] = seat[q];
+        for (int s : {first, first ^ 1}) for (int q = 0; q < ns; q++) if (side(seat[q]) == s) order[m++] = seat[q];
         int na = 0;
-        for (int q = 0; q < ns; q++) na += (seat[q] & 1) == first;
+        for (int q = 0; q < ns; q++) na += side(seat[q]) == first;
         for (int k = na - 1; k > 0; k--) std::swap(pick[k], pick[Rnd() % (k + 1)]);
         for (int k = ns - 1; k > na; k--) std::swap(pick[k], pick[na + Rnd() % (k - na + 1)]);
         for (int q = 0; q < ns; q++) seat[q] = order[q];
@@ -1559,11 +1618,739 @@ bool SnapbackHit(uintptr_t victim, uintptr_t att) {
     const uint8_t kind = Read<uint8_t>(list + (Read<uint8_t>(victim + 0x22E) & 0x7F) * 0x1C + 1) & 0x1F;
     return kind < 0x16 && Read<uintptr_t>(0x140A75860 + kind * 8) == 0x1406387D0;
 }
+// ---- Boss Clash (2026-12-30): record kBossRec with super armor against the five others ----------------------------------
+// The armor is the game's own (Captain America, Sakura, Colossus: FUN_14063A4A0 marks the attacking object +0x22A |= 0x10 and only plays
+// the spark, FUN_140639C80), for every hero and without an end. The mark also makes moves that grab after a hit let go (FUN_1406362C0).
+// The game's armor takes no damage; the boss does, the same the hit would do. A hyper that lands (attack flags +2 & 0x20, what the game's
+// own armor gives way to as well; or its hero in the hyper action 0x1D) breaks the armor for BossArmorBack frames, and that hit is a
+// normal one. The armor comes back once the time is up and the boss is on its feet. While it is on, nobody can grab the boss but in a hyper
+// (ThrowBox). Damage to the boss is divided by its Health setting (selgame::BossHealth, RatioScale).
+int g_armorFull = 600;   // frames this break lasts (boss screen: Armor returns, TheSplitScreenGuy 2026-12-30)
+constexpr uint32_t kArmorBlue = 0x40A8FF;
+uint32_t g_armorRgb = kArmorBlue;   // the armor's colour: the boss's skin's own, else blue (BossTick)
+uint32_t ArmorMix(uint32_t to, float k) {   // -> ARGB, k towards to
+    uint32_t o = 0xFF000000;
+    for (int s = 0; s < 24; s += 8) o |= uint32_t((g_armorRgb >> s & 255) * (1.f - k) + (to >> s & 255) * k + 0.5f) << s;
+    return o;
+}
+bool g_armor = true, g_hurtNow = false;
+int g_armorLeft = 0;       // frames until it is back
+uint64_t g_armorHit = 0;   // the last hit it took (frame)
+// Hypers to break (TheSplitScreenGuy 2026-12-30: 1 to 5, selgame::BossArmor): one hyper counts once, however often it hits. A new one = its hero went
+// into the hyper action again (g_hyperN, BossTick), or no hyper hit of that hero for two seconds (projectiles that outlive the action).
+int g_armorTook = 0;       // hypers it took since it is up (breaks by damage: health the boss lost behind it)
+int ArmorNeeds() { const int d = selgame::BossArmorDmg(); return d ? (std::max)(1, 144 * d / 100) : selgame::BossArmor(); }
+bool ArmorTakes(int n, const char* why, int by);
+uint32_t g_hyperN[6] = {}, g_hyperSeen[6] = {};
+uint64_t g_hyperAt[6] = {};
+bool RatioNow();
+int RatioScale(uintptr_t rec, int dmg);
+extern int g_ratioCarry[6];
+bool BossNow() { return g_mode == Mode::Party && !Online() && !g_sessionVanilla && selgame::BossClash(); }
+void BreakArmor(const char* why, int by) {
+    g_armor = false;
+    g_armorLeft = g_armorFull = selgame::BossArmorBack();
+    g_armorTook = 0;
+    Log("boss: armor broken by rec%d (%s)", by, why);
+}
+bool HyperHits(int by, const char* why) {   // a hyper of record by connects with the armor: true = the armor is broken now
+    const bool fresh = !g_hyperAt[by] || g_frame - g_hyperAt[by] > 120 || (g_hyperN[by] != g_hyperSeen[by] && g_frame - g_hyperAt[by] > 20);
+    g_hyperAt[by] = g_frame;
+    g_hyperSeen[by] = g_hyperN[by];
+    return fresh && ArmorTakes(1, why, by);
+}
+bool ArmorTakes(int n, const char* why, int by) {   // true = that broke it
+    g_armorTook += n;
+    if (g_armorTook >= ArmorNeeds()) { BreakArmor(why, by); return true; }
+    if (!selgame::BossArmorDmg()) Log("boss: the armor holds: hyper %d of %d, by rec%d (%s)", g_armorTook, ArmorNeeds(), by, why);
+    return false;
+}
+// Would the boss block this hit? (The checks of FUN_14063A4A0 before its blocked branch; a CPU can block more, that one is a hit on the armor then.)
+bool BossBlocks(uintptr_t v, uint8_t flags) {
+    if ((flags & 8) || Read<uint8_t>(v + 0x2B1) || Read<int8_t>(v + 0x2B2) < 0 || Read<uint8_t>(v + 5)) return false;
+    if (static_cast<uint8_t>(Read<uint8_t>(v + 0x280) - 0x12) > 1 || !reinterpret_cast<uint8_t (*)(uintptr_t)>(0x140636E80)(v)) return false;
+    const uint8_t kind = flags & 0xF, stand = Read<uint8_t>(v + 0x2A9);
+    const bool low = (Read<uint16_t>(v + 0x488) & 0x1000) != 0;
+    return kind == 0 || (kind == 2 ? !(stand == 1 && low) : kind == 4 && (stand == 1 || low));
+}
+bool BossArmorHit(uintptr_t v, uintptr_t att) {   // true = the armor took it, done
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr), list = Read<uintptr_t>(att + 0x1D8);
+    if (!g_ffa || !g_pointFix || !BossNow() || !st || !list || v != Rec(st, selgame::kBossRec)) return false;
+    if (!g_armor || Read<uint8_t>(v + 5) == 2 || (Read<uint32_t>(v + 0x56C) & 0x7000000)) return false;
+    const uintptr_t atk = list + (Read<uint8_t>(v + 0x22E) & 0x7F) * 0x1C;
+    const uint8_t flags = Read<uint8_t>(atk + 2);
+    const int by = Read<uint8_t>(att + 0x230);
+    if (by >= 6) return false;
+    const uintptr_t own = Rec(st, by);
+    const bool super = by != selgame::kBossRec && ((flags & 0x20) || Read<uint8_t>(own + 0x280) == 0x1D), blocks = BossBlocks(v, flags);
+    if (super && !selgame::BossArmorDmg() && HyperHits(by, blocks ? "blocked hyper" : "hyper")) return false;   // (TheSplitScreenGuy 2026-12-30: blocking doesn't save the armor)
+    if (blocks) return false;
+    // The damage, as FUN_14063AFD0 works it out
+    const int hp = Read<uint16_t>(v + game::kCharHealth), base = Read<uint8_t>(atk), carry = g_ratioCarry[selgame::kBossRec];
+    int d = 0;
+    if (base) {
+        d = int16_t(reinterpret_cast<int (*)(uintptr_t, uintptr_t, uintptr_t, int16_t)>(0x14063CD30)(v, own, atk, int16_t(base)));
+        d = RatioScale(v, int16_t(reinterpret_cast<uint32_t (*)(uintptr_t, uint32_t)>(0x140639EE0)(v, uint32_t(d)) & 0xFFFF));
+    }
+    if (hp - d <= 0) {
+        if (!(Read<uint8_t>(atk + 0x12) & 0x20)) { g_ratioCarry[selgame::kBossRec] = carry; return false; }   // the K.O. is the game's own
+        d = hp - 1;
+    }
+    *reinterpret_cast<uintptr_t*>(v + 0x258) = atk;
+    *reinterpret_cast<uint16_t*>(v + game::kCharHealth) = uint16_t(hp - d);
+    if (Read<int16_t>(v + game::kCharRedHealth) < hp - d) *reinterpret_cast<uint16_t*>(v + game::kCharRedHealth) = uint16_t(hp - d);
+    *reinterpret_cast<uint16_t*>(v + 0x344) = uint16_t(hp - d);
+    *reinterpret_cast<uint8_t*>(att + 0x22A) |= 0x10;
+    if (Read<uint8_t>(att + 0x228) & 1) *reinterpret_cast<uint8_t*>(own + 0x22A) |= 0x10;
+    *reinterpret_cast<uint8_t*>(v + 0x22C) = 0;   // no hit stop: five attackers would hold the boss still
+    reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(0x14063DF80)(own, atk);   // the attacker's meter
+    reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(0x140639C80)(v, att);     // spark + sound
+    g_armorHit = g_frame;
+    if (selgame::BossArmorDmg() && d > 0) ArmorTakes(d, "damage", by);
+    static int logged = 0;
+    if (logged++ < 40) Log("boss: armor takes a hit from rec%d: damage %d, health %d", by, d, hp - d);
+    return true;
+}
+// Throws: FUN_1406214E0(attacker, target, box) = "can this one be grabbed now", called by the two throw checks. Never a hero of the
+// same side, and not the boss while its armor is on (but in a hyper: that breaks it, BossTick).
+constexpr uintptr_t kThrowBox = 0x1406214E0, kThrowFns[2][2] = {{0x140621430, 163}, {0x1406215C0, 103}};
+// Grabs of a big boss (TheSplitScreenGuy 2026-12-30: "could we expand the grab boxes for the hypers in boss mode"): the game sizes the box from the
+// feet up, so at 2x it is over the heads of those right in front. Tried from the normal size up to the boss's, width and height
+// apart: everything between his feet and his full reach counts. A hyper also reaches 1.3 times as far, at every size.
+float BigSize();
+extern int g_bigRec;
+uint64_t GrabReach(uintptr_t att, uintptr_t tgt, uint32_t box) {
+    const auto test = reinterpret_cast<uint64_t (*)(uintptr_t, uintptr_t, uint32_t)>(kThrowBox);
+    const uint64_t hit = test(att, tgt, box);
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    const float size = BigSize();
+    if ((hit & 0xFF) || !st || !g_ffa || (size <= 1.f && !BossNow()) || att != Rec(st, g_bigRec)) return hit;
+    const bool super = Read<uint8_t>(att + 0x280) == 0x1D;
+    if (size <= 1.f && !super) return hit;
+    float* s = reinterpret_cast<float*>(att + 0x6C);
+    const float sx = s[0], sy = s[1], farX = sx * (super ? 1.3f : 1.f);
+    bool got = false;
+    for (int i = 0; i <= 6 && !got; i++)
+        for (int j = 0; j <= 4 && !got; j++) {
+            s[0] = 1.f + (farX - 1.f) * i / 6.f; s[1] = 1.f + (sy - 1.f) * j / 4.f;
+            got = (test(att, tgt, box) & 0xFF) != 0;
+        }
+    s[0] = sx; s[1] = sy;
+    static int logged = 0;
+    if (got && logged++ < 40) Log("boss size: the wider grab box got him%s", super ? " (hyper)" : "");
+    return got ? 1 : 0;
+}
+uint64_t ThrowBox(uintptr_t att, uintptr_t tgt, uint32_t box) {
+    if (g_ffa && BossNow()) {
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        int a = -1, t = -1;
+        for (int i = 0; st && i < 6; i++) { if (Rec(st, i) == att) a = i; if (Rec(st, i) == tgt) t = i; }
+        if (a >= 0 && t >= 0 && selgame::SameSide(a, t)) return 0;
+        if (a == selgame::kBossRec && t < 0) return 0;   // (HumanFacing's stand-in, 300 units away: a giant boss could reach it)
+        if (t == selgame::kBossRec && g_armor) {
+            if (Read<uint8_t>(att + 0x280) != 0x1D || a < 0) return 0;
+            const bool byDmg = selgame::BossArmorDmg() > 0;
+            if (byDmg || g_armorTook + 1 < ArmorNeeds() || g_hyperN[a] == g_hyperSeen[a]) {   // a grab hyper: it counts (by damage: as 5% of the boss's health), but gets no hold of the boss yet
+                if (reinterpret_cast<uint64_t (*)(uintptr_t, uintptr_t, uint32_t)>(kThrowBox)(att, tgt, box) & 0xFF) {
+                    if (!byDmg) HyperHits(a, "grab hyper");
+                    else if (g_hyperN[a] != g_hyperSeen[a]) { g_hyperSeen[a] = g_hyperN[a]; ArmorTakes(7, "grab hyper", a); }
+                    g_armorHit = g_frame;
+                }
+                return 0;
+            }
+        }
+    }
+    return GrabReach(att, tgt, box);
+}
+// Boss Size (settings row, TheSplitScreenGuy 2026-12-30: the sprite up to three times as big, with its hit boxes, projectiles and
+// beams). Every fighter and effect object has a scale at +0x6C / +0x70: the game draws with it and multiplies all box tests by it. A
+// fighter's own size is +0x34C / +0x350 (what its moves go back to), so that and the scale in force are set. Effects mostly
+// copy the scale of what made them (about 800 places in the code); the ones that start with a number of their own get it multiplied. Where they start is
+// NOT scaled by the game (hand height etc.), so that is done here: during the game's step (kFightStep: every fighter and effect moves) all is
+// as the game has it; after it, for the hits and the drawing, each of the boss's objects is moved by (size - 1) x how far
+// from its maker (+0x28) it began. That share goes to 0 as the object comes down to the floor, so what falls still lands.
+// Objects made while the hits are worked out (sparks) are already in the right place.
+// What a flying piece leaves behind (Jill's rockets: smoke puffs, the explosion at the end; TheSplitScreenGuy 2026-12-30) is made by the hero
+// too, far from it: it gets the share of the piece it is next to, not (size - 1) x the way flown.
+struct BigObj { uintptr_t o; uint64_t key; float f, s0x, s0y, off, dx, dy; bool flip, on; float x0, y0, px, py;   // x0 / y0, px / py: the game's place at first / last
+                float fy = 1.f, rx = 0.f; int age = 0, life = 0; float relX = 0.f, relY = 0.f, stepX = 0.f, stepY = 0.f; bool late = false; float own = 0.f; };   // late: made at 0, not in place yet; f / fy: size put on top, width / height; rx: first way from its maker (a piece itself)
+constexpr uintptr_t kFightStep = 0x1406283A0;
+const uintptr_t kFightStepCalls[2] = {0x14060E514, 0x14060EF22};
+BigObj g_big[256] = {};
+int g_nBig = 0;
+float g_bigNow = 1.f;   // the size in this game step (BigSize() reads the team table, which PointSwap changes while a hero's pieces run)
+// Pieces the game puts at a new spot around the hero with every pose (Omega Red's whips, Captain America's rising burst; TheSplitScreenGuy
+// 2026-12-30: "not aligned with his body"): their share is worked out again every step, not kept from where they were made.
+constexpr uintptr_t kCapShield = 0x140659910;   // the shield on his arm (kind 0; others: thrown): made at the match start, before he is big
+// Pieces that come from the screen's edge and aim at the opponent themselves (Felicia's friends, "Please Help Me!"; TheSplitScreenGuy
+// 2026-12-30: "it looks like that one missed": she leapt 333 past Sakura): they get the size, but stay where the game has them.
+constexpr uintptr_t kFelFriend = 0x1407AFAB0;
+bool BigStays(uintptr_t fn) { return fn == kFelFriend; }
+// Beams whose pieces hand on from one to the next, with a new number (+0x34) every step: each step looked like a new piece, and one that was
+// near a missile or a hero got that one's share: holes in the beam (Mega Man, Roll), pieces too close together (Cyclops). Captain
+// Commando's beam turns about him and his three friends land beside him (they came down 1000 to the left).
+bool BigBeam(uintptr_t fn) {
+    for (uintptr_t f : {0x1407A3C90ull, 0x1407A8DA0ull, 0x1407648A0ull, 0x140764E60ull, 0x1407566B0ull, 0x14065FFD0ull, 0x1407E6D00ull}) if (fn == f) return true;
+    return false;
+}
+// Mega Man's and Roll's robots (Beat 0x1407A83C0 kind 0, Rush, Eddie, the drill and the plane) come from the screen's edge and glide to the hero;
+// they kept the share of the edge, and the pieces made near them took it over (TheSplitScreenGuy 2026-12-30: "his head looked detached from
+// the plane", "the glowy outline was offset from her body"). 0x1407A5B30: outline and armour; 48D0 / 93C0 0 - 2: parts of the giant (3 up: missiles);
+// 4B10 / 51C0: what the drill and the plane are made of.
+bool BigRobot(uintptr_t fn, int kind) {
+    return fn == 0x1407A83C0 || fn == 0x1407A5B30 || fn == 0x1407A4B10 || fn == 0x1407A51C0 || ((fn == 0x1407A48D0 || fn == 0x1407A93C0) && kind < 3);
+}
+bool BigFollows(uintptr_t fn, int kind) { return BigBeam(fn) || BigRobot(fn, kind) || fn == 0x1407CA5D0 || (fn == kCapShield && kind == 0) || (fn == 0x1407517F0 && (kind == 4 || kind == 6 || kind == 8)); }
+uint64_t BigKey(uintptr_t o) {
+    return (Read<uint64_t>(o + 0x28) << 24) ^ Read<uint8_t>(o + 1) ^ (uint64_t(Read<uint8_t>(o + 3)) << 8) ^ (uint64_t(Read<uint16_t>(o + 0x34)) << 40);
+}
+int BigFind(uintptr_t o) { for (int k = 0; k < g_nBig; k++) if (g_big[k].o == o) return k; return -1; }
+int g_bigRec = selgame::kBossRec;   // whose size it is (tests: debug command "big <record> <percent>", also in Hero Clash)
+float g_bigTest = 0.f;
+int BossObjects(uintptr_t st, uintptr_t* out, int max) {
+    int n = 0;
+    const uintptr_t r0 = Rec(st, 0), r6 = Rec(st, 6);
+    for (int l = 0; l < 16; l++) {
+        uintptr_t o = Read<uintptr_t>(st + 0x2EDE8 + l * 8);
+        for (int k = 0; o && k < 300; k++, o = Read<uintptr_t>(o + 0x10)) {
+            if ((o >= r0 && o < r6) || Read<uint8_t>(o + 0x230) != g_bigRec) continue;
+            if (g_bigRec == 0 && !Read<uintptr_t>(o + 0x28)) continue;   // (tests with 1P: what nobody owns has owner 0 too)
+            bool have = false;
+            for (int j = 0; j < n && !have; j++) have = out[j] == o;
+            if (!have && n < max) out[n++] = o;
+        }
+    }
+    return n;
+}
+// SonSon as the great ape (her POW hyper; TheSplitScreenGuy 2026-12-30: "actually smaller than her at 3 times the size"): the game grows
+// her from 0.5 to 1.0 (height 1.02, never exactly 1) with fixed numbers and back again. While she is the ape, the game keeps its own
+// number during its step and the boss's size goes on top after it.
+bool g_ape = false; float g_apeOwn[2] = {1.f, 1.f}; int g_apeIdle = 0;
+void ApeBefore(uintptr_t r) {
+    if (!g_ape) return;
+    *reinterpret_cast<float*>(r + 0x6C) = g_apeOwn[0]; *reinterpret_cast<float*>(r + 0x70) = g_apeOwn[1];
+}
+bool ApeAfter(uintptr_t r, float size) {   // true: the size is on
+    float* s = reinterpret_cast<float*>(r + 0x6C);
+    const bool pow = Read<uint8_t>(r + 1) == 20 && Read<uint8_t>(r + 0x280) == 0x1D;
+    if (!g_ape) {
+        if (!pow || !(s[0] >= 0.45f && s[0] < 0.999f) || s[0] != Read<float>(r + 0x378)) return false;
+        g_ape = true; g_apeOwn[0] = s[0]; g_apeOwn[1] = s[1]; g_apeIdle = 0;
+        static int told = 0; if (told++ < 10) Log("boss size: SonSon turns into the ape");
+    }
+    g_apeIdle = pow ? 0 : g_apeIdle + 1;
+    if (Read<uint8_t>(r + 1) != 20 || (s[0] == 1.f && g_apeOwn[0] < 0.6f) || (size != 1.f && s[0] == size) || g_apeIdle > 10) {   // herself again
+        if (g_apeIdle > 10 && s[0] == g_apeOwn[0]) s[0] = s[1] = 1.f;
+        g_ape = false;
+        static int told = 0; if (told++ < 10) Log("boss size: SonSon is herself again (%s)", g_apeIdle > 10 ? "cut short" : "done");
+        return false;
+    }
+    g_apeOwn[0] = s[0]; g_apeOwn[1] = s[1];
+    s[0] *= size; s[1] *= size;
+    return true;
+}
+// The King Servbot (Tron's hyper; TheSplitScreenGuy 2026-12-30: "it'd be funny if you made that one big too, like even bigger"): her Servbot
+// grows from 1 to a fixed 2. He gets the boss's size, and as the King half as much again.
+constexpr uintptr_t kServbot = 0x14065C080;
+float ServbotSize(uintptr_t o, float size, float& own) {   // own: his size in the game's numbers a step ago (0 = new)
+    float* s = reinterpret_cast<float*>(o + 0x6C);
+    const uint8_t step = Read<uint8_t>(o + 7);
+    const float was = own, now = s[0];
+    // New, he copies hers. Told by the jump: at boss size 2 the King's own 2 looks the same, and he shrank as he began to swing
+    // (TheSplitScreenGuy 2026-12-30: "grows big for a second and then goes back to his regular size").
+    if (size != 1.f && s[0] == size && (was == 0.f || (s[0] - was > 0.3f && (step < 0x29 || step > 0x2B)))) s[0] = s[1] = 1.f;
+    own = s[0];
+    static uint32_t last = 0; static int said = 0;
+    const uint32_t at = uint32_t(Read<uint8_t>(o + 6)) << 8 | step;
+    if ((at != last || std::fabs(now - was) > 0.3f) && (now > 1.01f || was > 1.01f) && said < 60) { last = at; said++; Log("boss size: Servbot step %02X/%02X, own size %.2f (was %.2f) -> %.2f", at >> 8, step, now, was, own); }
+    return size * (1.f + 0.5f * (std::max)(0.f, (std::min)(1.f, s[0] - 1.f)));
+}
+void BigRecord(uintptr_t r, float size) {   // the boss's own size, where the game has the normal one
+    float* s = reinterpret_cast<float*>(r + 0x6C), *own = reinterpret_cast<float*>(r + 0x34C);
+    if (own[0] == 1.f && own[1] == 1.f) own[0] = own[1] = size;
+    if (s[0] == 1.f && s[1] == 1.f) s[0] = s[1] = size;
+}
+void BigBefore(uintptr_t st, float size) {   // back to the game's own places
+    uintptr_t obj[256];
+    const int n = BossObjects(st, obj, 256);
+    for (int i = 0; i < g_nBig; i++) g_big[i].on = false;
+    for (int i = 0; i < n; i++) {
+        const uintptr_t o = obj[i];
+        int k = BigFind(o);
+        const uint64_t key = BigKey(o);
+        if (k >= 0 && g_big[k].key == key) {
+            BigObj& b = g_big[k];
+            *reinterpret_cast<float*>(o + 0x50) -= b.dx; *reinterpret_cast<float*>(o + 0x54) -= b.dy;
+            if (b.f != 1.f) *reinterpret_cast<float*>(o + 0x6C) /= b.f;
+            if (b.fy != 1.f) *reinterpret_cast<float*>(o + 0x70) /= b.fy;
+            b.on = true;
+            continue;
+        }
+        if (k < 0) { if (g_nBig >= 256) continue; k = g_nBig++; }
+        const float px = Read<float>(o + 0x50), py = Read<float>(o + 0x54);
+        g_big[k] = {o, key, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, Read<uint16_t>(o + 0x174) != 0, true, px, py, px, py};   // (made during the hits: in place already)
+    }
+    int m = 0;   // gone ones out
+    for (int i = 0; i < g_nBig; i++) if (g_big[i].on) g_big[m++] = g_big[i];
+    g_nBig = m;
+    BigRecord(Rec(st, g_bigRec), size);
+    ApeBefore(Rec(st, g_bigRec));
+}
+void BigAfter(uintptr_t st, float size) {
+    const uintptr_t boss = Rec(st, g_bigRec);
+    if (!ApeAfter(boss, size)) BigRecord(boss, size);
+    uintptr_t obj[256];
+    const int n = BossObjects(st, obj, 256);
+    const float floor = Read<float>(boss + 0x574);
+    static int logged = 0; static uint64_t logAt = 0;
+    if (g_frame - logAt > 1800) { logAt = g_frame; logged = 0; }   // (a few a while)
+    // two rounds: an object made by another one needs its maker's share first
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < n; i++) {
+            const uintptr_t o = obj[i], by = Read<uintptr_t>(o + 0x28);
+            const uint64_t key = BigKey(o);
+            int k = BigFind(o);
+            if (k >= 0 && g_big[k].key == key) continue;
+            const int m = by && by != boss ? BigFind(by) : -1;
+            bool mine = by == boss;
+            for (int j = 0; j < n && !mine; j++) mine = obj[j] == by;
+            if (round == 0 && mine && by != boss && m < 0) continue;
+            if (k < 0) { if (g_nBig >= 256) continue; k = g_nBig++; }
+            BigObj& b = g_big[k];
+            const float gx = Read<float>(o + 0x50), gy = Read<float>(o + 0x54);
+            int fly = -1;   // the flying piece it was left by
+            if (m < 0)
+                for (int j = 0; j < g_nBig; j++) {
+                    const BigObj& q = g_big[j];
+                    if (j != k && q.o != o && std::fabs(q.px - q.x0) + std::fabs(q.py - q.y0) > 40.f && std::fabs(q.px - gx) < 60.f && std::fabs(q.py - gy) < 60.f &&
+                        (fly < 0 || std::fabs(q.px - gx) + std::fabs(q.py - gy) < std::fabs(g_big[fly].px - gx) + std::fabs(g_big[fly].py - gy))) fly = j;
+                }
+            const float fx = fly >= 0 ? g_big[fly].dx : 0.f, fy = fly >= 0 ? g_big[fly].s0y : 0.f;
+            b = {o, key, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, Read<uint16_t>(o + 0x174) != 0, true, gx, gy, gx, gy};
+            const float sx = Read<float>(o + 0x6C);
+            const uint8_t layer = Read<uint8_t>(o + 3);
+            // width and height apart (Ryu's Shinku Hadoken: the height comes from him, the width is its own 1.01); a piece that has its maker's
+            // size gets what its maker got
+            auto extra = [&](int at, float makers) {
+                const float v = Read<float>(o + at), mv = Read<float>((mine ? by : boss) + at);
+                if (v == 1.f) return size;
+                if (layer == 11) return 1.f;
+                if (std::fabs(v - mv) <= 0.06f * std::fabs(mv)) return makers;
+                return std::fabs(v - size) > size * 0.06f && v < size ? size : 1.f;
+            };
+            b.f = extra(0x6C, m >= 0 ? g_big[m].f : 1.f);
+            b.fy = extra(0x70, m >= 0 ? g_big[m].fy : 1.f);
+            // the upper half of the zombie's light beam (Jill): always 18 times as high, whatever her size, so it hung in the air
+            if (Read<uintptr_t>(o + 0x18) == 0x140782290 && Read<uint8_t>(o + 0x34) == 0x12 && Read<float>(o + 0x70) == 18.f) b.fy = size;
+            if (const float w = Read<float>(o + 0x6C), v = Read<float>(o + 0x70); w > 0.f && v > w * 1.5f) {   // (tests: others like it)
+                static int told = 0;
+                if (told++ < 40) Log("boss size: tall piece fn %09llX kind %d/%d/%d, scale %.2f x %.2f, put on top %.1f x %.1f", static_cast<unsigned long long>(Read<uintptr_t>(o + 0x18)), Read<uint8_t>(o + 1), Read<uint8_t>(o + 0x34), Read<uint8_t>(o + 0x35), w, v, b.f, b.fy);
+            }
+            if (BigStays(Read<uintptr_t>(o + 0x18))) {}
+            else if (fly >= 0 && layer != 11) { b.s0x = fx; b.s0y = fy; b.off = gy - floor; }
+            else if (mine && layer != 11) {   // (layer 11: bits that come with the scale and place worked out)
+                const float rx = Read<float>(o + 0x50) - Read<float>(by + 0x50), ry = Read<float>(o + 0x54) - Read<float>(by + 0x54);
+                bool onHero = false;   // placed right on one of the others: that is where it belongs
+                for (int h = 0; h < 6 && !onHero; h++)
+                    onHero = h != g_bigRec && Read<uint8_t>(Rec(st, h)) && std::fabs(rx) > 40.f &&
+                             std::fabs(Read<float>(Rec(st, h) + 0x50) - Read<float>(o + 0x50)) < 4.f && std::fabs(Read<float>(Rec(st, h) + 0x54) - Read<float>(o + 0x54)) < 160.f;
+                if (!onHero && std::fabs(rx) < 1500.f && std::fabs(ry) < 800.f) {   // (a beam: some 16 pieces in a row, 70 apart)
+                    b.s0x = rx * (size - 1.f); b.s0y = ry * (size - 1.f);
+                }
+                if (m >= 0) { b.s0x += g_big[m].s0x; b.s0y += g_big[m].s0y; b.rx = rx; }
+                b.off = Read<float>(o + 0x54) - floor;
+                if (by == boss && ry > 0.f && ry < b.off) b.off = ry;
+                b.late = gx == 0.f && std::fabs(rx) > 1.f;
+            }
+            if (logged < 40) { logged++; Log("boss size: object %d/%d/%d layer %d, scale %.2f x %.1f, moved %.0f %.0f%s, fn %09llX", Read<uint8_t>(o + 1), Read<uint8_t>(o + 0x34), Read<uint8_t>(o + 0x35), layer, sx, b.f, b.s0x, b.s0y, b.late ? " (made at 0)" : "", static_cast<unsigned long long>(Read<uintptr_t>(o + 0x18))); }
+        }
+    for (int i = 0; i < n; i++) {
+        const int k = BigFind(obj[i]);
+        if (k >= 0) { g_big[k].px = Read<float>(obj[i] + 0x50); g_big[k].py = Read<float>(obj[i] + 0x54); }
+    }
+    for (int i = 0; i < n; i++) {
+        const uintptr_t o = obj[i];
+        const int k = BigFind(o);
+        if (k < 0) continue;
+        BigObj& b = g_big[k];
+        // A beam's pieces (Shinku Hadoken, Messatsu Gou Hadou): laid out the wrong way round in their first step, then to the other side
+        // of the head. Without this the beam stayed one short block (TheSplitScreenGuy 2026-12-30: "it got cut off").
+        // Made at 0 and put in its place a step later (the explosion of Captain America's Final Justice; TheSplitScreenGuy 2026-12-30: "offset
+        // from where he landed", by as much as he was from the stage's middle): the share is worked out when it is there.
+        // (Jill's giant zombie waits there, unseen, for some 70 steps; the two halves of its light beam were 275 apart)
+        const bool wait = b.late && (b.age < 4 || !Read<uint8_t>(o + 0x170) || b.px != 0.f);
+        if (wait) {
+            if (b.px != 0.f) {
+                const uintptr_t by = Read<uintptr_t>(o + 0x28);
+                const int m = by && by != boss ? BigFind(by) : -1;
+                b.s0x = (b.px - (m >= 0 ? g_big[m].px : Read<float>(boss + 0x50))) * (size - 1.f) + (m >= 0 ? g_big[m].s0x : 0.f);
+                b.s0y = (b.py - (m >= 0 ? g_big[m].py : Read<float>(boss + 0x54))) * (size - 1.f) + (m >= 0 ? g_big[m].s0y : 0.f);
+                b.off = b.py - floor;
+                b.flip = Read<uint16_t>(o + 0x174) != 0;
+                b.late = false;
+                static int told = 0;
+                if (told++ < 40) Log("boss size: fn %09llX in place after %d steps, moved %.0f %.0f", static_cast<unsigned long long>(Read<uintptr_t>(o + 0x18)), b.age, b.s0x, b.s0y);
+            }
+        }
+        if (b.age < 4) {
+            b.age++;
+            const int m = std::fabs(b.rx) > 20.f ? BigFind(Read<uintptr_t>(o + 0x28)) : -1;
+            const float now = m >= 0 ? b.px - g_big[m].px : 0.f;
+            if (m >= 0 && std::fabs(now + b.rx) < 4.f) { b.s0x += (now - b.rx) * (size - 1.f); b.rx = now; }
+        }
+        if (BigFollows(Read<uintptr_t>(o + 0x18), Read<uint8_t>(o + 0x34))) {
+            const uintptr_t by = Read<uintptr_t>(o + 0x28);
+            const int m = by && by != boss ? BigFind(by) : -1;
+            const float mx = m >= 0 ? g_big[m].px : Read<float>(boss + 0x50), my = m >= 0 ? g_big[m].py : Read<float>(boss + 0x54);
+            b.s0x = (b.px - mx) * (size - 1.f) + (m >= 0 ? g_big[m].dx : 0.f);
+            b.s0y = (b.py - my) * (size - 1.f) + (m >= 0 ? g_big[m].dy : 0.f);
+            b.flip = Read<uint16_t>(o + 0x174) != 0;
+            b.off = 0.f;
+        }
+        // A piece the hero keeps all match (Captain America's shield at his side: it stayed small) was there before he was big, or
+        // is put back to normal size later: size on top while it is at 1, none once it copies his again.
+        const uintptr_t fn = Read<uintptr_t>(o + 0x18);
+        if (((fn >= 0x140750000 && fn < 0x140800000) || fn == kCapShield) && Read<uint8_t>(o + 3) != 11)
+            for (int d = 0; d < 2; d++) {
+                float& f = d ? b.fy : b.f;
+                const float v = Read<float>(o + (d ? 0x70 : 0x6C));
+                if (f == 1.f && v == 1.f) f = size;
+                else if (f != 1.f && v == size) f = 1.f;
+            }
+        if (fn == kServbot) b.f = b.fy = ServbotSize(o, size, b.own);
+        else if (fn == 0x14078DDC0) b.f = b.fy = size;   // (the ape's glow: her size in the game's numbers + 0.3)
+        const float h = b.py - floor;
+        const float share = b.s0y > 0.f && b.off > 1.f ? (std::max)(0.f, (std::min)(1.f, h / b.off)) : 1.f;
+        b.dx = (Read<uint16_t>(o + 0x174) != 0) != b.flip ? -b.s0x : b.s0x;   // (turned round since: on the other side of its maker)
+        b.dy = b.s0y * share;
+        if (b.late && wait) b.dx = b.dy = 0.f;
+        *reinterpret_cast<float*>(o + 0x50) += b.dx; *reinterpret_cast<float*>(o + 0x54) += b.dy;
+        if (b.f != 1.f) *reinterpret_cast<float*>(o + 0x6C) *= b.f;
+        if (b.fy != 1.f) *reinterpret_cast<float*>(o + 0x70) *= b.fy;
+    }
+}
+// Tests (party.ini [debug] bigTrace=1): what the game does with each of the boss's pieces: its first 8 steps, then every 6th up to 90.
+void BigTrace(uintptr_t st) {
+    static int on = -1;
+    if (on < 0) on = !input::IniPath().empty() && GetPrivateProfileIntW(L"debug", L"bigTrace", 0, input::IniPath().c_str());
+    if (!on) return;
+    const uintptr_t boss = Rec(st, g_bigRec);
+    static uint64_t shieldAt = 0;
+    if (Read<uint8_t>(boss + 1) == 11 && g_frame - shieldAt > 90) {   // every shield there is, whoever's
+        shieldAt = g_frame;
+        for (int l = 0; l < 16; l++) {
+            uintptr_t o = Read<uintptr_t>(st + 0x2EDE8 + l * 8);
+            for (int k = 0; o && k < 300; k++, o = Read<uintptr_t>(o + 0x10)) {
+                const uintptr_t fn = Read<uintptr_t>(o + 0x18);
+                if (Read<uint8_t>(o + 1) == 11 && Read<uint8_t>(o + 0x170) && fn >= 0x140750000 && fn < 0x140758000)
+                    Log("big shield: %05X fn %09llX kind %d/%d list %d owner %d state %d/%d | %.0f %.0f scale %.2f %.2f, in the list %d x %.1f | from %05X, hero %05X %.0f %.0f", unsigned(o & 0xFFFFF), static_cast<unsigned long long>(fn), Read<uint8_t>(o + 0x34), Read<uint8_t>(o + 0x35), l,
+                        Read<uint8_t>(o + 0x230), Read<uint8_t>(o + 4), Read<uint8_t>(o + 5), Read<float>(o + 0x50), Read<float>(o + 0x54), Read<float>(o + 0x6C), Read<float>(o + 0x70), BigFind(o), BigFind(o) >= 0 ? g_big[BigFind(o)].f : 0.f,
+                        unsigned(Read<uintptr_t>(o + 0x28) & 0xFFFFF), unsigned(boss & 0xFFFFF), Read<float>(boss + 0x50), Read<float>(boss + 0x54));
+            }
+        }
+    }
+    for (int k = 0; k < g_nBig; k++) {
+        const uintptr_t o = g_big[k].o, by = Read<uintptr_t>(o + 0x28), fn = Read<uintptr_t>(o + 0x18);
+        const int life = g_big[k].life++;
+        {   // a piece that jumps to another spot around its maker (not flying evenly): one BigFollows should know
+            BigObj& b = g_big[k];
+            const int by1 = by == boss ? -1 : BigFind(by);
+            const float x = b.px - (by1 >= 0 ? g_big[by1].px : Read<float>(boss + 0x50)), y = b.py - (by1 >= 0 ? g_big[by1].py : Read<float>(boss + 0x54));
+            const float sx = x - b.relX, sy = y - b.relY;
+            static uint32_t seen[200]; static int nSeen = 0;
+            const uint32_t id = uint32_t(fn & 0xFFFFFF) << 8 | Read<uint8_t>(o + 0x34);
+            if (life > 0 && Read<uint8_t>(o + 0x170) && std::fabs(sx - b.stepX) + std::fabs(sy - b.stepY) > 24.f && std::fabs(sx) + std::fabs(sy) > 24.f && nSeen < 200) {
+                bool have = false;
+                for (int j = 0; j < nSeen && !have; j++) have = seen[j] == id;
+                if (!have) {
+                    seen[nSeen++] = id;
+                    Log("big jump: fn %09llX kind %d/%d/%d layer %d, step %d: from %.0f %.0f to %.0f %.0f around %s, share %.0f %.0f%s", static_cast<unsigned long long>(fn), Read<uint8_t>(o + 1),
+                        Read<uint8_t>(o + 0x34), Read<uint8_t>(o + 0x35), Read<uint8_t>(o + 3), life, b.relX, b.relY, x, y, by1 >= 0 ? "a piece" : "the hero", b.dx, b.dy, BigFollows(fn, Read<uint8_t>(o + 0x34)) ? " (follows)" : "");
+                }
+            }
+            b.relX = x; b.relY = y; b.stepX = sx; b.stepY = sy;
+            static uint32_t tiny[100]; static int nTiny = 0;   // and one that stays at normal size
+            if (life == 20 && Read<uint8_t>(o + 0x170) && Read<uint8_t>(o + 3) != 11 && Read<float>(o + 0x6C) < 1.05f && Read<float>(o + 0x6C) > 0.95f && nTiny < 100) {
+                bool have = false;
+                for (int j = 0; j < nTiny && !have; j++) have = tiny[j] == id;
+                if (!have) { tiny[nTiny++] = id; Log("big small: fn %09llX kind %d/%d/%d layer %d stays at size %.2f, %.0f %.0f from its maker, hero %d", static_cast<unsigned long long>(fn), Read<uint8_t>(o + 1), Read<uint8_t>(o + 0x34), Read<uint8_t>(o + 0x35), Read<uint8_t>(o + 3), Read<float>(o + 0x6C), x, y, Read<uint8_t>(boss + 1)); }
+            }
+        }
+        if (life > 90 || (life >= 8 && life % 6) || (fn < 0x140750000 || fn >= 0x140800000)) continue;   // (heroes' own pieces only)
+        const int m = by == boss ? -1 : BigFind(by);
+        const float hx = Read<float>(boss + 0x50), hy = Read<float>(boss + 0x54);
+        Log("big trace %3d: %05X fn %09llX kind %d/%d/%d layer %d by %05X | from the hero %.0f %.0f, moved %.0f %.0f | scale %.2f %.2f (x %.1f) dir %d/%d state %d/%d%s | hero %.0f %.0f",
+            life, unsigned(o & 0xFFFFF), static_cast<unsigned long long>(fn), Read<uint8_t>(o + 1), Read<uint8_t>(o + 0x34), Read<uint8_t>(o + 0x35), Read<uint8_t>(o + 3), by == boss ? 0u : unsigned(by & 0xFFFFF),
+            g_big[k].px - hx, g_big[k].py - hy, g_big[k].dx, g_big[k].dy, Read<float>(o + 0x6C), Read<float>(o + 0x70), g_big[k].f, Read<uint16_t>(o + 0x174), Read<uint16_t>(boss + 0x174), Read<uint8_t>(o + 4), Read<uint8_t>(o + 5), m >= 0 ? " (piece's)" : "", hx, hy);
+    }
+}
+// The game's explosions (0x1407491D0: Jill's rockets, Captain America's landing and some 50 more) are made at a place given, with a size of
+// their own and no owner: from a big boss's piece they were at the spot of the normal-sized one, below the rocket, and small (TheSplitScreenGuy
+// 2026-12-30: "that explosion effect, it was like offset"). They get the piece's share and the boss's size.
+constexpr uintptr_t kExplode = 0x1407491D0;
+constexpr uint8_t kExplodePrologue[20] = {0x48, 0x8B, 0xC4, 0x53, 0x55, 0x41, 0x56, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0xF2, 0x48, 0x8B, 0xE9};
+using ExplodeFn = void (*)(uintptr_t, float*, uint8_t, uint16_t);
+ExplodeFn g_explodeOrig = nullptr;
+int ExplodeList(uintptr_t st, uintptr_t* out, int max) {   // what is in the two lists they go to
+    int n = 0;
+    for (int l : {5, 7}) {
+        uintptr_t o = Read<uintptr_t>(st + 0x2EDE8 + l * 8);
+        for (int k = 0; o && k < 300 && n < max; k++, o = Read<uintptr_t>(o + 0x10)) out[n++] = o;
+    }
+    return n;
+}
+void Explode(uintptr_t from, float* at, uint8_t count, uint16_t flags) {
+    const uintptr_t st = g_bigNow > 1.f && g_ffa ? Read<uintptr_t>(game::kStatePtr) : 0;
+    const uintptr_t boss = st ? Rec(st, g_bigRec) : 0;
+    const int k = st && from != boss ? BigFind(from) : -1;
+    if (!st || (from != boss && k < 0)) { g_explodeOrig(from, at, count, flags); return; }
+    static uintptr_t was[600], now[600];
+    const int nWas = ExplodeList(st, was, 600);
+    const float dx = k >= 0 ? g_big[k].dx : 0.f, dy = k >= 0 ? g_big[k].dy : 0.f;
+    float* own = reinterpret_cast<float*>(from + 0x50);
+    const bool apart = at != own;   // (some give the piece's own place itself)
+    own[0] += dx; own[1] += dy;
+    if (apart) { at[0] += dx; at[1] += dy; }
+    g_explodeOrig(from, at, count, flags);
+    own[0] -= dx; own[1] -= dy;
+    if (apart) { at[0] -= dx; at[1] -= dy; }
+    int made = 0;
+    for (int i = 0, n = ExplodeList(st, now, 600); i < n; i++) {
+        bool had = false;
+        for (int j = 0; j < nWas && !had; j++) had = was[j] == now[i];
+        if (had) continue;
+        for (int d : {0x6C, 0x70, 0x74}) *reinterpret_cast<float*>(now[i] + d) *= g_bigNow;
+        made++;
+    }
+    static int told = 0;
+    if (told++ < 20) Log("boss size: explosion of hero %d's piece %09llX moved %.0f %.0f, %d parts x %.2f", Read<uint8_t>(boss + 1), k >= 0 ? static_cast<unsigned long long>(Read<uintptr_t>(from + 0x18)) : 0ull, dx, dy, made, g_bigNow);
+}
+float BigSize() { return g_ffa && InMatch() && g_bigTest > 0.f ? g_bigTest : g_ffa && BossNow() && InMatch() ? selgame::BossSize() : 1.f; }
+void BigTest(int rec, float size) {   // (the one before gets its own size back)
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    if (st && g_nBig) {   // its pieces too (Captain America's shield stayed big on him)
+        uintptr_t obj[256];
+        const float was = Read<float>(Rec(st, g_bigRec) + 0x34C);
+        for (int i = 0, n = BossObjects(st, obj, 256); i < n; i++) {
+            const int k = BigFind(obj[i]);
+            if (k < 0 || g_big[k].key != BigKey(obj[i])) continue;
+            const BigObj& b = g_big[k];
+            *reinterpret_cast<float*>(obj[i] + 0x50) -= b.dx; *reinterpret_cast<float*>(obj[i] + 0x54) -= b.dy;
+            for (int d = 0; d < 2; d++) {
+                float& s = *reinterpret_cast<float*>(obj[i] + (d ? 0x70 : 0x6C));
+                s /= d ? b.fy : b.f;
+                if (was > 1.f && s == was) s = 1.f;
+            }
+        }
+    }
+    if (st) for (int k : {0x6C, 0x70, 0x34C, 0x350}) *reinterpret_cast<float*>(Rec(st, g_bigRec) + k) = 1.f;
+    g_nBig = 0;
+    g_ape = false;
+    g_bigRec = rec;
+    g_bigTest = size;
+}
+// Boss Blocking: record +0x2A0 is the game's own "can't block" timer (FUN_140636E80 and the guard poses check it, the fighter's update
+// counts it down), so it is kept running for as long as the boss may not block.
+void BossGuard() {
+    if (!g_ffa || !BossNow() || !InMatch()) return;
+    const int b = selgame::BossBlocking();
+    if (b == 2 || (b == 1 && !g_armor)) return;
+    if (const uintptr_t st = Read<uintptr_t>(game::kStatePtr)) *reinterpret_cast<uint8_t*>(Rec(st, selgame::kBossRec) + 0x2A0) = 3;
+}
+// Boss Meter: what the boss's gauge grew by since the last frame is added again (x - 1) times. 144 = one level, 5 levels.
+void BossGauge() {
+    static int last = -1;
+    const int x = selgame::BossMeter();
+    Meter& m = g_meter[selgame::kBossRec];
+    if (!g_meterOn || x <= 100) { last = -1; return; }
+    int now = m.lv * 144 + m.gauge;
+    static int carry = 0, logged = 0;
+    if (last >= 0 && now > last && now - last < 144 && now < 5 * 144) {
+        const int all = (now - last) * (x - 100) + carry;
+        carry = all % 100;
+        const int was = now;
+        now = (std::min)(5 * 144, now + all / 100);
+        m.lv = uint8_t(now / 144);
+        m.gauge = uint16_t(now % 144);
+        if (logged++ < 12) Log("boss: meter +%d -> +%d (level %d, gauge %d)", was - last, now - last, m.lv, m.gauge);
+    }
+    last = now;
+}
+// Mega Man's giant beam: the game shows its white middle on one step and its two blue edges on the next (script steps 0/1, 2/3, 4/5), which
+// passes for one beam at normal size; at boss size it "looks like it's cut in 2 pieces" (TheSplitScreenGuy 2026-12-30). There both are drawn
+// on every step: the tiles of the other picture are built too (kTiles, right after the piece's own) and put on the screen with it.
+constexpr uintptr_t kTiles = 0x140612430, kTileDraw = 0x1406129F0;   // (object): decompresses the tiles of its picture / puts them on the screen
+const uintptr_t kTilesCalls[1] = {0x14061E5A0};                      // effects and projectiles
+const uintptr_t kTileDrawCalls[2] = {0x140621188, 0x14062137B};
+constexpr uintptr_t kMegaBeam = 0x1407A3C90;
+struct BeamHalf { uintptr_t o; uint32_t pic; int first; };           // pic: the other picture (+0x188), first: its first tile (+0x120)
+BeamHalf g_half[64] = {};
+int g_nHalf = 0;
+uint64_t g_halfFrame = 0;
+uint32_t BeamOther(uintptr_t o) {   // the picture of the neighbour step (n ^ 1)
+    const uintptr_t at = Read<uintptr_t>(o + 0x198), base = Read<uintptr_t>(o + 0x1C0);
+    const uintptr_t group = base + Read<uint32_t>(base + Read<uint16_t>(o + 0x176) + Read<uint8_t>(o + 0x1A1) * 4);
+    const uintptr_t first = base + Read<uint32_t>(group + Read<uint8_t>(o + 0x1A0) * 4);
+    if (at < first || at >= first + 6 * 0x14 || (at - first) % 0x14) return 0xFFFFFFFF;
+    return Read<uint32_t>((((at - first) / 0x14) & 1 ? at - 0x14 : at + 0x14) + 4);
+}
+uint32_t BeamTiles(uintptr_t o) {
+    const uint32_t n = reinterpret_cast<uint32_t (*)(uintptr_t)>(kTiles)(o);
+    if (g_bigNow <= 1.f || Read<uintptr_t>(o + 0x18) != kMegaBeam || int(n) < 0 || Read<uint8_t>(o + 0x230) != g_bigRec) return n;
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    if (g_halfFrame != g_frame) { g_halfFrame = g_frame; g_nHalf = 0; }
+    int& used = *reinterpret_cast<int*>(st + 0x32BF0);               // of 0x180 tiles in a picture: some stay free for what comes after
+    const uint32_t pic = BeamOther(o), own = Read<uint32_t>(o + 0x188);
+    static int said = 0;
+    if (said < 3 && g_nHalf == 0) { said++; Log("boss size: beam piece kind %d, picture %X + %X, tiles used %d", Read<uint8_t>(o + 0x34), own, pic, used); }
+    if (g_nHalf >= 64 || pic == 0xFFFFFFFF) return n;
+    if (pic & 0x8000) {   // a picture built once at the match start (all of this beam's are): nothing to build, only to draw
+        int k = 0;
+        while (k < g_nHalf && g_half[k].o != o) k++;
+        if (k == g_nHalf) g_nHalf++;
+        g_half[k] = {o, pic, Read<int>(o + 0x120)};
+        return n;
+    }
+    if (used > 0x150) return n;
+    const int usedWas = used, firstWas = Read<int>(o + 0x120);
+    const uintptr_t outWas = Read<uintptr_t>(st + 0x339F8);
+    *reinterpret_cast<uint32_t*>(o + 0x188) = pic;
+    const uint32_t m = reinterpret_cast<uint32_t (*)(uintptr_t)>(kTiles)(o);
+    if (int(m) < 0) { used = usedWas; *reinterpret_cast<uintptr_t*>(st + 0x339F8) = outWas; }
+    else {   // (two game steps in one frame: the newer tiles count)
+        int k = 0;
+        while (k < g_nHalf && g_half[k].o != o) k++;
+        if (k == g_nHalf) g_nHalf++;
+        g_half[k] = {o, pic, Read<int>(o + 0x120)};
+    }
+    *reinterpret_cast<uint32_t*>(o + 0x188) = own;
+    *reinterpret_cast<int*>(o + 0x120) = firstWas;
+    static int most = 0;
+    if (used > most + 15) { most = used; Log("boss size: beam in one piece, %d halves added, %d of 384 tiles used", g_nHalf, used); }
+    return int(m) < 0 ? n : m;
+}
+int BeamDraw(uintptr_t o) {
+    int n = reinterpret_cast<int (*)(uintptr_t)>(kTileDraw)(o);
+    if (g_halfFrame != g_frame || !g_nHalf) return n;
+    for (int k = 0; k < g_nHalf; k++) {
+        if (g_half[k].o != o) continue;
+        const uint32_t own = Read<uint32_t>(o + 0x188);
+        const int first = Read<int>(o + 0x120);
+        *reinterpret_cast<uint32_t*>(o + 0x188) = g_half[k].pic;
+        *reinterpret_cast<int*>(o + 0x120) = g_half[k].first;
+        const int more = reinterpret_cast<int (*)(uintptr_t)>(kTileDraw)(o);
+        if (more > 0) n += more;
+        *reinterpret_cast<uint32_t*>(o + 0x188) = own;
+        *reinterpret_cast<int*>(o + 0x120) = first;
+        break;
+    }
+    return n;
+}
+void FightStep() {   // (in place of the game's call: once per game step, before the hits and the drawing)
+    const float size = BigSize();
+    const uintptr_t st = size > 1.f ? Read<uintptr_t>(game::kStatePtr) : 0;
+    if (!st) { g_nBig = 0; g_ape = false; }
+    g_bigNow = size;
+    __try { BossGuard(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (st) __try { BigBefore(st, size); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    reinterpret_cast<void (*)()>(kFightStep)();
+    if (st) __try { BigAfter(st, size); BigTrace(st); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+void BossTick() {   // once a frame
+    static uint64_t last = 0;
+    if (last == g_frame) return;
+    last = g_frame;
+    if (g_ffa && BossNow() && InMatch()) {   // the armor on the sprite: a glint while it is up, glass that bursts off when it breaks (no cracks on the sprite: TheSplitScreenGuy 2026-12-30, the crystal shows the state)
+        const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+        const uint16_t hp = st ? Read<uint16_t>(Rec(st, selgame::kBossRec) + game::kCharHealth) : 0;
+        uint32_t rgb = kArmorBlue;
+        if (st) skins::ArmorColor(selgame::kBossRec, Read<uint8_t>(Rec(st, selgame::kBossRec) + 1), &rgb);
+        static int testRgb = -2;   // tests / films: party.ini [debug] bossArmorRgb = RRGGBB
+        if (testRgb == -2) { wchar_t t[16] = {}; if (!input::IniPath().empty()) GetPrivateProfileStringW(L"debug", L"bossArmorRgb", L"", t, 16, input::IniPath().c_str()); testRgb = t[0] ? int(wcstoul(t, nullptr, 16) & 0xFFFFFF) : -1; }
+        if (testRgb >= 0) rgb = uint32_t(testRgb);
+        g_armorRgb = rgb;
+        static uint64_t backAt = 0; static bool was = true;
+        if (g_armor && !was) backAt = g_frame;
+        was = g_armor;
+        const float since = float(g_armorFull - g_armorLeft);
+        // Broken: the sprite lights up for kCrackRun frames, then the pane bursts off (glassfx); after that it is as usual
+        constexpr float kCrackRun = 9.f;
+        static bool burst = false;
+        const bool fx = selgame::ArmorFx();   // off: the plain sprite, only the crystal on the card shows the state
+        if (!fx) { burst = true; glassfx::Clear(); }
+        else if (g_armor || since < kCrackRun) burst = false;
+        else if (!burst) {
+            static float rects[4 * 512];
+            const uintptr_t r = Rec(st, selgame::kBossRec);
+            int n = st ? atmos::BossTiles(rects, 512) : 0;
+            if (n) {   // only the boss itself: the tiles that hang together with the one nearest to it (Servbot's helpers are drawn from its bank too)
+                const float bx = Read<float>(r + 0x50), by = Read<float>(r + 0x54);
+                static bool in[512]; static int todo[512];
+                int near0 = 0, t = 0;
+                float best = 1e18f;
+                for (int i = 0; i < n; i++) {
+                    const float* q = rects + i * 4, dx = (q[0] + q[2]) / 2 - bx, dy = (q[1] + q[3]) / 2 - by, d = dx * dx + dy * dy;
+                    in[i] = false;
+                    if (d < best) { best = d; near0 = i; }
+                }
+                in[near0] = true;
+                todo[t++] = near0;
+                while (t) {
+                    const float* a = rects + todo[--t] * 4;
+                    for (int i = 0; i < n; i++) {
+                        const float* q = rects + i * 4;
+                        if (!in[i] && q[0] <= a[2] + 3 && q[2] >= a[0] - 3 && q[1] <= a[3] + 3 && q[3] >= a[1] - 3) { in[i] = true; todo[t++] = i; }
+                    }
+                }
+                int w = 0;
+                for (int i = 0; i < n; i++) if (in[i]) { memmove(rects + w * 4, rects + i * 4, 16); w++; }
+                n = w;
+            }
+            burst = n > 0 || since > kCrackRun + 45.f;   // (not drawn in this frame, e.g. behind a hyper's flash: the next one)
+            if (n) glassfx::Burst(rects, n, Read<float>(r + 0x574), selgame::BossSize(), rgb);
+            if (burst) Log("boss: the armor shatters: %d pieces from %d tiles", glassfx::Count(), n);
+        }
+        const float hit = g_armorHit && g_frame - g_armorHit < 8 ? 0.45f * (1.f - (g_frame - g_armorHit) / 8.f) : 0.f;
+        const float flash = !g_armor ? (since < kCrackRun ? 0.55f * since / kCrackRun : since < 24.f ? 1.f - (since - kCrackRun) / 15.f : 0.f) : backAt && g_frame - backAt < 24 ? 0.8f * (1.f - (g_frame - backAt) / 24.f) : hit;
+        if (hp) atmos::SetBossGlass(selgame::kBossRec, fx && g_armor ? 1.f : 0.f, 0.f, 0.f, fx ? flash : 0.f, selgame::BossSize(), g_armorRgb);
+    }
+    if (g_ffa && BossNow() && InMatch()) glassfx::Step();
+    else glassfx::Clear();
+    if (!g_ffa || !BossNow() || !FightPhase()) {
+        if (!InMatch()) { g_armor = true; g_armorLeft = 0; g_armorHit = 0; g_armorTook = 0; for (int i = 0; i < 6; i++) g_hyperAt[i] = 0; }
+        return;
+    }
+    __try {
+        const uintptr_t r = Rec(Read<uintptr_t>(game::kStatePtr), selgame::kBossRec);
+        const uint8_t s = Read<uint8_t>(r + 5);
+        BossGauge();
+        static uint8_t act[6] = {};
+        for (int i = 0; i < 6; i++) {
+            const uint8_t a = Read<uint8_t>(Rec(Read<uintptr_t>(game::kStatePtr), i) + 0x280);
+            if (a == 0x1D && act[i] != 0x1D) g_hyperN[i]++;
+            act[i] = a;
+        }
+        if (g_armor) {
+            if (s == 2) {
+                int by = -1;
+                for (int i = 0; i < 6; i++) if (Rec(Read<uintptr_t>(game::kStatePtr), i) == Read<uintptr_t>(r + 0x250)) by = i;
+                BreakArmor("grabbed", by);
+            }
+        } else {
+            if (g_armorLeft > 0) g_armorLeft--;
+            if (!g_armorLeft && s != 2 && s != 3 && Read<uint8_t>(r + 0x2A9) != 2) { g_armor = true; Log("boss: armor back"); }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 void HitApply(uintptr_t victim, uintptr_t att) {
+    if (BossArmorHit(victim, att)) return;
     for (int i = 0; i < 6; i++)
         if (att == reinterpret_cast<uintptr_t>(g_hurtObj[i])) {   // (which way the "attacker" faces = where the hero flies)
             *reinterpret_cast<uint8_t*>(victim + 0x232) = g_hurtDir[i];
+            g_hurtNow = true;   // (a stage's hurt box: not the boss's doing)
             reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(kHitApply)(victim, att);
+            g_hurtNow = false;
             Log("clash: rec%d hurt: health %d, state %d/%d, speed %.1f, %.1f", i, Read<uint16_t>(victim + game::kCharHealth), Read<uint8_t>(victim + 5), Read<uint8_t>(victim + 0x280), Read<float>(victim + 0x78), Read<float>(victim + 0x7C));
             return;
         }
@@ -1574,7 +2361,7 @@ void HitApply(uintptr_t victim, uintptr_t att) {
     reinterpret_cast<void (*)(uintptr_t, uintptr_t)>(kHitApply)(victim, att);
     if (partner) *reinterpret_cast<uint8_t*>(att + 0x22F) = partner;
     ps.Restore();
-    if (partner && Read<uint8_t>(victim + 5) == 3 && Read<uint8_t>(victim + 0x2F3) == 2)   // (not blocked)
+    if (partner && Read<uint8_t>(victim + 5) == 3 && Read<uint8_t>(victim + 0x2F3) == 2 && !BossNow())   // (not blocked; Boss Clash: a plain knockdown)
         for (int i = 0; i < 6; i++) if (Rec(Read<uintptr_t>(game::kStatePtr), i) == victim) PinStart(i, victim);
 }
 // Hero Clash: the hero's current target (+0x2C0, another team's hero) is also made its team's point during
@@ -1678,6 +2465,7 @@ void BlodiaAfter(uintptr_t st, uintptr_t o, int i, int kind, uint8_t step, uint8
 // Heart's ship (TheSplitScreenGuy 2026-12-28: "the giant zombie didn't spawn"). In the clash view they start far away and give up before
 // they arrive, so they see a regular screen around their hero and his target, like Jin's pieces. Found by which code reads
 // those fields; `kinds` = the object's +0x34 values it is for (bit n), 0 = all.
+constexpr uintptr_t kJillRocket = 0x14077F950;
 constexpr uintptr_t kTronServbot = 0x14065C080;   // the Servbot at Tron's side (her King Servbot hyper is him); its code is apart from the others
 struct FxPiece { uint32_t fn, kinds; };
 constexpr FxPiece kFxRegular[] = {
@@ -1743,7 +2531,8 @@ void ObjRun(uint8_t layer) {   // (replaces the game's own 53-byte loop, in ever
                                                Read<float>(st + 0x6990), Read<float>(st + 0x6994), Read<float>(st + 0x699C), Read<float>(st + 0x6998), Read<float>(st + 0x69B0));
                     }
                     g_fxSeen[i] = g_frame;
-                    const float m = g_fxMid[i];
+                    float m = g_fxMid[i];
+                    if (fn == kJillRocket && i == g_bigRec) m += (g_bigNow - 1.f) * (Read<uint16_t>(o + 0x174) ? 267.f : -267.f);   // they burst that far past the middle: a big Jill's go farther
                     float v[FxView::kN] = {fl, fl + 95.f, fl + 335.f, fl - 145.f, m - 320.f, m + 320.f, m, m, fl + 95.f};
                     if (g_fxEdge[i]) { v[4] = Read<float>(st + 0x6990); v[5] = Read<float>(st + 0x6994); v[6] = v[7] = (v[4] + v[5]) * 0.5f; if (fn == kBlodia && BlodiaCockpit(o)) v[4] = v[6] - 320.f; else if (fn == kBlodia && (shell = BlodiaKind(o)) != 0) { hero = i; step = Read<uint8_t>(o + 4); own5 = Read<uint8_t>(o + 5); } }   // the real screen's sides and middle (0x6914 is 320 from the left side), his floor's height
                     view.Set(st, FxView::kN, v);
@@ -1752,7 +2541,14 @@ void ObjRun(uint8_t layer) {   // (replaces the game's own 53-byte loop, in ever
                 }
             }
         }
+        const bool rocket = fn == kJillRocket && Read<uint8_t>(o + 4) == 1 && Read<uint8_t>(o + 5) == 0;
+        const float mid = rocket ? Read<float>(st + 0x6914) : 0.f;
         reinterpret_cast<void (*)(uintptr_t)>(fn)(o);
+        if (rocket && Read<uint8_t>(o + 5) == 1) {
+            static int told = 0;
+            const uintptr_t v = Read<uintptr_t>(0x142EEEC50);
+            if (told++ < 30) Log("clash: Jill's rocket bursts at %.0f %.0f: hit %d, middle %.0f + %.0f / %.0f / %.0f, way %d", Read<float>(o + 0x50), Read<float>(o + 0x54), Read<uint8_t>(o + 0x22A), mid, v ? Read<float>(v + 4) : 0.f, v ? Read<float>(v + 8) : 0.f, v ? Read<float>(v + 16) : 0.f, Read<uint16_t>(o + 0x174));
+        }
         ps.Restore();
         if (ordAt && *ordAt == 0) *ordAt = ord;
         if (shell && Read<uintptr_t>(o + 0x18) == fn) BlodiaAfter(st, o, hero, shell, step, own5, view.v0);
@@ -2808,7 +3604,7 @@ void KillPits() {
             if (!KillAt(x, y) || (Read<uint16_t>(r + game::kCharHealth) == 0 && ph != 4)) continue;
             bool foe = false;   // somebody else is still in it
             for (int j = 0; j < 6; j++)
-                if (j != i && (!selgame::TeamPlay() || ((i ^ j) & 1)) && selgame::ClashSeat(j) && (Read<uint16_t>(Rec(st, j) + game::kCharHealth) > 0 || selgame::ClashLivesLeft(j) > 0)) foe = true;
+                if (!selgame::SameSide(i, j) && selgame::ClashSeat(j) && (Read<uint16_t>(Rec(st, j) + game::kCharHealth) > 0 || selgame::ClashLivesLeft(j) > 0)) foe = true;
             const bool alive = Read<uint16_t>(r + game::kCharHealth) > 0;
             if (alive && (ph != 4 || !foe)) {
                 float nx = x, ny = 0.f;
@@ -3055,19 +3851,33 @@ void HitPassFfa(uintptr_t st) {
     memcpy(save, lst, sizeof(save));
     for (int s = 0; s < 2; s++)
         for (int i = 0; i < (s ? c1 : c0) && i < 0x5E; i++) all[n++] = lst[s * 0x5E + i];
-    const bool teams = selgame::TeamPlay();   // Team Play (item 27): a teammate's objects are not targets
+    // Team Play (item 27), Boss Clash: a teammate's objects are not targets
     for (int k = 0; k < 6; k++) {
         int na = 0, nb = 0;
         for (int i = 0; i < n; i++) {
             uint8_t owner = *reinterpret_cast<uint8_t*>(all[i] + 0x230);
             if (owner == k) { if (na < 0x5E) lst[na++] = all[i]; }
-            else if (teams && (owner & 1) == (k & 1)) continue;
+            else if (owner < 6 && selgame::SameSide(owner, k)) continue;
             else if (nb < 0x5E) lst[0x5E + nb++] = all[i];
         }
         if (!na || !nb) continue;
         cnt[0] = static_cast<int8_t>(na);
         cnt[1] = static_cast<int8_t>(nb);
         reinterpret_cast<Fn>(kHitPass)(0);
+        // A big boss's own body in a hyper (a catch, a punch that starts it): also with the box at every height below, down to the
+        // normal size, so it doesn't go over the heads (see GrabReach). His projectiles stay as they look.
+        const uintptr_t me = Rec(st, k);
+        if (k == g_bigRec && g_bigNow > 1.f && Read<uint8_t>(me + 0x280) == 0x1D) {
+            bool in = false;
+            for (int i = 0; i < na && !in; i++) in = lst[i] == me;
+            if (in) {
+                lst[0] = me; cnt[0] = 1;
+                float* sy = reinterpret_cast<float*>(me + 0x70);
+                const float full = *sy;
+                for (int j = 3; j >= 0 && !Read<uint8_t>(me + 0x22A); j--) { *sy = 1.f + (full - 1.f) * j / 4.f; reinterpret_cast<Fn>(kHitPass)(0); }
+                *sy = full;
+            }
+        }
     }
     memcpy(lst, save, sizeof(save));
     cnt[0] = c0;
@@ -3077,6 +3887,7 @@ void HitPass(int side) {
     using Fn = void (*)(int);
     if (!g_ffa || !g_pointFix) { reinterpret_cast<Fn>(kHitPass)(side); return; }
     if (side != 0) return;   // one free-for-all pass covers both teams
+    g_hurtNow = false;
     __try {
         uintptr_t st = Read<uintptr_t>(game::kStatePtr);
         if (st) HitPassFfa(st);
@@ -3086,7 +3897,7 @@ void HitPass(int side) {
 }
 // - Judge: round judge FUN_140626FE0(team table) = team-phase-4 handler (phase table 0x140A6FA10, entry
 //   [4] at 0x140A6FA30), every fight frame: sums each team's health (records +0x578); a team at 0 loses
-//   (table +0x5E = losing side, FUN_1406277B0 ends the round); at time-over the bigger sum wins.
+//   (table +0x5E = the WINNING side, 0xFF = draw, FUN_1406277B0 ends the round); at time-over the bigger sum wins.
 //   Free-for-all: while 2+ heroes stand, a wiped team must not end the round - one of its KO'd heroes
 //   gets 1 health only during the judge's call. With 1 hero left the game's own ending runs.
 constexpr uintptr_t kJudge = 0x140626FE0, kJudgeSlot = 0x140A6FA30;
@@ -3131,13 +3942,20 @@ bool JudgeLives(uintptr_t st, uintptr_t tbl) {
 //   FUN_14063CF60(rec, -damage) = scripted damage (2 calls: 0x14063CAAA, 0x14063CB42)
 // The parts lost by dividing are carried over to the next hit, so many small hits add up right. At time over the judge
 // compares health x ratio.
+// Boss Clash uses the same calls: damage to the boss is divided by its Health setting (3 by default).
 bool RatioNow() { return g_mode == Mode::Party && !Online() && !g_sessionVanilla && selgame::RatioMatch(); }
 int g_ratioCarry[6] = {}, g_ratioLogged = 0;
 int RatioScale(uintptr_t rec, int dmg) {
     const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
     int num, den;
-    if (dmg <= 0 || !st || !RatioNow() || !selgame::HealthRatio(Read<uint8_t>(rec + game::kCharSide) & 1, &num, &den)) return dmg;
+    if (dmg <= 0 || !st) return dmg;
     const uintptr_t k = (rec - st - game::kCharRecBase) / game::kSideBlockStride;
+    if (BossNow()) {
+        if (k != selgame::kBossRec) {   // Boss Damage (nobody but the boss hurts a challenger)
+            if (g_hurtNow || selgame::BossDamage() <= 100) return dmg;
+            num = 100; den = selgame::BossDamage();
+        } else { num = (g_armor ? 2 : 1) * selgame::BossHealth(); den = 100; }   // (behind the armor half of that: breaking it pays)
+    } else if (!RatioNow() || !selgame::HealthRatio(Read<uint8_t>(rec + game::kCharSide) & 1, &num, &den)) return dmg;
     if (k >= 6) return dmg;
     const int all = dmg * den + g_ratioCarry[k];
     g_ratioCarry[k] = all % num;
@@ -3173,14 +3991,34 @@ bool JudgeRatio(uintptr_t tbl) {
     for (int i = 0; i < 6; i++) {
         auto* h = reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth);
         hp[i] = *h;
-        *h = uint16_t(hp[i] * selgame::VersusSize(selgame::VersusMode(), (i & 1) ^ 1));   // health x the other team's size
+        *h = uint16_t(hp[i] * selgame::RatioSize((i & 1) ^ 1));   // health x the other team's size
     }
     reinterpret_cast<void (*)(uintptr_t)>(kJudge)(tbl);
     for (int i = 0; i < 6; i++) *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = hp[i];
     return true;
 }
+// Boss Clash: the hidden sides are 1P 3P 5P and 2P (the boss) 4P 6P, so the judge sees stand-ins for its call: record 0 for the five, the
+// boss's own record for the boss. Down = 0; both still in = their share of the health they began with (what counts at time over).
+bool JudgeBoss(uintptr_t tbl) {
+    if (!g_ffa || !g_pointFix || !BossNow()) return false;
+    const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
+    if (!st) return false;
+    uint16_t hp[6];
+    int five = 0;
+    for (int i = 0; i < 6; i++) { hp[i] = Read<uint16_t>(Rec(st, i) + game::kCharHealth); if (i != selgame::kBossRec) five += hp[i]; }
+    const int boss = hp[selgame::kBossRec];
+    for (int i = 0; i < 6; i++) *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = 0;
+    if (five) *reinterpret_cast<uint16_t*>(Rec(st, 0) + game::kCharHealth) = uint16_t((std::max)(1, five * 10 / selgame::BossChallengers()));
+    if (boss) *reinterpret_cast<uint16_t*>(Rec(st, selgame::kBossRec) + game::kCharHealth) = uint16_t(boss * 10);
+    reinterpret_cast<void (*)(uintptr_t)>(kJudge)(tbl);
+    for (int i = 0; i < 6; i++) *reinterpret_cast<uint16_t*>(Rec(st, i) + game::kCharHealth) = hp[i];
+    static uint64_t logged = 0;
+    if ((!five || !boss) && g_frame - logged > 600) { logged = g_frame; Log("boss: the round is over: boss %d, the five %d", boss, five); }
+    return true;
+}
 void Judge(uintptr_t tbl) {
     using Fn = void (*)(uintptr_t);
+    if (JudgeBoss(tbl)) return;
     if (JudgeRatio(tbl)) return;
     uintptr_t st = g_ffa && g_pointFix ? Read<uintptr_t>(game::kStatePtr) : 0;
     if (JudgeLives(st, tbl)) return;
@@ -3248,9 +4086,10 @@ const uintptr_t kBodyPairLast[1] = {0x140622F14};
 void BodyPairLast(uintptr_t a, uintptr_t b) {
     using Fn = void (*)(uintptr_t, uintptr_t);
     const Fn pair = reinterpret_cast<Fn>(kBodyPair);
-    pair(a, b);
+    pair(a, b);   // (records 4 and 5, one of the boss's five each side: they may push each other)
     const uintptr_t st = Read<uintptr_t>(game::kStatePtr);
     if (!st || !g_ffa || !selgame::HeroClash() || selgame::TeamPlay()) return;
+    if (selgame::BossClash()) { pair(Rec(st, 1), Rec(st, 3)); pair(Rec(st, 1), Rec(st, 5)); return; }   // the boss and the two on its hidden side
     for (int s = 0; s < 2; s++) { pair(Rec(st, s), Rec(st, s + 2)); pair(Rec(st, s), Rec(st, s + 4)); pair(Rec(st, s + 2), Rec(st, s + 4)); }
 }
 void RedirectCalls(const uintptr_t* sites, int n, uint8_t* stub, void* to) {
@@ -3353,8 +4192,25 @@ bool PatchFighterCalls() {
     if (!g_inputHooked) { RedirectCalls(kRecInputCall, 1, page + 64, reinterpret_cast<void*>(&HeroInput)); g_inputHooked = true; }
     if (CheckCalls(kHitApplyCall, 1, kHitApply)) RedirectCalls(kHitApplyCall, 1, page + 80, reinterpret_cast<void*>(&HitApply));
     else Log("clash: hit-apply call site 1406218EA unexpected, not hooked");
+    {
+        uintptr_t site[2] = {};
+        int n = 0;
+        for (const uintptr_t* f : {kThrowFns[0], kThrowFns[1]})
+            for (uintptr_t a = f[0]; a + 5 <= f[0] + f[1]; a++)
+                if (Read<uint8_t>(a) == 0xE8 && a + 5 + Read<int32_t>(a + 1) == kThrowBox) { if (n < 2) site[n] = a; n++; break; }
+        if (n == 2) RedirectCalls(site, 2, page + 128, reinterpret_cast<void*>(&ThrowBox));
+        else Log("clash: throw checks unexpected, the boss can be thrown");
+    }
+    if (CheckCalls(kFightStepCalls, 2, kFightStep)) RedirectCalls(kFightStepCalls, 2, page + 144, reinterpret_cast<void*>(&FightStep));
+    else Log("clash: fight step calls unexpected, no Boss Size");
+    if (CheckCalls(kTilesCalls, 1, kTiles) && CheckCalls(kTileDrawCalls, 2, kTileDraw)) {
+        RedirectCalls(kTilesCalls, 1, page + 160, reinterpret_cast<void*>(&BeamTiles));
+        RedirectCalls(kTileDrawCalls, 2, page + 176, reinterpret_cast<void*>(&BeamDraw));
+    } else Log("clash: tile calls unexpected, Mega Man's giant beam flickers at boss size");
     if (CheckCalls(kBodyPairLast, 1, kBodyPair)) RedirectCalls(kBodyPairLast, 1, page + 112, reinterpret_cast<void*>(&BodyPairLast));
     else Log("clash: body pair call 140622F14 unexpected, 1P / 3P / 5P walk through each other");
+    g_explodeOrig = reinterpret_cast<ExplodeFn>(EntryDetour(kExplode, kExplodePrologue, sizeof(kExplodePrologue), reinterpret_cast<void*>(&Explode)));
+    if (!g_explodeOrig) Log("boss size: explosion function 1407491D0 unexpected, a big boss's explosions stay small");
     if (!InstallObjRun()) Log("clash: effect loop 14061E520 unexpected, effects keep the screen's heights");
     InstallSpider(); InstallGambit();
     if (!InstallCpuTagGuard()) Log("clash: CPU tag decision 14074C370 unexpected, not guarded");
@@ -3575,7 +4431,7 @@ bool HumanFacing(uintptr_t st, int i, const bool* alive, const float* x) {
     int best = -1, any = -1;
     float bestD = 1e30f, anyD = 1e30f;
     for (int j = 0; j < 6; j++) {
-        if (j == i || !alive[j]) continue;
+        if (selgame::SameSide(i, j) || !alive[j]) continue;   // (a teammate is no target: they could be thrown)
         float dx = x[j] - x[i], d = dx < 0 ? -dx : dx;
         if (d < anyD) { anyD = d; any = j; }
         if (dx * g_face[i] > 0 && d < bestD) { bestD = d; best = j; }
@@ -3645,7 +4501,7 @@ void Retarget() {
             for (int pass = 0; pass < 2 && best < 0; pass++)   // pass 0 skips heroes in a super freeze
                 for (int j = 0; j < 6; j++) {
                     if (j == i || !alive[j] || (pass == 0 && frozenTgt[j])) continue;
-                    if (selgame::TeamPlay() && (j & 1) == (i & 1)) continue;   // Team Play: the other team only
+                    if (selgame::SameSide(i, j)) continue;   // Team Play, Boss Clash: the other side only
                     float dd = dist(i, j);
                     if (dd < bestD) { bestD = dd; best = j; }
                 }
@@ -4371,7 +5227,13 @@ bool ClashResultImpl(int r, int* place, int* dmg, int* hp, int* lives) {
         if (i == r) *hp = h;
     }
     int p = 1;
-    for (int i = 0; i < 6; i++) if (i != r && score[i] > score[r]) p++;
+    if (selgame::BossClash()) {   // two sides: 1st = the side that won (time over: the bigger share of health, as JudgeBoss)
+        int five = 0, one = 0;
+        for (int i = 0; i < 6; i++) (i == selgame::kBossRec ? one : five) += g_stat[i].prevHp > 0 ? g_stat[i].prevHp : 0;
+        const bool bossWon = one * selgame::BossChallengers() > five;
+        p = bossWon == (r == selgame::kBossRec) ? 1 : 2;
+    } else
+        for (int i = 0; i < 6; i++) if (i != r && score[i] > score[r]) p++;
     *place = p;
     *dmg = g_stat[r].dmg;
     *lives = g_stat[r].lives;
@@ -4397,6 +5259,7 @@ void Force() {
     ReturnParked();
     Lives();
     Stats();
+    BossTick();
     AbyssUnstick();
     KeepInView();
     HoloCarry();
@@ -4580,9 +5443,10 @@ void CamLock() {
                 const float rawX = hx;
                 if (lastHxTick[i] + 1 == camTick) hx = (hx + lastHx[i]) * 0.5f;
                 lastHx[i] = rawX; lastHxTick[i] = camTick;
-                if (hx < minX) minX = hx;
-                if (hx > maxX) maxX = hx;
-                if (!down && hy > maxY) maxY = hy;
+                const float extra = i == selgame::kBossRec ? BigSize() - 1.f : 0.f;   // (Boss Size: room for the bigger sprite)
+                if (hx - extra * 90.f < minX) minX = hx - extra * 90.f;
+                if (hx + extra * 90.f > maxX) maxX = hx + extra * 90.f;
+                if (!down && hy + extra * 190.f > maxY) maxY = hy + extra * 190.f;
                 if (!down && hy + g_deckCam > kVoidY && hy + g_deckCam < lowY) lowY = hy + g_deckCam;
             }
             const float zMin = g_zoomMin < g_zoomMax ? g_zoomMin : g_zoomMax;
@@ -5035,6 +5899,8 @@ struct CardArt {
     std::vector<uint32_t> art;      // portrait, empty = none
     int shownHp = -1;               // health the texture was built for
     uint32_t shownCol = 0;          // card colour it was built with (Team Play colours change from the editor)
+    gfx::Image img;                 // the card as built (the boss's crystal is painted on it)
+    uint32_t serial = 0;            // counts the builds
 };
 CardArt g_cardArt[6];
 // Card background pattern per player (TheSplitScreenGuy 2026-11-24: each player their own design, P1 keeps the stripes);
@@ -5112,6 +5978,7 @@ void BuildCardArt(int pl, int hp, uint32_t col) {
     void* obj = gfx::EngineTexture(kCardArtTex + pl);
     if (!obj) obj = gfx::CreateTexture(kCardArtTex + pl, 256, 256);
     if (obj && gfx::Write(obj, img)) c.shownHp = hp;
+    if (pl == selgame::kBossRec && selgame::BossClash()) { c.img = std::move(img); c.serial++; }
 }
 // Team Play arrows (TheSplitScreenGuy 2026-12-10): over every standing hero a down arrow in its team's colour (team 1 = 1P's,
 // team 2 = 2P's) carrying the player number, so teammates are easy to find. World -> NDC as the Hero Clash view
@@ -5162,6 +6029,107 @@ void DrawTeamArrows(uintptr_t st) {
         selui::Text(tx, ty, tag, tpx, 0xFFFFFFFF);
     }
 }
+// Boss Clash: the boss's card. A frame round it (the armor's colour = armor on, flashing white when it takes a hit; dull red = broken), and the
+// armor as a crystal (crystal.h, TheSplitScreenGuy 2026-12-30): cut into one piece per hyper needed, each
+// hyper knocks one out; or it cracks and drains with the damage; broken, its pieces fly back together until it is whole again.
+constexpr uint32_t kCrystalTex[3] = {0xFC8, 0xFC9, 0xFDC};   // 64, 128, 256 texels
+void BossCrystal(float x0, float y0, float x1, float y1, bool hit, uint32_t tint) {
+    const float px = 1.f / 772.f, py = 1.f / 540.f;
+    static bool was = true;
+    static uint64_t backAt = 0;
+    if (g_armor && !was) backAt = g_frame;
+    was = g_armor;
+    const CardArt& card = g_cardArt[selgame::kBossRec];
+    if (!crystal::Ready() || card.img.px.size() != 256 * 256) return;
+    const bool byDmg = selgame::BossArmorDmg() > 0;   // (then it runs empty with the damage)
+    const int needs = ArmorNeeds(), took = g_armorTook, gone = g_armorFull - g_armorLeft;
+    const float left = 1.f - float(took) / float(needs);
+    const int wear = left > 0.75f ? 0 : left > 0.5f ? 1 : left > 0.25f ? 2 : 3;
+    const bool cut = !byDmg && needs > 1;
+    static int lastTook = 0;
+    static uint64_t lostAt = 0;
+    if (g_armor && took > lastTook) lostAt = g_frame;
+    lastTook = g_armor ? took : 0;
+    const bool back = backAt && g_frame - backAt < 8;
+    crystal::Look l;
+    if (g_armor) {
+        l.cell = wear;
+        l.body = hit || back ? 0xFFFFFFFF : ArmorMix(0, 0.f);
+        if (cut) {
+            l.cell = 0; l.pieces = needs; l.gone = took; l.empty = true;
+            if (took && g_frame - lostAt < 18) l.fly = 1 + int(g_frame - lostAt);
+        }
+        if (byDmg && took) { l.empty = true; l.from = 36 + int(184.f * (1.f - left)); l.line = ArmorMix(0xFFFFFF, 0.62f); }
+    } else if (gone < 4) {
+        l.cell = byDmg ? 3 : 0; l.body = 0xFFFFFFFF;
+        if (cut) { l.pieces = needs; l.gone = needs - 1; l.empty = true; }
+    } else {
+        const float k = (std::min)(1.f, float(gone) / float((std::max)(1, g_armorFull)));
+        const int i = int(k * 15.999f);
+        l.cell = 8 + i; l.empty = true; l.body = ArmorMix(0, 0.38f - 0.38f * float(i * i) / 225.f);
+    }
+    // The cell: 128 frame px high, the crystal 92 of it
+    const float w = 102.9f * px, h = 128.f * py;
+    const float cx = x0 + 47 * px, cx0 = cx - w / 2, cy0 = y1 + 146 * py;
+    const int size = crystal::Size(), slot = size == 64 ? 0 : size == 128 ? 1 : 2;
+    static crystal::Look shown;
+    static int shownSize = 0;
+    static uint32_t shownCard = 0;
+    static float shownAt[4] = {};
+    const float at[4] = {x0, y0, x1, h};
+    if (!(shown == l) || shownSize != size || shownCard != card.serial || memcmp(at, shownAt, sizeof(at)) != 0) {
+        gfx::Image under, img;
+        under.width = under.height = 256;
+        under.px.resize(256 * 256);
+        for (int y = 0; y < 256; y++) {   // the card's own picture there, as the GPU stretches it (rows bottom-up)
+            const float v = (cy0 - (255.5f - y) / 256.f * h - y1) / (y0 - y1) * 256.f - 0.5f;
+            const int vi = int(floorf(v)), v0 = (std::min)(255, (std::max)(0, vi)), v1 = (std::min)(255, (std::max)(0, vi + 1));
+            const float vf = v - vi;
+            for (int x = 0; x < 256; x++) {
+                const float u = (cx0 + (x + 0.5f) / 256.f * w - x0) / (x1 - x0) * 256.f - 0.5f;
+                const int ui = int(floorf(u)), u0 = (std::min)(255, (std::max)(0, ui)), u1 = (std::min)(255, (std::max)(0, ui + 1));
+                const float uf = u - ui;
+                const uint32_t a = card.img.px[v0 * 256 + u0], b = card.img.px[v0 * 256 + u1], c = card.img.px[v1 * 256 + u0], d = card.img.px[v1 * 256 + u1];
+                uint32_t o = 0xFF000000u;
+                for (int sh = 0; sh < 24; sh += 8) {
+                    const float t = float(a >> sh & 255) * (1 - uf) + float(b >> sh & 255) * uf, e = float(c >> sh & 255) * (1 - uf) + float(d >> sh & 255) * uf;
+                    o |= uint32_t(t * (1 - vf) + e * vf + 0.5f) << sh;
+                }
+                under.px[y * 256 + x] = o;
+            }
+        }
+        crystal::Paint(l, under, size, &img);
+        void* obj = gfx::EngineTexture(kCrystalTex[slot]);
+        if (!obj) obj = gfx::CreateTexture(kCrystalTex[slot], uint32_t(size), uint32_t(size));
+        if (!obj || !gfx::Write(obj, img)) return;
+        shown = l; shownSize = size; shownCard = card.serial;
+        memcpy(shownAt, at, sizeof(at));
+    }
+    const float in = (std::max)(cx0, x0), u0 = (in - cx0) / w;   // (not over the card's frame)
+    overlay::TexQuadUV(in, cy0, cx0 + w, cy0 - h, kCrystalTex[slot], tint, u0, 1.f, 1.f, 0.f);
+    if (!g_armor && gone >= 4 && g_armorLeft > 0) {   // seconds until it is back
+        char n[8];
+        _snprintf_s(n, _TRUNCATE, "%d", (g_armorLeft + 59) / 60);
+        const float t = 5.f, tw = (strlen(n) * 6 - 1) * t * px, tx = cx - tw / 2, ty = cy0 - h / 2 + 3.5f * t * py;
+        for (const auto& o : {std::pair<float, float>{-2.f, 0.f}, {2.f, 0.f}, {0.f, 2.5f}, {0.f, -2.5f}}) selui::Text(tx + o.first * px, ty + o.second * py, n, t, 0xFF000000);
+        selui::Text(tx, ty, n, t, 0xFFFFFFFF);
+    }
+}
+void BossArmorArt(float x0, float y0, float x1, float y1, bool alive, uint32_t tint) {
+    const float px = 1.f / 772.f, py = 1.f / 540.f;
+    const bool hit = g_armor && g_armorHit && g_frame - g_armorHit < 8;
+    const uint32_t fc = !alive ? 0xFF505058 : hit ? 0xFFFFFFFF : g_armor ? ArmorMix(0xFFFFFF, 0.15f) : 0xFFB02828;
+    const float f = 5.f;
+    overlay::Quad(x0 - f * px, y0 + f * py, x1 + f * px, y0, fc); overlay::Quad(x0 - f * px, y1, x1 + f * px, y1 - f * py, fc);
+    overlay::Quad(x0 - f * px, y0, x0, y1, fc); overlay::Quad(x1, y0, x1 + f * px, y1, fc);
+    selui::BossMark(x1 - 14 * px, y0 - 0.056f, 3.2f);   // right edge, between the meter and the health number
+    if (!alive) return;
+    BossCrystal(x0, y0, x1, y1, hit, tint);
+    const char* w = g_armor ? "ARMOR" : "BROKEN";
+    const uint32_t wc = g_armor ? ArmorMix(0xFFFFFF, 0.55f) : (g_frame / 10) & 1 ? 0xFFFFE060 : 0xFFFF7050;
+    selui::Text(x0 + 10 * px, y1 + 30 * py, w, 3.f, 0xFF000000);
+    selui::Text(x0 + 8 * px, y1 + 32 * py, w, 3.f, wc);
+}
 void DrawPanelInner() {
     uintptr_t st = Read<uintptr_t>(game::kStatePtr);
     if (!st) return;
@@ -5172,14 +6140,19 @@ void DrawPanelInner() {
     { int alphaBlend = 0x32; overlay::RawState(1, &alphaBlend, 4); }
     shaderfx::SetClipBelow(kPanelTop);   // the fighter lighting stays above the panel (it is applied after it)
     overlay::SetZ(0.f);
+    if (glassfx::Count()) {   // the boss's broken armor flies over the fight, behind the panel
+        const float z = g_zoom > 1.001f ? g_zoom : 1.f;
+        glassfx::Draw({Read<float>(st + 0x6914), Read<float>(st + 0x6918), 1.f / (320.f * z), 1.f / (240.f * z), kGroundNdc + 95.f / (240.f * z)});
+    }
     overlay::Quad(-1.f, kPanelTop, 1.f, -1.f, 0xF0101018);         // panel background
     overlay::Quad(-1.f, kPanelTop, 1.f, kPanelTop - 0.012f, 0xFF606070);   // top rule
     const float px2ndcX = 1.f / 772.f, px2ndcY = 1.f / 540.f;     // frame pixels -> NDC (as simul's labels)
     // One card per fighter of this match (2..6: players 1..n, selgame::ClashFighters), spread over the width.
     // Cards in order: the fighting records (uneven Team Play has gaps, e.g. 1 vs 2 = records 0, 1, 3).
-    const bool teams = selgame::TeamPlay();
+    const bool boss = selgame::BossClash(), teams = selgame::TeamPlay();
     int order[6], cards = 0, team1 = 0;
-    if (teams) {   // team 1 (side 0: 1P 3P 5P) first, then team 2
+    if (boss) { for (int i : {0, 2, 3, 4, 5, selgame::kBossRec}) if (selgame::ClashSeat(i)) order[cards++] = i; team1 = cards - 1; }   // the challengers, then the boss far right
+    else if (teams) {   // team 1 (side 0: 1P 3P 5P) first, then team 2
         for (int s = 0; s < 2; s++)
             for (int k = 0; k < 3; k++)
                 if (selgame::ClashSeat(s + 2 * k)) { order[cards++] = s + 2 * k; if (s == 0) team1++; }
@@ -5189,16 +6162,23 @@ void DrawPanelInner() {
     if (!cards) return;
     // Cards keep about the 6-card shape (art isn't stretched): at most 0.42 wide, the row centred.
     // Team Play (TheSplitScreenGuy 2026-12-10): team 1 (1P, 3P, 5P) on the left, team 2 (2P, 4P, 6P) on the right, a gap between.
-    const float sep = teams ? 0.06f : 0.f;
-    const float cardW = (std::min)((2.f - sep) / cards, 0.42f), gap = 0.012f, left = -(cards * cardW + sep) / 2.f;
+    const float sep = teams || boss ? 0.06f : 0.f;
+    // Boss Clash (TheSplitScreenGuy 2026-12-30): the five a little smaller, the boss's card larger, far right.
+    const float bossW = boss ? 0.44f : 0.f;
+    const float cardW = boss ? (std::min)((2.f - sep - bossW) / team1, 0.38f) : (std::min)((2.f - sep) / cards, 0.42f), gap = 0.012f,
+                left = boss ? -(team1 * cardW + sep + bossW) / 2.f : -(cards * cardW + sep) / 2.f;
     for (int slot = 0; slot < cards; slot++) {
         const int pl = order[slot];
         uintptr_t r = Rec(st, pl);   // player pl owns record pl (side = pl & 1, pick slot = pl / 2)
         auto* b = reinterpret_cast<uint8_t*>(r);
         // Team Play: the card takes its team's colour - 1P's for team 1, 2P's for team 2 (TheSplitScreenGuy 2026-12-10)
         uint32_t col = selgame::TeamPlay() ? selgame::TeamColorArgb(pl & 1) : cursor::ColorArgbReal(pl);
-        float x0 = left + slot * cardW + (teams && slot >= team1 ? sep : 0.f) + gap, x1 = x0 + cardW - 2 * gap;
+        float x0 = left + slot * cardW + ((teams || boss) && slot >= team1 ? sep : 0.f) + gap;
+        const bool isBoss = boss && pl == selgame::kBossRec;
+        float x1 = x0 + (isBoss ? bossW : cardW) - 2 * gap;
         float y0 = kPanelTop - 0.04f, y1 = -1.f + 0.04f;
+        if (isBoss) { y0 += 0.018f; y1 -= 0.022f; }
+        else if (boss) { y0 -= 0.012f; y1 += 0.012f; }
         int hp = Read<uint16_t>(r + game::kCharHealth);
         // Card art: the hero's victory portrait, darkened from the top as health is lost.
         CardArt& ca = g_cardArt[pl];
@@ -5277,6 +6257,7 @@ void DrawPanelInner() {
             selui::Text(x, y, s, px, c);
         };
         shadowText(tx, ty, tag, 5.f, 0xFFFFFFFF);
+        if (isBoss) BossArmorArt(x0, y0, x1, y1, hp > 0, flash ? 0xFFFF3030 : 0xFFFFFFFF);
         int num, den;
         if (teams && RatioNow() && selgame::HealthRatio(pl & 1, &num, &den)) {   // Ratio: the smaller team's health is worth more
             const char* rt = num % den ? "X1.5" : num / den == 3 ? "X3" : "X2";
@@ -5521,6 +6502,8 @@ void Poll() {
         unsigned pi = 0, po = 0, pv = 0;
         if (sscanf_s(line, "poke %u %x %x", &pi, &po, &pv) == 3 && pi < 6 && po < 0x738) {   // poke <rec> <hex off> <hex byte>
             Poke(pi, po, pv);
+        } else if (sscanf_s(line, "big %u %u", &pi, &po) == 2 && pi < 6 && po <= 400) {   // tests: this fighter at that size (percent, 0 = off)
+            BigTest(int(pi), po ? float(po) / 100.f : 0.f);
         } else if (sscanf_s(line, "meter %u %u %u", &pi, &po, &pv) == 3 && pi < 6 && po <= 5) {
             // meter <hero 0-5> <level 0-5> <gauge 0-144>: that hero's own Hero Clash meter (panel tests)
             g_meter[pi].lv = static_cast<uint8_t>(po);
@@ -5542,7 +6525,9 @@ void Poll() {
             selui::SetWinStyle(pv != 0);
         } else if (sscanf_s(line, "panel %u", &pv) == 1) {
             g_panel = pv != 0;
-        } else if (sscanf_s(line, "ko %u", &pv) == 1 && pv < 6) {   // ko <record 0-5>: that fighter at 0 health (test)
+        } else if (strncmp(line, "armor", 5) == 0) {   // Boss Clash: break the boss's armor (test)
+        BreakArmor("test", 0);
+    } else if (sscanf_s(line, "ko %u", &pv) == 1 && pv < 6) {   // ko <record 0-5>: that fighter at 0 health (test)
             DebugKo(static_cast<int>(pv));
         } else if (sscanf_s(line, "win %u", &pv) == 1 && pv < 6) {   // win <record 0-5>: every other fighter K.O.'d (test)
             DebugWin(static_cast<int>(pv));
@@ -5646,7 +6631,13 @@ void TallyPoll() {
             ch[i] = Read<uint8_t>(clash::Rec(st, i) + 1);
             hp[i] = Read<uint16_t>(clash::Rec(st, i) + game::kCharHealth);
         }
-        if (selgame::HeroClash() && !selgame::TeamPlay()) {
+        if (selgame::BossClash()) {   // (time over: the bigger share of health, as clash::JudgeBoss)
+            in = (1u << selgame::ClashFighters()) - 1;
+            int five = 0;
+            for (int i = 0; i < 6; i++) if (i != selgame::kBossRec) five += hp[i];
+            const int a = hp[selgame::kBossRec] * 10, b = five * 10 / selgame::BossChallengers();
+            win = a == b ? 0 : a > b ? 1u << selgame::kBossRec : in & ~(1u << selgame::kBossRec);
+        } else if (selgame::HeroClash() && !selgame::TeamPlay()) {
             const int n = selgame::ClashFighters();
             int best = -1, bestScore = 0;
             bool tie = false;
@@ -5660,7 +6651,7 @@ void TallyPoll() {
         } else {
             int sum[2] = {};
             // (Ratio: health x the other team's size, as clash::JudgeRatio)
-            for (int r = 0; r < 6; r++) sum[r & 1] += hp[r] * (clash::RatioNow() ? selgame::VersusSize(vm, (r & 1) ^ 1) : 1);
+            for (int r = 0; r < 6; r++) sum[r & 1] += hp[r] * (clash::RatioNow() ? selgame::RatioSize((r & 1) ^ 1) : 1);
             for (int s = 0; s < 2; s++)
                 for (int k = 0; k < selgame::VersusSize(vm, s); k++) in |= 1u << (s + 2 * k);
             const int side = sum[0] == sum[1] ? -1 : sum[0] > sum[1] ? 0 : 1;
@@ -5956,7 +6947,7 @@ void OnStep() {
     // still running belongs to the old game â€” end it now (before the new game resets MvC2) and reset every
     // cell's select state, so nothing of it carries over (stale views, previews, remap, team size).
     {
-        static long seenLaunch = -1;
+        long& seenLaunch = g_seenLaunch;
         long launches = selgame::Launches();
         if (seenLaunch < 0) seenLaunch = launches;
         if (launches != seenLaunch || g_gameRestarted) {
@@ -5969,6 +6960,10 @@ void OnStep() {
                 if (!g_rematchCover) InterlockedExchange(&g_assistRestore, 0);
                 Log("final match: dropped (new game)");
             }
+            tourney::Stop();
+            simul::SetRoundHooks(nullptr, nullptr);
+            artrep::SetWinnerArt(nullptr);
+            for (int k = 0; k < 3; k++) simul::SetCellPlayers(k, 2 * k, 2 * k + 1);
             input::SetRemap(nullptr);
             for (int k = 0; k < vsel::kInstances; k++) { vsel::SetInstance(k); vsel::Update(false, LogLine); }
             SelectContext(-1);
@@ -5988,7 +6983,10 @@ void OnStep() {
     // each cell runs its own party select (picks per player = Fighters: 1 / 2 / 3) and later its own match.
     // Trigger: the normal party select has started (its team phase is set), still no picks entered.
     if (g_mode == Mode::Party && !Online() && CurrentMatchType() == kMatchSimultaneous && g_inputReady &&
-        !simul::Active() && !InMatch() && vsel::TeamPhase(0) != vsel::Phase::None && PickCount(0) == 0) {
+        !simul::Active() && !InMatch() && PickCount(0) == 0 &&
+        // (either team: with players on the right side only, the left CPU team's phase starts last and the split came after
+        // the right side had picked a whole team; Steam Deck, one player in 6P, 2026-12-29)
+        (vsel::TeamPhase(0) != vsel::Phase::None || vsel::TeamPhase(1) != vsel::Phase::None)) {
         int mode = selgame::VersusMode();
         int a = selgame::VersusSize(mode, 0), b = selgame::VersusSize(mode, 1);
         int pairs = a < b ? a : b;
@@ -5999,7 +6997,15 @@ void OnStep() {
     simul::SetSelectHooks(&SplitStep, &SelectContext, &SplitExtras);
         // Round flow: Single Hero plays a final match between the cells' winners; two matches with 2-3 heroes each that
         // end 1-1 play a deciding round (2026-12-24); three matches with 2-3 heroes: the majority wins.
-        simul::SetFollowUpHook(selgame::Fighters() == 0 || pairs == 2 ? &StartFollowUp : nullptr);
+        // Knockout tournament: each round is a split of its own (3, then 1, then 1 matches), no team result.
+        const bool tour = selgame::Tournament() && pairs == 3;
+        if (!tour) tourney::Stop();
+        else if (!tourney::TakeNext()) tourney::Start(selgame::Fighters() + 1, selgame::LosersBracket(), selgame::RoundRobin(), selgame::OneAtATime()), tourney::SetRepick(selgame::NewTeams());
+        if (tour) pairs = tourney::Cells();
+        for (int k = 0; k < 3; k++) simul::SetCellPlayers(k, tour ? tourney::Player(k, 0) : 2 * k, tour ? tourney::Player(k, 1) : 2 * k + 1);
+        simul::SetRoundHooks(tour ? &TourneyRoundOver : nullptr, tour ? &TourneyRoundGo : nullptr, tour ? &TourneyFightOver : nullptr);
+        simul::SetStaleHook([] { return LaunchPending(); });
+        simul::SetFollowUpHook(!tour && (selgame::Fighters() == 0 || pairs == 2) ? &StartFollowUp : nullptr);
         simul::SetWinScreenHook(&CellWinScreen);
         vsel::SetSizeOverride(selgame::Fighters() + 1);
         simul::SetCellTeamSize(selgame::Fighters() + 1);
@@ -6042,8 +7048,11 @@ void OnStep() {
         bool ended = simul::EndedByGameOver();
         if (ended && !endedWas) simEnd = true;
         endedWas = ended;
-        if (vsel::TeamPhase(0) != vsel::Phase::None && !g_followUp) simEnd = false;
+        if ((vsel::TeamPhase(0) != vsel::Phase::None || vsel::TeamPhase(1) != vsel::Phase::None) && !g_followUp) simEnd = false;
         selui::SetTeamWin(g_mode == Mode::Party && (g_followUp || simEnd));   // (Team Play: the results scoreboard names the team; this overlay leaked onto it)
+        int champSide = 0;
+        const int champ = simEnd && selgame::Tournament() ? tourney::Champion(&champSide) : -1;
+        selui::SetChampion(champ, champSide);
         selui::SetPlayerWin(g_mode == Mode::Party && !Online() && selgame::HeroClash() && !selgame::TeamPlay());
         selui::SetPanelBoost(simul::SelectSplit() ? 2.5f : 1.f);   // split cells: bigger skin panel
     }
@@ -6112,7 +7121,7 @@ void OnStep() {
         const bool now = clash::RatioNow();
         if (now != was) { was = now; Log("ratio: %s", now ? "on" : "off"); }
     }
-    if (clash::RatioNow()) {
+    if (clash::RatioNow() || clash::BossNow()) {
         clash::InstallRatio();
         if (!InMatch()) { memset(clash::g_ratioCarry, 0, sizeof(clash::g_ratioCarry)); clash::g_ratioLogged = 0; }
     }
@@ -6936,7 +7945,7 @@ DWORD WINAPI Watcher(LPVOID) {
                     }
                     InterlockedExchangePointer(reinterpret_cast<PVOID*>(slot), reinterpret_cast<PVOID>(&OnStep));
                     if (!InterlockedExchange(&g_installed, 1)) Log("installed on MvC2 step (machine %p)", m);
-                    else { Log("re-installed (game restarted)"); g_gameRestarted = true; }
+                    else { Log("re-installed (game restarted)"); skins::GameRestarted(); g_gameRestarted = true; }
                     static bool artDone = false;
                     if (!artDone) { artDone = true; InstallTexFill(); if (g_artLog) InstallArtLog(); }
                 }
@@ -7622,6 +8631,38 @@ void PartyFallGravity(float k) {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+// Tests (party.ini [debug] jumpTrace=1): each hero's time in the air and highest point, with the stage's gravity then.
+void JumpTrace(float k) {
+    static int on = -1;
+    if (on < 0) on = !input::IniPath().empty() && GetPrivateProfileIntW(L"debug", L"jumpTrace", 0, input::IniPath().c_str());
+    if (!on) return;
+    static ULONGLONG up[6]; static float top[6];
+    __try {
+        const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
+        for (int i = 0; st && i < 6; i++) {
+            const uintptr_t r = clash::Rec(st, i);
+            const float y = *reinterpret_cast<float*>(r + 0x54);
+            const bool air = *reinterpret_cast<uint8_t*>(r) && y > 0.5f;
+            if (air) { if (!up[i]) { up[i] = GetTickCount64(); top[i] = 0.f; } if (y > top[i]) top[i] = y; }
+            else if (up[i]) { Log("jump trace: hero %d in the air %u ms, top %.0f, gravity x %.2f", i, unsigned(GetTickCount64() - up[i]), top[i], k); up[i] = 0; }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+// A stage's own gravity (trigger effect "gravity"; TheSplitScreenGuy 2026-12-30: "set the gravity within a stage via a trigger"): every
+// frame, x k on the heroes in the air; 1 = as usual. Hero Clash and Boss Clash only, not in Arcade (like platforms).
+void PartyStageGravity(float k) {
+    JumpTrace(k);
+    static bool ons[4] = {};
+    bool& on = ons[clash::FallKey()];
+    const bool may = clash::g_ffa && selgame::HeroClash() && !ArcadeOn();
+    if (!may || std::fabs(k - 1.f) < 0.005f) {
+        if (on) { on = false; PartyFallGravity(0.f); }
+        return;
+    }
+    if (!on) Log("clash: the stage's gravity changes");
+    on = true;
+    PartyFallGravity(k);
 }
 // A breaking floor's fall, smooth (TheSplitScreenGuy 2026-12-17: "the fighters' sprites jitter when they fall"): in turbo MvC2
 // runs an extra fight step on some frames (5 steps per 4 frames at turbo 1; NOTES "Game speed"), so a falling hero

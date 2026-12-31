@@ -10,10 +10,11 @@ void SetLog(void (*log)(const char*));
 // team1 / team2 = slots per team (the Players setting), simul = Simultaneous (show the screens),
 // training = opened from Training (title only). clash = Hero Clash: six separate fighter seats (1P..6P,
 // no teams), LB / RB set how many fight (2..6, selgame::SetClashFighters), empty seats = CPU.
+// boss = Boss Clash (with clash): five seats on the left (1P 3P 4P 5P 6P), the boss's one on the right (2P); empty = CPU, the boss too.
 // arcade = Party Edition Arcade (TheSplitScreenGuy 2026-12-19): team2 = 0, Team 2 is the arcade's CPU team (nobody can sit
 // there); brawl = its Match is Team Brawl (subtitle only).
 void Open(int team1, int team2, bool simul, bool training, bool clash = false, bool teamPlay = false,
-          bool arcade = false, bool brawl = false);
+          bool arcade = false, bool brawl = false, bool boss = false);
 // Every frame while open: 0 = stay, 1 = P1 pressed Start (assignment applied), -1 = back to the settings.
 int  Update();
 void Close();

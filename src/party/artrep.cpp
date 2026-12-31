@@ -692,6 +692,24 @@ std::string BannerSignature() {
     return sig;
 }
 
+namespace {
+std::vector<uint32_t> g_winArt[3];
+bool g_winArtOn = false;
+void Pack4444(const std::vector<uint32_t>& rgba, std::vector<uint8_t>* data) {   // RGBA rows bottom-up -> the engine's twiddled 4-4-4-4
+    data->assign(256 * 256 * 2, 0);
+    for (uint32_t y = 0; y < 256; y++)
+        for (uint32_t x = 0; x < 256; x++) {
+            uint32_t c = rgba[size_t(y) * 256 + x];
+            uint16_t v = uint16_t(((c >> 28) << 12) | (((c >> 4) & 15) << 8) | (((c >> 12) & 15) << 4) | ((c >> 20) & 15));
+            memcpy(&(*data)[size_t(Twiddle(x, y)) * 2], &v, 2);
+        }
+}
+}  // namespace
+void SetWinnerArt(const std::vector<uint32_t>* art3) {
+    g_winArtOn = art3 && art3[0].size() == 256 * 256;
+    for (int k = 0; k < 3; k++) if (g_winArtOn) g_winArt[k] = art3[k]; else g_winArt[k].clear();
+}
+
 bool Replace(uint32_t id, uint32_t w, uint32_t h, uint32_t fmt, const uint8_t* src, std::vector<uint8_t>* data, uint32_t* outFmt) {
     if ((id == 0x810 || id == 0x811) && w == 256 && h == 256 && fmt == 0x101 && src && !g_dir.empty() && FromBannerStaging(id, src)) {
         LONG gen = g_gen;
@@ -704,6 +722,12 @@ bool Replace(uint32_t id, uint32_t w, uint32_t h, uint32_t fmt, const uint8_t* s
     if (kind < 0 || !src || g_dir.empty()) return false;
     LONG gen = g_gen;
     if (gen != g_haveGen) { g_imgs.clear(); g_haveGen = gen; }
+    if (kind == kWinner && g_winArtOn && g_winArt[id - 0x81D].size() == 256 * 256) {
+        Pack4444(g_winArt[id - 0x81D], data);
+        *outFmt = 0x100 | kPixFmt[kind];
+        Logf("artrep: tex 0x%03X (winner) <- the tournament champion's portrait", id);
+        return true;
+    }
     uintptr_t st = StatePtr();
     if (!st) return false;
     // Which fighter's art is this: compare with the originals of the six characters in the block.

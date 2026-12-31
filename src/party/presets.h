@@ -22,16 +22,24 @@ struct Pick {
 // Sizes 1..3 = one team's picks; 4..6 = a whole Hero Clash line-up (picks in seat order 1P, 2P, 3P ...,
 // key "6" for the full six; TheSplitScreenGuy 2026-11-25).
 constexpr int kMaxSize = 6;
+// Boss Clash (TheSplitScreenGuy 2026-12-30) has lists of its own, next to the sizes 1..6: kBossList (key "boss": the boss's character,
+// skin and settings) and kChalList + n (keys "c1".."c5": n challengers). A list id is a size 1..6 or one of these.
+constexpr int kBossVals = 9;   // = selgame::kBossSetN
+constexpr int kBossList = 7, kChalList = 7, kLists = 12;
+inline int ListSize(int list) { return list <= kMaxSize ? list : list == kBossList ? 1 : list - kChalList; }
 struct Preset {
     std::string name;
     int size = 1;
+    int list = 0;                        // its list id (0 = its size)
+    int boss[kBossVals] = {100, 150, 200, 0, 1, 0, 10, 10, 300};    // kBossList: selgame::BossSet
     Pick picks[kMaxSize];
 };
 
 void SetPath(const std::wstring& file);
 void SetLog(void (*log)(const char*));
-// Presets for a size (1..kMaxSize), in the file's order. Game thread; reloads when the file changed.
-const std::vector<Preset>& List(int size);
+// Presets of a list (a size 1..kMaxSize, kBossList, kChalList + n), in the file's order. Game thread; reloads when the file changed.
+const std::vector<Preset>& List(int list);
+bool Same(const Preset& a, const Preset& b);   // the same picks (and boss settings), whatever the name
 // Bumps on every reload (for draw caches).
 int Generation();
 // Appends a preset (its size list). Returns 1 = saved, 0 = an identical one exists, -1 = write failed.

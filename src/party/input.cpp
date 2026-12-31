@@ -1228,12 +1228,18 @@ void SaveAssignment() {   // party.ini [assign]: kb=0/1, n=count, k<i>=<key>, p<
     WritePrivateProfileStringW(L"assign", L"n", v, f);
 }
 
-void ApplyAssignment(const char (*keys)[48], const int* players, int n, bool kbP1) {
+void ApplyAssignment(const char (*keys)[48], const int* players, int n, bool kbP1, bool save) {   // save = false: this time only (a tournament's slots)
     std::vector<std::string> attached;
     AcquireSRWLockShared(&g_padsLock);
     for (const auto& p : g_pads) attached.push_back(p.key);
     ReleaseSRWLockShared(&g_padsLock);
     AcquireSRWLockExclusive(&g_assignLock);
+    // e184: a tournament's seats are for that time only. The usual ones wait here, so a controller that is off afterwards is saved
+    // with its own seat, not the tournament's.
+    static std::vector<AssignEntry> usual;
+    static bool haveUsual = false;
+    if (!save && !haveUsual) { usual = g_assign; haveUsual = true; }
+    if (save && haveUsual) { g_assign.swap(usual); usual.clear(); haveUsual = false; }
     // Keep pads the screen didn't list but that are remembered and unplugged now, unless their seat is
     // reused (an attached pad that isn't listed left with Select + Start: forgotten).
     std::vector<AssignEntry> next;
@@ -1248,7 +1254,7 @@ void ApplyAssignment(const char (*keys)[48], const int* players, int n, bool kbP
     g_assignOn = true;
     g_kbP1 = kbP1;
     g_seats.clear();   // F5 / F6 overrides are replaced by the screen
-    SaveAssignment();
+    if (save) SaveAssignment();
     ReleaseSRWLockExclusive(&g_assignLock);
     g_assignDirty = true;
     std::string s = "controllers screen:";
@@ -1264,6 +1270,13 @@ bool AssignmentSaved() {
     return on;
 }
 
+std::vector<std::pair<std::string, int>> SavedSeats() {
+    std::vector<std::pair<std::string, int>> r;
+    AcquireSRWLockShared(&g_assignLock);
+    if (g_assignOn) for (const auto& e : g_assign) r.push_back({e.key, e.player});
+    ReleaseSRWLockShared(&g_assignLock);
+    return r;
+}
 bool SavedSeat(const char* key, int* player) {
     AcquireSRWLockShared(&g_assignLock);
     bool ok = g_assignOn && LookupSeat(key, player);

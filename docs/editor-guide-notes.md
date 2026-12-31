@@ -961,3 +961,6 @@ View bar > Fireball: drag it over the preview to see special-move light. A dark 
 - Versus / Training Settings, last row, only for 1 vs 2, 1 vs 3, 2 vs 3 with Match = Tag Team or Team Play: **Off** (default) or **Auto**.
 - Auto: the smaller team's health is worth more: 1 vs 3 x3, 1 vs 2 x2, 2 vs 3 x1.5. The bar goes down more slowly; a HEALTH x3 tag shows under it (Team Play: X3 on the cards).
 - Time over compares health with the ratio counted in.
+
+## Presets page: Boss Clash (2026-12-30)
+- Two more list buttons: "Boss Clash - Boss" (one hero with skin, size, damage, meter gain, blocking) and "Boss Clash - Challengers" with a number (1 to 5). Copy to... and Export... work for both.

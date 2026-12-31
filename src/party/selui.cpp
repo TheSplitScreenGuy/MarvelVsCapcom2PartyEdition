@@ -13,6 +13,7 @@
 #include "cursor.h"
 #include "gfx.h"
 #include "overlay.h"
+#include "cardart.h"
 #include "sprcap.h"
 #include "sprdata.h"
 #include "vsel.h"
@@ -366,6 +367,8 @@ void ScanRings() {
         // A smaller team whose hidden cursor is on a filler (also once the team is done: the game's own
         // standing preview / cursor would show the last pick, a filler): all of the real cursor stays hidden.
         if (CursorOnFiller(s)) busy[s] = managed[s] = true;
+        if (vsel::SpeedMenuHidden(s)) busy[s] = true;
+        if (vsel::SpeedMenuOpen(s)) busy[s] = false;   // the game speed menu ("Free Select") is always shown
     }
     for (int s = 0; s < 2; s++)   // (only while the other team is choosing: the party previews are drawn then)
         g_idleSide[s] = !managed[s] && managed[s ^ 1] && vsel::InSelect() && vsel::TeamPhase(s) == vsel::Phase::None;
@@ -457,7 +460,7 @@ void ScanRingsInner(const bool* busy, const bool* managed) {
             }
             else if ((kind == 0x2000 || kind == 0x2001) && model && (h[3] & 0xFFFF) >= 0x816 &&
                      (h[3] & 0xFFFF) <= 0x81A && std::fabs(model[12]) > 1.f &&
-                     (vsel::AutoTurn(model[12] < 0 ? 0 : 1) || CursorOnFiller(model[12] < 0 ? 0 : 1)) &&
+                     (vsel::AutoTurn(model[12] < 0 ? 0 : 1) || CursorOnFiller(model[12] < 0 ? 0 : 1) || vsel::SpeedMenuHidden(model[12] < 0 ? 0 : 1)) && !vsel::SpeedMenuOpen(model[12] < 0 ? 0 : 1) &&
                      !((h[3] & 0xFFFF) == 0x819 && kind == 0x2000) &&
                      h[2] > 0 && size % h[2] == 0) {
                 // A pick the mod confirms itself, or a filler's menu (incl. its close animation when the
@@ -858,6 +861,8 @@ void DrawPreviews(const vsel::View* views) {
             int cx = st ? *reinterpret_cast<uint8_t*>(st + game::kCursorX + side) : -1;
             int cy = st ? *reinterpret_cast<uint8_t*>(st + game::kCursorY + side) : -1;
             int ch = cx >= 0 && cy >= 0 && cx < game::kGridW && cy < game::kGridH ? game::kGrid[cy][cx] : -1;
+            if (selgame::BossClash() && side == selgame::kBossRec % 2)   // the boss's mark stands over it from the start (Draw)
+                g_headOk[selgame::kBossRec] = Project(pv, pv.model, 0.f, -107.5f + kHeadUnits, &g_headX[selgame::kBossRec], &g_headY[selgame::kBossRec]);
             const AnimCache* ac = ch >= 0 ? IdleOf(side, ch) : nullptr;
             if (ac) {
                 int t = int((g_frame + side * 17) % ac->total), frame = ac->steps.back().frame;
@@ -1118,6 +1123,47 @@ uint32_t Darken(uint32_t argb, float f) {
     return (argb & 0xFF000000u) | ch(16) | ch(8) | ch(0);
 }
 
+// Boss Clash (TheSplitScreenGuy 2026-12-30: "some kind of distinguishing mark on the character that is chosen to be the boss"): a gold
+// crown and BOSS on a red plate. x = middle, y = the plate's top (NDC), px = font pixel; the crown stands on the plate.
+void DrawBossMark(float x, float y, float px) {
+    const float w = cardart::Width("BOSS", px) + NdcW(5 * px), h = NdcH(12 * px), x0 = x - w / 2, o = NdcW(px), ov = NdcH(px);
+    const float cw = NdcW(11 * px), ch = NdcH(9 * px), by = y + ov * 0.5f, band = ch * 0.3f;
+    for (int pass = 0; pass < 2; pass++) {   // the crown: a black copy a little larger, then gold
+        const float e = pass ? 0.f : o, ev = pass ? 0.f : ov;
+        const uint32_t c = pass ? cardart::kGold : 0xFF000000;
+        overlay::Quad(x - cw - e, by + band + ev, x + cw + e, by - ev, c);
+        for (int k = -1; k <= 1; k++) {
+            const float m = x + k * cw * 0.72f, hw = cw * 0.40f, tip = by + ch * (k ? 0.88f : 1.1f), tx = m + k * cw * 0.26f;
+            const float t[8] = {m - hw - e, by + band, tx, tip + ev * 2.2f, tx, tip + ev * 2.2f, m + hw + e, by + band};
+            overlay::Quad4(t, c);
+        }
+    }
+    overlay::Quad(x0 - o, y + ov, x0 + w + o, y - h - ov, 0xFF000000);
+    overlay::QuadV(x0, y, x0 + w, y - h, 0xFFF03040, 0xFF8C0818);
+    overlay::Quad(x0, y - h + ov, x0 + w, y - h, cardart::kGold);
+    cardart::Plain(x0 + NdcW(2.5f * px), y - NdcH(2.5f * px), "BOSS", px, 0xFFFFFFFF);
+}
+// The same mark upright (the fight card: TheSplitScreenGuy 2026-12-30, the wide one covered the face): the crown on a narrow plate, the
+// letters under each other. xr = right edge, y = the crown's top.
+void BossMarkUpright(float xr, float y, float px) {
+    const float w = NdcW(9 * px), h = NdcH(35 * px), x0 = xr - w, xm = xr - w / 2, o = NdcW(px * 0.8f), ov = NdcH(px * 0.8f);
+    const float cw = NdcW(6.5f * px), ch = NdcH(7 * px), by = y - ch * 1.1f, band = ch * 0.3f, top = by;
+    for (int pass = 0; pass < 2; pass++) {
+        const float e = pass ? 0.f : o, ev = pass ? 0.f : ov;
+        const uint32_t c = pass ? cardart::kGold : 0xFF000000;
+        overlay::Quad(xm - cw - e, by + band + ev, xm + cw + e, by - ev, c);
+        for (int k = -1; k <= 1; k++) {
+            const float m = xm + k * cw * 0.72f, hw = cw * 0.40f, tip = by + ch * (k ? 0.88f : 1.1f), tx = m + k * cw * 0.26f;
+            const float t[8] = {m - hw - e, by + band, tx, tip + ev * 2.f, tx, tip + ev * 2.f, m + hw + e, by + band};
+            overlay::Quad4(t, c);
+        }
+    }
+    overlay::Quad(x0 - o, top, xr + o, top - h - ov, 0xFF000000);
+    overlay::QuadV(x0, top - ov, xr, top - h, 0xFFF03040, 0xFF8C0818);
+    overlay::Quad(x0, top - h + ov, xr, top - h, cardart::kGold);
+    const char* s[4] = {"B", "O", "S", "S"};
+    for (int i = 0; i < 4; i++) cardart::Plain(x0 + NdcW(2 * px), top - NdcH((2.2f + i * 8.f) * px), s[i], px, 0xFFFFFFFF);
+}
 void DrawCursor(int player, const vsel::View& v) {
     float cx, cy;
     CellCentre(v.x, v.y, &cx, &cy);
@@ -1166,6 +1212,8 @@ void DrawCursor(int player, const vsel::View& v) {
     float tx = (player % 2 ? 46.f - tw : -46.f), ty = -50.f + slot * 24.f;   // stacked by slot
     Rect(cx, cy, tx - 3, ty - 3, tx + tw + 3, ty + th + 3, locked ? col : 0xF0101010);
     Text(cx, cy, tx, ty, tag, s, locked ? 0xFF000000 : col);
+
+    if (selgame::BossClash() && player == selgame::kBossRec) DrawBossMark(cx, cy + NdcH(rad + 22.f), 3.f);
 
     // Compact alpha/beta/gamma menu below the cell (on standby: the game's own menu is used now);
     // "OK" when the character is locked, the assist letter once it's chosen.
@@ -1505,9 +1553,33 @@ constexpr float kHexSoloVs3[2][2] = {{-110.f, 160.f}, {110.f, 180.f}};   // one 
 constexpr float kHexDuo[2][2][2] = {{{-130.f, 230.f}, {-95.f, 118.f}},    // two fighters: a diagonal pair
                                     {{95.f, 222.f}, {130.f, 110.f}}};      // centred on the VERSUS letters
 
+// Boss Clash (TheSplitScreenGuy 2026-12-30: "one big hexagon on the right for the boss, and then the other up to 5 ... interlock the
+// hexagons to make them more bunched up"): the challengers in a honeycomb, by count, 1P first. The game's own hexagons touch at 89.5
+// across / 51.5 up, times the scale.
+constexpr float kHexBoss[3] = {103.f, 165.f, 1.72f};
+constexpr float kCombScale[5] = {1.4f, 1.15f, 1.f, 0.95f, 0.95f}, kCombMid[2] = {-108.f, 165.f};
+constexpr float kComb[5][5][2] = {   // columns, half rows from the middle
+    {{0, 0}},
+    {{-0.3f, 1}, {-0.3f, -1}},   // (above and below the word VERSUS, as the inner column of the bigger ones)
+    {{-0.5f, 0}, {0.5f, 1}, {0.5f, -1}},
+    {{-0.5f, 2}, {0.5f, 1}, {-0.5f, 0}, {0.5f, -1}},
+    {{-0.5f, 2}, {0.5f, 1}, {-0.5f, 0}, {0.5f, -1}, {-0.5f, -2}},   // (nobody in the middle of the screen: the word VERSUS lands there)
+};
+bool BossHexSpot(int side, int pick, float* x, float* y, float* scale) {   // false = no fighter there
+    const int rec = side + pick * 2, n = selgame::BossChallengers();
+    if (!selgame::ClashSeat(rec)) return false;
+    if (rec == selgame::kBossRec) { *x = kHexBoss[0]; *y = kHexBoss[1]; *scale = kHexBoss[2]; return true; }
+    const int k = rec ? rec - 1 : 0;
+    *scale = kCombScale[n - 1];
+    *x = kCombMid[0] + kComb[n - 1][k][0] * 89.5f * *scale;
+    *y = kCombMid[1] + kComb[n - 1][k][1] * 51.5f * *scale;
+    return true;
+}
+
 void FixVersusHexes() {
     int size[2] = {vsel::TeamSize(0), vsel::TeamSize(1)};
-    if (size[0] >= 3 && size[1] >= 3) return;
+    const bool boss = selgame::BossClash();
+    if (size[0] >= 3 && size[1] >= 3 && !boss) return;
     if (vsel::TeamPhase(0) != vsel::Phase::None || vsel::TeamPhase(1) != vsel::Phase::None) return;
     uintptr_t app = *reinterpret_cast<uintptr_t*>(game::kAppPtr);
     if (!app) return;
@@ -1546,7 +1618,14 @@ void FixVersusHexes() {
                         std::fabs(d[14] - hexT[k][2]) < 0.5f) slot = k;
                 if (slot >= 0) {
                     int side = slot / 3, pick = slot % 3;
-                    if (pick >= size[side]) hide = true;
+                    float bx, by, bs;
+                    if (boss) {
+                        if (BossHexSpot(side, pick, &bx, &by, &bs)) {
+                            for (int k = 0; k < 12; k++) if (k % 4 != 3) d[k] *= bs;
+                            d[12] += bx - kHexHome[side][pick][0];
+                            d[13] += by - kHexHome[side][pick][1];
+                        } else hide = true;
+                    } else if (pick >= size[side]) hide = true;
                     else if (size[side] == 1) {
                         // Facing three: lower on its own side, clear of the other team's top hexagon.
                         const float* to = size[side ^ 1] == 3 ? kHexSoloVs3[side] : kHexSolo[side];
@@ -1592,6 +1671,7 @@ int WinnerSize() {
 // Simultaneous game end (party sets it): the "1P WIN" / "2P WIN" logo (3D letters, tex 0x811 strips, only
 // on this screen with the three portraits) is folded away and "TEAM n / WINS" drawn in its place.
 bool g_teamWin = false;
+int g_champ = -1, g_champSide = 0;   // knockout tournament: the winner is this player
 int WinningSide() {
     __try {
         uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
@@ -1693,7 +1773,7 @@ void StyledText(float cx, float cy, float ox, float oy, const char* s, float px,
     for (int a = 0; a < 9; a++) if (a != 4) pass(e * float(a % 3 - 1), e * float(a / 3 - 1), 0, edge);   // dark outline, 8 ways
     pass(0.f, 0.f, 1, 0);                                                                     // the face
 }
-void DrawStyledWin(const char* left, uint32_t col, bool keepWin) {
+void DrawStyledWin(const char* left, uint32_t col, bool keepWin, const char* right = "WINS") {
     RestoreEndState();
     overlay::SetZ(0.0f);
     const uint32_t top = 0xFFFFFFFF, edge = 0xFF06102E, depth = 0xFF14306A;
@@ -1704,12 +1784,15 @@ void DrawStyledWin(const char* left, uint32_t col, bool keepWin) {
     }
     // both words ours, on one line where the game's logo was (NDC -0.32 .. 0.92, top 0.80), "nP" in the player's colour, "WINS"
     // in the game's light blue; smaller when long ("TEAM 2 WINS")
-    const char* right = "WINS";
     const float chars = float(strlen(left) + strlen(right)) + 1.f;
     const float px = (std::min)(23.f, 1.24f * 772.f / (chars * 6.f));
     const float top0 = 0.80f - NdcH((23.f - px) * 3.5f);   // (centred on the big size's middle)
-    StyledText(-0.32f, top0, 0.f, 0.f, left, px, top, col, edge, depth);
-    StyledText(-0.32f, top0, (float(strlen(left)) + 1.f) * 6.f * px, 0.f, right, px, top, 0xFF40C8FF, edge, depth);
+    // (TheSplitScreenGuy 2026-12-29: "that win screen as well" - the family of the tournament's graphics: the words stand on a
+    // dark slanted banner with a gold line and a "WINNER" label (cardart.h); a black edge, the extrusion in the player's own
+    // colour darkened, "WINS" in gold. Before: no banner, a dark blue edge and extrusion, "WINS" in the game's light blue.)
+    cardart::WinBanner(-0.38f, 1.08f, 0.87f, 0.43f, "WINNER");
+    StyledText(-0.32f, top0, 0.f, 0.f, left, px, top, col, 0xFF000000, cardart::Dark(col, 0.35f));
+    StyledText(-0.32f, top0, (float(strlen(left)) + 1.f) * 6.f * px, 0.f, right, px, top, cardart::kGold, 0xFF000000, 0xFF6A3C00);
 }
 
 // Hero Clash results table (TheSplitScreenGuy 2026-12-20: "placings + stats") under "nP WINS": every fighter's place, life left
@@ -1742,7 +1825,7 @@ void DrawClashResults() {
     if (n < 2) return;
     g_clashTableAt = GetTickCount();
     std::sort(rows, rows + n, [](const Row& a, const Row& b) { return a.place != b.place ? a.place < b.place : a.rec < b.rec; });
-    const bool lives = selgame::ClashLives() > 1;
+    const bool lives = selgame::ClashLives() > 1, boss = selgame::BossClash();
     const float px = 4.5f, rowH = 7.f * px + 12.f;   // (pixel units of the 772 x 540 frame)
     // (2026-12-26, user: the small character picture of regular matches' life bars next to the player number, and a K.O. count)
     const float x0 = lives ? -0.055f : 0.02f, y0 = 0.20f;            // top-left, NDC
@@ -1750,15 +1833,16 @@ void DrawClashResults() {
     const float wPx = lives ? 782.f : 674.f, icon = rowH - 5.f;
     Rect(x0, y0, -10.f, -10.f, wPx + 10.f, rowH * float(n + 1) + 2.f, 0xB0100828);
     static const char* kHead[6] = {"PLACE", "PLAYER", "K.O.S", "LIFE LEFT", "DMG TAKEN", "LIVES"};
-    for (int c = 0; c < (lives ? 6 : 5); c++) Text(x0, y0, cx[c], 0.f, kHead[c], 3.f, 0xFFB0A8D0);
+    for (int c = 0; c < (lives ? 6 : 5); c++) Text(x0, y0, cx[c], 0.f, boss && !c ? "SIDE" : kHead[c], 3.f, 0xFFB0A8D0);
     for (int i = 0; i < n; i++) {
         const Row& w = rows[i];
         const float oy = rowH * float(i + 1);
         static const char* kSuf[7] = {"", "ST", "ND", "RD", "TH", "TH", "TH"};
         char b[64];
-        _snprintf_s(b, _TRUNCATE, "%d%s", w.place, kSuf[w.place < 7 ? w.place : 6]);
+        if (boss) strcpy_s(b, w.rec == selgame::kBossRec ? "BOSS" : "HERO");
+        else _snprintf_s(b, _TRUNCATE, "%d%s", w.place, kSuf[w.place < 7 ? w.place : 6]);
         const uint32_t pc = w.place == 1 ? 0xFFFFD040 : 0xFFFFFFFF;
-        Text(x0, y0, 0.f, oy, b, px, pc);
+        Text(x0, y0, 0.f, boss ? oy + 2.f : oy, b, boss ? 3.8f : px, pc);
         _snprintf_s(b, _TRUNCATE, "%dP", w.rec + 1);
         const uint32_t own = cursor::ColorArgbReal(w.rec) | 0xFF000000;
         Text(x0, y0, cx[1] + icon + 8.f, oy, b, px, own);
@@ -1870,8 +1954,12 @@ void FixWinnerScreen() {
         }
         if (mask != 7) return;   // not the winner screen
         int keep = fullTeams ? 3 : g_arcTeam ? g_arcTeam : WinnerSize();
-        int teamSide = g_teamWin ? WinningSide() : -1;
-        int winRec = g_playerWin ? WinningRecord() : -1;   // Hero Clash: only the winner's portrait
+        // Boss Clash: the boss alone ("BOSS WINS"), or the three heroes the game shows for the five ("HEROES WIN").
+        const bool boss = g_playerWin && selgame::BossClash();
+        bool bossWon = false;
+        if (boss) { int pl = 0, a, b, c; bossWon = ClashResult(selgame::kBossRec, &pl, &a, &b, &c) && pl == 1; }
+        int teamSide = boss ? (bossWon ? -1 : 0) : !g_teamWin ? -1 : g_champ >= 0 ? g_champSide : WinningSide();
+        int winRec = boss ? (bossWon ? selgame::kBossRec : -1) : g_playerWin ? WinningRecord() : -1;   // Hero Clash: only the winner's portrait
         // Hero Clash (TheSplitScreenGuy 2026-11-25): the winner always stands in the first fighter's spot, whatever their
         // place in the team - its portrait takes pick 0's matrix (live, so the slide-in follows that spot).
         if (winRec >= 0 && winRec / 2 != 0 && modelOf[0] && modelOf[winRec / 2] && modelOf[0] != modelOf[winRec / 2])
@@ -1947,12 +2035,16 @@ void FixWinnerScreen() {
         }
         if (logo && g_winStyle && (winRec >= 0 || teamSide >= 0)) {
             char l[16];
-            if (winRec >= 0) _snprintf_s(l, _TRUNCATE, "%dP", winRec + 1); else _snprintf_s(l, _TRUNCATE, "TEAM %d", teamSide + 1);
-            const uint32_t col = winRec >= 0 ? (cursor::ColorArgbReal(winRec) | 0xFF000000) : teamSide == 0 ? 0xFF40E0FF : 0xFFFFD040;
-            DrawStyledWin(l, col, styled);
-            if (winRec >= 0) DrawClashResults();
+            if (boss) strcpy_s(l, bossWon ? "BOSS" : "HEROES");
+            else if (winRec >= 0) _snprintf_s(l, _TRUNCATE, "%dP", winRec + 1);
+            else if (g_champ >= 0) _snprintf_s(l, _TRUNCATE, "%dP", g_champ + 1);
+            else _snprintf_s(l, _TRUNCATE, "TEAM %d", teamSide + 1);
+            const uint32_t col = boss ? (bossWon ? 0xFFFF4048 : 0xFF58C8FF) : winRec >= 0 ? (cursor::ColorArgbReal(winRec) | 0xFF000000) : g_champ >= 0 ? (cursor::ColorArgbReal(g_champ) | 0xFF000000) : teamSide == 0 ? 0xFF40E0FF : 0xFFFFD040;
+            DrawStyledWin(l, col, styled, boss && !bossWon ? "WIN" : "WINS");
+            if (winRec >= 0 || boss) DrawClashResults();
         }
         else if (logo && winRec >= 0) { DrawPlayerWin(winRec); DrawClashResults(); }
+        else if (logo && g_champ >= 0) DrawPlayerWin(g_champ);
         else if (logo) DrawTeamWin(teamSide);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -2141,7 +2233,9 @@ const char* const* GlyphRows(char c) {
     return g ? g->r : nullptr;
 }
 
+void BossMark(float xr, float y, float px) { BossMarkUpright(xr, y, px); }
 void SetTeamWin(bool on) { g_teamWin = on; }
+void SetChampion(int player, int side) { g_champ = player; g_champSide = side & 1; }
 void SetPlayerWin(bool on) { g_playerWin = on; }
 void SetVanillaWin(bool on) { g_vanillaWin = on; }
 void SetWinStyle(bool on) { g_winStyle = on; }
@@ -2774,6 +2868,18 @@ void Draw() {
     // placed from it, stood in the corners from the first frame (TheSplitScreenGuy 2026-11-20). In a first select the
     // game shows them as the sphere lands, which is when this lets them in.
     if (anyActive && g_settle.settled) DrawPreviews(views);
+    if (selgame::BossClash() && g_settle.settled && g_headOk[selgame::kBossRec]) {   // over the boss's character; at its feet while the skin list is up
+        const bool list = vsel::TeamPhase(selgame::kBossRec % 2) == vsel::Phase::Colors;
+        if (g_idleSide[selgame::kBossRec % 2]) {   // nobody steers the boss yet: also on the game's own 2P cursor
+            const uintptr_t st = *reinterpret_cast<uintptr_t*>(game::kStatePtr);
+            const int gx = st ? *reinterpret_cast<uint8_t*>(st + game::kCursorX + selgame::kBossRec % 2) : 255, gy = st ? *reinterpret_cast<uint8_t*>(st + game::kCursorY + selgame::kBossRec % 2) : 255;
+            float nx, ny;
+            if (gx < game::kGridW && gy < game::kGridH) { CellCentre(gx, gy, &nx, &ny); DrawBossMark(nx, ny + NdcH(70.f), 3.f); }
+        }
+        RestoreEndState();
+        overlay::SetZ(0.0f);
+        DrawBossMark(g_headX[selgame::kBossRec], list ? -0.82f : g_headY[selgame::kBossRec] + 0.02f, 5.f);
+    }
     // Simultaneous cells 2 / 3 waiting for cell 1's stage: their plate goes under the skin panels.
     if (g_settle.settled) {
         RestoreEndState();

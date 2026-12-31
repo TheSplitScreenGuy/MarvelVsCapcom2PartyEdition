@@ -65,6 +65,7 @@ struct Team {
     float slide = 0.f;
     bool loaded = false;     // picks loaded from a preset: assist turns / colours are entered by the mod
     int saveMsg = 0, saveTimer = 0;
+    bool speedWait = false;  // ready, but the other team's game speed menu comes first
 };
 
 // Feeder state (drives one side's real cursor; see Feed below).
@@ -76,6 +77,7 @@ struct Feeder {
     int pick = -1, player = -1;
     uint32_t dir = 0;   // direction held during AdjustWait
     bool holdWanted = false;   // last pick: confirm pressed (before the menu was ready); hold once it is
+    int rounds = 0;   // how often the target was given up and tried anew
 };
 
 // All select state, one per Simultaneous match (SetInstance); the usual names below refer to the current
@@ -120,11 +122,20 @@ struct VState {
         bool dr = false;         // Danger Room screens (DrUpdate)
         int drPage = 0, drSub = -1, drSel = 0, drMainSel[2] = {0, 0};
     } music;
+    struct {   // Boss Clash: the boss screen (BossUpdate; before the stage selector)
+        bool open = false, chosen = false, list = false;
+        int sel = 0, lsel = 0, frames = 0, mover = -1;
+        uint32_t prev[6] = {};
+        int hold[6] = {};
+        const char* msg = nullptr;
+        int msgTo = 0;
+    } boss;
     int allMsg = 0, allTimer = 0;   // Hero Clash whole line-up save (RB): 1 saved, 2 already saved, 3 failed
     // Nobody had a controller when this select started (an all-CPU game / a Simultaneous cell nobody plays):
     // CPU picks, stage and music go by themselves. Decided once, so a pad dropping out for a moment mid-select
     // doesn't hand the select to the CPU.
     bool nobody = false;
+    bool speedDone = false;   // "Free Select": this select's game speed menu has been answered
     int forceStage = -1;       // stage id written into S+0x6D04 until the match loader ran (-1 = none)
     uint32_t forceSince = 0;   // GetTickCount when forcing started (safety timeout)
     // Live hero-card portraits (LiveCards): per record, the character last copied into its card by the mod
@@ -141,7 +152,7 @@ int g_presetSize[2] = {1, 1};
 PresetPick g_presetPick[2][3] = {};
 // Simultaneous rematch: each cell's last picks (kept) and the ones the next split enters again (ReplaySplit).
 struct SplitPicks { bool ok = false; int size = 0; PresetPick pick[2][3] = {}; int assist[2][3] = {}; int speed = -1; };
-SplitPicks g_splitLast[kInstances], g_splitNext[kInstances];
+SplitPicks g_splitLast[kInstances], g_splitNext[kInstances], g_splitRound[kInstances];   // (g_splitRound: a tournament's round 1)
 bool g_partyActive = false;   // SetPartyActive
 int g_stageMem[2] = {0, -1};   // stage selector index remembered for Versus / Training (-1 = the Training stage, -2 = a custom stage under MVC2)
 int g_lastStage = -1;          // stage id of the last party match that had a chosen stage (same-characters rematch)
@@ -425,7 +436,7 @@ void AssignPickers(int side) {
     }
     int first = -1;
     for (int s = 0; s < 3; s++) if (input::Connected(Owner(side, s))) { first = Owner(side, s); break; }
-    if (first < 0 && (g_team[side ^ 1].phase == Phase::Done || g_lineupBoth))
+    if (first < 0 && ((g_team[side ^ 1].phase == Phase::Done && !SpeedPending(side ^ 1)) || g_lineupBoth))
         for (int s = 0; s < 3; s++) if (input::Connected(Owner(side ^ 1, s))) { first = Owner(side ^ 1, s); break; }
     for (int s = 0; s < 3; s++) {
         VCursor& v = g_v[Owner(side, s)];
@@ -507,7 +518,13 @@ int Lead(int side) {
 }
 
 // The panel can open while the team is still choosing characters (preset selects never).
+int ChalList() { return presets::kChalList + selgame::BossChallengers(); }
+bool ChalRec(int rec) { return rec != selgame::kBossRec && selgame::ClashSeat(rec); }   // a challenger's record (Boss Clash)
 bool PanelAllowed(int side) {
+    if (selgame::BossClash() && side == 0 && selgame::BossChallengers() > 2) {   // (some challengers sit on the boss's side: not once that side is past its characters)
+        const Phase o = g_team[1].phase;
+        if (o != Phase::None && o != Phase::Chars) return false;
+    }
     return !g_s->preset && g_team[side].phase == Phase::Chars && Lead(side) >= 0;
 }
 
@@ -561,6 +578,7 @@ bool WholeAllowed(int side) {
 }
 int Tabs(int side, int out[3]) {
     int n = 0;
+    if (g_partyActive && selgame::BossClash()) { out[0] = side == selgame::kBossRec % 2 ? 1 : selgame::BossChallengers(); return 1; }   // one list each: PanelList
     if (g_partyActive && selgame::HeroClash()) {
         if (g_size[side] > 1) out[n++] = 1;
         out[n++] = g_size[side];
@@ -583,6 +601,12 @@ int TabSize(int side) {
     if (i < 0) for (int k = 0; k < n; k++) if (t[k] == g_size[side]) i = k;
     if (i < 0 || i >= n) i = (std::min)((std::max)(i, 0), n - 1);
     return t[i];
+}
+// The list the side's panel shows. Boss Clash (TheSplitScreenGuy 2026-12-30): the boss player only sees the boss presets, the challengers the
+// ones for as many challengers as the Controllers screen has.
+int PanelList(int side) {
+    if (!g_partyActive || !selgame::BossClash()) return TabSize(side);
+    return side == selgame::kBossRec % 2 ? presets::kBossList : ChalList();
 }
 void ApplyPick(VCursor& v, const presets::Pick& q, const char* what, int owner) {
     int x = 0, y = 0;
@@ -619,6 +643,58 @@ bool LoadWhole(int side, const presets::Preset& pr) {
     if (otherEmpty && !SplitSelect()) { g_lineupBoth = true; Logf("presets: line-up for an empty team %d: both teams pick at once", (side ^ 1) + 1); }
     return true;
 }
+// ---- Boss Clash presets ----
+presets::Pick PickOf(const VCursor& v) {
+    presets::Pick q;
+    q.ch = v.lockId;
+    q.assist = v.lockAssist % 3;
+    q.color = skins::BaseSet(v.lockId, v.colorSet);
+    if (v.colorSet >= skins::kBuiltIn)
+        if (const skins::Palette* p = skins::Get(v.lockId, v.colorSet - skins::kBuiltIn)) q.skin = p->name;
+    return q;
+}
+bool LoadBossClash(int side, const presets::Preset& pr) {   // at the select: the boss, or every challenger
+    int x, y;
+    for (int k = 0; k < pr.size; k++) if (!CellOf(pr.picks[k].ch, &x, &y)) return false;
+    if (side == selgame::kBossRec % 2) {
+        if (pr.list != presets::kBossList) return false;
+        ApplyPick(g_v[selgame::kBossRec], pr.picks[0], "boss", selgame::kBossRec);
+        for (int r = 0; r < selgame::kBossSetN; r++) selgame::SetBossSet(r, pr.boss[r]);
+        return true;
+    }
+    if (pr.list != ChalList()) return false;
+    int k = 0;
+    for (int r = 0; r < 6 && k < pr.size; r++) if (ChalRec(r)) ApplyPick(g_v[r], pr.picks[k++], "challengers", r);
+    bool otherEmpty = true;
+    for (int s = 0; s < 3; s++) if (input::Connected(Owner(side ^ 1, s))) otherEmpty = false;
+    if (otherEmpty && pr.size > 2) g_lineupBoth = true;
+    return true;
+}
+presets::Preset BossNowPreset() {
+    presets::Preset pr;
+    pr.size = 1; pr.list = presets::kBossList;
+    pr.picks[0] = PickOf(g_v[selgame::kBossRec]);
+    pr.picks[0].assist = 0;
+    for (int r = 0; r < selgame::kBossSetN; r++) pr.boss[r] = selgame::BossSet(r);
+    const char* nm = sprdata::CharName(pr.picks[0].ch);
+    pr.name = nm && *nm ? nm : "?";
+    if (pr.boss[0] != 100) pr.name += std::string(" ") + selgame::BossSetValue(0, pr.boss[0]);
+    return pr;
+}
+int SaveChallengers() {
+    presets::Preset pr;
+    pr.size = selgame::BossChallengers(); pr.list = ChalList();
+    int k = 0;
+    for (int r = 0; r < 6 && k < pr.size; r++) {
+        if (!ChalRec(r)) continue;
+        pr.picks[k] = PickOf(g_v[r]);
+        pr.picks[k].assist = 0;
+        const char* nm = sprdata::CharName(pr.picks[k++].ch);
+        if (!pr.name.empty()) pr.name += " / ";
+        pr.name += nm && *nm ? nm : "?";
+    }
+    return presets::Add(pr);
+}
 // RB once both teams are locked: every fighter as one preset (Hero Clash).
 void SaveAll() {
     presets::Preset pr;
@@ -653,7 +729,7 @@ bool AllLocked() {
 bool CanSaveAll() {
     // not while the stage / music selector is up: there RB switches the stage tabs (TheSplitScreenGuy 2026-12-05: RB saved the
     // line-up and switched tabs)
-    return g_partyActive && selgame::HeroClash() && !g_s->preset && !g_s->stage.open && !g_s->stage.waiting &&
+    return g_partyActive && selgame::HeroClash() && !selgame::BossClash() && !g_s->preset && !g_s->stage.open && !g_s->stage.waiting &&
            !g_s->music.open && Total() > 3 && Total() <= presets::kMaxSize &&
            AllLocked() && (g_s->allMsg == 0 || (g_s->allMsg == 3 && !g_s->allTimer));
 }
@@ -718,13 +794,38 @@ bool PicksAhead(int side) {
 // hold their last team the same way until it has chosen, then force that stage too.
 int g_splitStage = -1;
 bool SplitSelect() { return g_sizeOverride != 0; }
+// The cell that chooses: the first one with a real player (TheSplitScreenGuy 2026-12-29: alone in 6P, match 1's CPUs chose the
+// stage and the song at random). Nobody at all, or an all-CPU game with a director's controller: cell 1.
+int g_hostCell = 0;   // set when a cell's select starts, so a controller lost later doesn't move the open selector
+int HostCell() { return SplitSelect() ? g_hostCell : 0; }
+int FindHostCell() {
+    if (!SplitSelect() || input::DirectorOn()) return 0;
+    input::PadInfo pads[24];
+    const int n = input::Pads(pads, 24);
+    for (int k = 0; k < kInstances; k++)
+        for (int i = 0; i < n; i++)
+            if (pads[i].player >= 0 && (pads[i].player == simul::CellPlayer(k, 0) || pads[i].player == simul::CellPlayer(k, 1))) return k;
+    return 0;
+}
 // Stage, then music (TheSplitScreenGuy 2026-11-24): both chosen before the held last pick is released. Simultaneous cells
 // 2 / 3 wait until cell 1 is through with all of it (one music for the whole game, chosen in cell 1). With only the stage
 // they started while cell 1 was still in the Danger Room / music screens, where B goes back (TheSplitScreenGuy 2026-12-26).
 bool StageWanted(int side) {
-    bool done = g_s->stage.chosen && (g_s->music.chosen || (SplitSelect() && Instance() != 0));
+    bool done = g_s->stage.chosen && (g_s->music.chosen || (SplitSelect() && Instance() != HostCell()));
     return StageAllowed() && !done && !PicksAhead(side ^ 1);
 }
+
+// e184: a tournament played One at a Time: no pair leaves its select while another one is still picking (the first pair's fight
+// started, half hidden, behind the others' select). True once every other cell has its picks (and the host the stage and music).
+bool PairsReady() {
+    for (int k = 0; k < kInstances; k++) {
+        const auto& s = g_states[k];
+        if (k == Instance() || !s.wasInSelect || s.preset) continue;
+        if (k == HostCell() ? !s.music.chosen : !(s.stage.waiting || s.stage.chosen)) return false;
+    }
+    return true;
+}
+bool PairsWait() { return SplitSelect() && selgame::OneAtATime() && !g_s->preset && !PairsReady(); }
 
 // ---- Danger Room screens (TheSplitScreenGuy 2026-12-17) -------------------------------------------------------------------
 drset::Settings g_dr;
@@ -1062,7 +1163,7 @@ void DrUpdate() {
             m.dr = false;
             g_s->stage.chosen = false;
             g_s->forceStage = -1;
-            if (Instance() == 0 && SplitSelect()) g_splitStage = -1;
+            if (Instance() == HostCell() && SplitSelect()) g_splitStage = -1;
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
             Logf("dangerroom: player %d went back to the stage selector", input::RealPlayer(p) + 1);
             return;
@@ -1406,9 +1507,131 @@ const char* StageTabName(int tab) {
 
 namespace {
 
+// ---- The boss screen (vsel.h BossView) ----
+void OpenBoss() {
+    auto& b = g_s->boss;
+    b.open = true;
+    b.list = false;
+    b.frames = 0;
+    b.mover = -1;
+    b.msg = nullptr;
+    b.sel = kBossRows - 1;   // on START: one press goes on with the settings as they are
+    for (int p = 0; p < 6; p++) { b.prev[p] = input::Connected(p) ? input::Word(p) : 0; b.hold[p] = 0; }
+    if (!input::IniPath().empty()) {   // tests: party.ini [debug] bossSet = size,damage,meter,blocking (percent)
+        wchar_t t[40] = {};
+        GetPrivateProfileStringW(L"debug", L"bossSet", L"", t, 40, input::IniPath().c_str());
+        int r = 0;
+        for (const wchar_t* q = t; *q && r < selgame::kBossSetN; r++) {
+            selgame::SetBossSet(r, _wtoi(q));
+            while (*q && *q != L',') q++;
+            if (*q) q++;
+        }
+    }
+    Logf("boss: the boss screen is open (size %d, damage %d, meter %d, blocking %d, hypers %d, by %d, damage %d%%, back after %d s, health %d)", selgame::BossSet(0), selgame::BossSet(1), selgame::BossSet(2), selgame::BossSet(3), selgame::BossSet(4), selgame::BossSet(5), selgame::BossSet(6), selgame::BossSet(7), selgame::BossSet(8));
+}
+void BossDone(const char* who) {
+    g_s->boss.open = false;
+    g_s->boss.chosen = true;
+    selgame::SaveBossSet();
+    Logf("boss: %s: char 0x%02X, size %d, damage %d, meter %d, blocking %d, hypers %d, health %d", who, g_v[selgame::kBossRec].lockId, selgame::BossSet(0), selgame::BossSet(1), selgame::BossSet(2), selgame::BossSet(3), selgame::BossSet(4), selgame::BossSet(8));
+}
+// A preset on the boss screen: its settings, and the boss becomes its character and skin although its pick is already in the game: the real
+// character goes into the record now and again at the match load, as for a character that is twice on a team (dupFix).
+bool SwapBoss(const presets::Preset& pr) {
+    VCursor& v = g_v[selgame::kBossRec];
+    int x, y;
+    if (!CellOf(pr.picks[0].ch, &x, &y)) return false;
+    bool missing = false;
+    for (int r = 0; r < selgame::kBossSetN; r++) selgame::SetBossSet(r, pr.boss[r]);
+    const int was = v.lockId;
+    v.colorSet = ColorOf(pr.picks[0], &missing);
+    if (pr.picks[0].ch != was) {
+        if (v.feedId < 0) v.feedId = was;
+        v.lockId = pr.picks[0].ch;
+        v.x = x; v.y = y;
+        g_s->dupFix = true;
+        if (v.fed)
+            if (const uintptr_t rec = Record(selgame::kBossRec % 2, selgame::kBossRec / 2)) *Ptr<uint8_t>(rec + 0x6C0) = static_cast<uint8_t>(v.lockId);
+    }
+    Logf("boss: preset \"%s\": char 0x%02X -> 0x%02X, colour %d%s", pr.name.c_str(), was, v.lockId, v.colorSet, missing ? " (skin missing: built-in colour)" : "");
+    return true;
+}
+void BossUpdate() {
+    auto& b = g_s->boss;
+    if (!b.open) return;
+    b.frames++;
+    static int wait = 12;   // frames without input (tests: party.ini [debug] bossWait)
+    if (b.frames == 1) wait = input::IniPath().empty() ? 12 : (std::max)(12, (int)GetPrivateProfileIntW(L"debug", L"bossWait", 12, input::IniPath().c_str()));
+    int leads[2] = {Lead(0), Lead(1)};
+    if (leads[0] < 0 && leads[1] < 0)
+        for (int p = 0; p < 6; p++) if (input::Connected(p)) { leads[0] = p; break; }
+    if (leads[0] < 0 && leads[1] < 0 && g_s->nobody) { if (b.frames >= 45) BossDone("nobody to choose"); return; }
+    for (int i = 0; i < 2; i++) {
+        const int p = leads[i];
+        if (p < 0 || (i == 1 && p == leads[0])) continue;
+        const uint32_t w = input::Connected(p) ? input::Word(p) : 0, down = w & ~b.prev[p], raw = g_in[p].rawDown, dirs = w & kDirs;
+        b.prev[p] = w;
+        if (b.frames < wait) continue;   // the press that locked the last colour doesn't count
+        bool fire = (down & kDirs) != 0;
+        if (dirs) { if (++b.hold[p] > 18 && (b.hold[p] - 18) % 5 == 0) fire = true; }
+        else b.hold[p] = 0;
+        auto sound = [&](bool pick) { b.mover = p; sndrep::PlaySelectSound(i, pick ? sndrep::SelectSound::Pick : sndrep::SelectSound::Move); };
+        auto say = [&](const char* s) { b.msg = s; b.msgTo = b.frames + 150; };
+        const auto& list = presets::List(presets::kBossList);
+        const int n = int(list.size());
+        const int step = !fire ? 0 : (dirs & game::kUp) ? -1 : (dirs & game::kDown) ? 1 : 0;
+        const bool left = fire && (dirs & game::kLeft), right = fire && (dirs & game::kRight);
+        if (raw & (input::kPadX | input::kPadY)) {   // X the boss, Y the challengers (before the confirm: they are attack buttons)
+            const bool boss = (raw & input::kPadX) != 0;
+            if (b.list) continue;
+            const int r = boss ? presets::Add(BossNowPreset()) : SaveChallengers();
+            say(r > 0 ? (boss ? "BOSS SAVED AS A PRESET" : "CHALLENGERS SAVED AS A PRESET") : r == 0 ? "ALREADY SAVED" : "COULD NOT SAVE");
+            sound(r > 0);
+            Logf("boss: player %d saves the %s: %d", input::RealPlayer(p) + 1, boss ? "boss" : "challengers", r);
+            continue;
+        }
+        if (!b.list && (raw & input::kPadB)) continue;   // (an attack button in most layouts: it confirmed)
+        const bool a = (raw & input::kPadA) || (down & kAttack);
+        if (b.list) {
+            if ((raw & input::kPadB) || left || n == 0) { b.list = false; sound(false); return; }
+            if (b.lsel >= n) b.lsel = n - 1;
+            if (step) { b.lsel = (b.lsel + step + n) % n; sound(false); continue; }
+            if (a) {
+                const bool ok = SwapBoss(list[size_t(b.lsel)]);
+                b.list = false;
+                b.sel = kBossRows - 1;
+                sound(ok);
+                return;
+            }
+            continue;
+        }
+        if (step) { b.sel = (b.sel + step + kBossRows) % kBossRows; sound(false); continue; }
+        if (b.sel == 0 && (a || right)) {
+            if (n == 0) { say("NO BOSS PRESETS YET. PRESS X TO SAVE THIS BOSS"); sound(false); continue; }
+            b.list = true;
+            b.lsel = (std::max)(0, Boss().preset);
+            sound(false);
+            return;
+        }
+        if (b.sel >= 1 && b.sel <= selgame::kBossRowN && (a || left || right)) {
+            selgame::StepBossSet(selgame::BossRowSet(b.sel - 1, selgame::BossSet(5)), left ? -1 : 1);
+            sound(false);
+            continue;
+        }
+        if (b.sel == kBossRows - 1 && a) {
+            sound(true);
+            char who[24];
+            _snprintf_s(who, _TRUNCATE, "player %d", input::RealPlayer(p) + 1);
+            BossDone(who);
+            return;
+        }
+    }
+}
+
 void OpenStage(int side) {
     auto& g = g_s->stage;
-    if (g.open || g_s->music.open) return;
+    if (g.open || g_s->music.open || g_s->boss.open) return;
+    if (selgame::BossClash() && !g_s->boss.chosen) { OpenBoss(); return; }   // the boss screen first
     if (g.chosen) { OpenMusic(); return; }   // stage done: the music next
     g.open = true;
     g.frames = 0;
@@ -1553,8 +1776,8 @@ void StageUpdate() {
             customstage::SetStartFloor("", 0);
             g_s->forceStage = id;
             g_s->forceSince = GetTickCount();
-            if (Instance() == 0) g_lastStage = id;
-            if (Instance() == 0 && SplitSelect()) g_splitStage = id;
+            if (Instance() == HostCell()) g_lastStage = id;
+            if (Instance() == HostCell() && SplitSelect()) g_splitStage = id;
             sndrep::PlaySelectSound(0, sndrep::SelectSound::Pick);
             Logf("stage: nobody to choose -> RANDOM, stage %02X %s (instance %d)", id, stages::Name(id), Instance());
             return;
@@ -1569,6 +1792,13 @@ void StageUpdate() {
         bool fire = (down & kDirs) != 0;
         if (dirs) { if (++g.hold[p] > 18 && (g.hold[p] - 18) % 5 == 0) fire = true; }
         else g.hold[p] = 0;
+        if (g.fpN <= 1 && (raw & input::kPadB) && selgame::BossClash()) {   // back to the boss screen
+            g.open = false;
+            g_s->boss.chosen = false;
+            sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
+            Logf("stage: player %d went back to the boss screen", input::RealPlayer(p) + 1);
+            return;
+        }
         const int mi = selgame::TrainingLaunch() ? 1 : 0;
         int tabs[kStageTabMax];
         const int nt = StageTabs(tabs);
@@ -1631,8 +1861,8 @@ void StageUpdate() {
             customstage::SetStartFloor(e.id, floor > 0 ? floor : 0);
             g_s->forceStage = id;
             g_s->forceSince = GetTickCount();
-            if (Instance() == 0) g_lastStage = id;
-            if (Instance() == 0 && SplitSelect()) g_splitStage = id;
+            if (Instance() == HostCell()) g_lastStage = id;
+            if (Instance() == HostCell() && SplitSelect()) g_splitStage = id;
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick);
             Logf("stage: player %d chose custom stage \"%s\" (%s) on stage %02X %s (instance %d)", input::RealPlayer(p) + 1,
                  e.name.c_str(), e.id.c_str(), id, stages::Name(id), Instance());
@@ -1733,8 +1963,8 @@ void StageUpdate() {
             g_stageMem[selgame::TrainingLaunch() ? 1 : 0] = s;
             g_s->forceStage = id;
             g_s->forceSince = GetTickCount();
-            if (Instance() == 0) g_lastStage = id;
-            if (Instance() == 0 && SplitSelect()) g_splitStage = id;
+            if (Instance() == HostCell()) g_lastStage = id;
+            if (Instance() == HostCell() && SplitSelect()) g_splitStage = id;
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Pick);
             Logf("stage: player %d chose %s -> stage %02X %s (instance %d)", input::RealPlayer(p) + 1,
                  s == 0 ? "RANDOM" : "a stage", id, stages::Name(id), Instance());
@@ -1832,7 +2062,7 @@ void MusicUpdate() {
             m.open = false;
             g_s->stage.chosen = false;
             g_s->forceStage = -1;
-            if (Instance() == 0 && SplitSelect()) g_splitStage = -1;
+            if (Instance() == HostCell() && SplitSelect()) g_splitStage = -1;
             sndrep::PlaySelectSound(i, sndrep::SelectSound::Move);
             Logf("music: player %d went back to the stage selector", input::RealPlayer(p) + 1);
             return;
@@ -1903,7 +2133,7 @@ void PanelInput(int side, int p, uint32_t w, uint32_t down, bool fire) {
         return;
     }
     const int size = TabSize(side);
-    const auto& list = presets::List(size);
+    const auto& list = presets::List(PanelList(side));
     const int n = int(list.size());
     if (raw & (input::kPadB | (nTabs > 1 ? 0u : input::kPadLB))) {
         t.panelOpen = false;
@@ -1925,7 +2155,8 @@ void PanelInput(int side, int p, uint32_t w, uint32_t down, bool fire) {
     (void)down;
     if (raw & input::kPadA) {
         const presets::Preset& pr = list[size_t(s)];
-        bool ok = size == 1 && g_size[side] > 1 ? LoadSingle(side, p, pr)
+        bool ok = selgame::BossClash() ? LoadBossClash(side, pr)
+                : size == 1 && g_size[side] > 1 ? LoadSingle(side, p, pr)
                 : size > g_size[side]           ? LoadWhole(side, pr)
                                                 : LoadPreset(side, pr);
         if (ok) {
@@ -1997,6 +2228,7 @@ void UpdateTeam(int side) {
                 TestChar(side, s, &v.lockId);
                 v.menu = v.lockAssist = int(Rand() % 3);
                 v.colorSet = int(Rand() % uint32_t(skins::kBuiltIn + skins::Count(v.lockId)));
+                TestColor(side, s, &v.colorSet);
                 v.rndSkin = false;
                 sndrep::PlaySelectSound(side, sndrep::SelectSound::Pick);
                 Logf("select: CPU side %d slot %d picked char 0x%02X assist %c colour %d", side + 1, s + 1, v.lockId,
@@ -2009,7 +2241,7 @@ void UpdateTeam(int side) {
     if (t.panelOpen && !PanelAllowed(side)) t.panelOpen = false;
     if (t.saveMsg == 3 && t.saveTimer > 0 && --t.saveTimer == 0) t.saveMsg = 0;   // a failure: prompt again later
     if (t.phase == Phase::Commit || t.phase == Phase::Done) {
-        if (!g_s->preset && (t.saveMsg == 0 || t.saveMsg == 3) && !t.saveTimer)
+        if (!g_s->preset && !selgame::BossClash() && (t.saveMsg == 0 || t.saveMsg == 3) && !t.saveTimer)
             for (int p = 0; p < 6; p++) {
                 if (!input::Connected(p) || !(g_in[p].rawDown & SaveButton(side))) continue;
                 // The stage selector's own buttons aren't a save (TheSplitScreenGuy 2026-12-16): X stars a stage, Y switches
@@ -2031,7 +2263,7 @@ void UpdateTeam(int side) {
 
     // Each connected player on this side, or from the other side running this team's slots, acts on the
     // slot they steer. (Not while this team waits for the stage selector: its colours stay locked.)
-    const bool stageWait = (g_s->stage.open || g_s->stage.waiting || g_s->music.open) && t.phase == Phase::Colors;
+    const bool stageWait = (g_s->stage.open || g_s->stage.waiting || g_s->music.open || g_s->boss.open) && t.phase == Phase::Colors;
     for (int p = 0; p < 6 && !stageWait; p++) {
         if (!input::Connected(p) || g_s->preset) continue;
         if (p % 2 != side) {
@@ -2055,7 +2287,7 @@ void UpdateTeam(int side) {
             if (t.panelOpen) { PanelInput(side, p, w, down, fire); continue; }
             if (in.rawDown & input::kPadLB) {
                 t.panelOpen = true;
-                int n = int(presets::List(TabSize(side)).size());
+                int n = int(presets::List(PanelList(side)).size());
                 if (t.panelSel >= n) t.panelSel = n > 0 ? n - 1 : 0;
                 sndrep::PlaySelectSound(side, sndrep::SelectSound::Move);
                 Logf("presets: player %d opened the panel (side %d, %d presets for %d fighters)", input::RealPlayer(p) + 1,
@@ -2154,11 +2386,22 @@ void UpdateTeam(int side) {
     }
     if (t.phase == Phase::Colors) {
         bool all = true;
-        for (int s = 0; s < 3; s++) all &= g_v[Owner(side, s)].colorLocked;
+        for (int s = 0; s < 3; s++) {
+            VCursor& v = g_v[Owner(side, s)];
+            if (v.bot) v.colorLocked = true;   // (a controller lost in this step: the CPU took over and nobody could lock it)
+            all &= v.colorLocked;
+        }
+        // "Free Select" only (TheSplitScreenGuy 2026-12-30): the other team's speed menu first, then the stage (one press answered both)
+        if (all && StageWanted(side) && SpeedPending(side ^ 1)) {
+            if (!t.speedWait) Logf("stage: the selector waits for side %d's game speed (instance %d)", (side ^ 1) + 1, Instance());
+            t.speedWait = true;
+            return;
+        }
+        t.speedWait = false;
         if (all && StageWanted(side)) {   // last team: the held confirm waits for the stage
-            if (!SplitSelect() || Instance() == 0) { OpenStage(side); return; }
-            if (g_splitStage < 0 || !g_states[0].music.chosen) {   // another Simultaneous cell: wait for cell 1's choices
-                if (!g_s->stage.waiting) Logf("stage: cell %d waits for cell 1's stage and music", Instance() + 1);
+            if (!SplitSelect() || Instance() == HostCell()) { OpenStage(side); return; }
+            if (g_splitStage < 0 || !g_states[HostCell()].music.chosen || PairsWait()) {   // another Simultaneous cell: wait for the choosing cell
+                if (!g_s->stage.waiting) Logf("stage: cell %d waits for cell %d's stage and music", Instance() + 1, HostCell() + 1);
                 g_s->stage.waiting = true;
                 return;
             }
@@ -2166,7 +2409,15 @@ void UpdateTeam(int side) {
             g_s->stage.chosen = true;
             g_s->forceStage = g_splitStage;
             g_s->forceSince = GetTickCount();
-            Logf("stage: cell %d uses cell 1's stage %02X", Instance() + 1, g_splitStage);
+            Logf("stage: cell %d uses cell %d's stage %02X", Instance() + 1, HostCell() + 1, g_splitStage);
+        }
+        if (all && SplitSelect() && Instance() == HostCell() && g_s->stage.chosen && !PicksAhead(side ^ 1)) {   // the choosing cell, all done
+            if (PairsWait()) {
+                if (!g_s->stage.waiting) Logf("stage: cell %d is ready, waits for the other pairs", Instance() + 1);
+                g_s->stage.waiting = true;
+                return;
+            }
+            g_s->stage.waiting = false;
         }
         if (all) {
             t.phase = Phase::Commit;
@@ -2240,10 +2491,19 @@ uint32_t Feed(int side, int pick, VCursor& v, int player) {
         if (f.timer <= 3) return f.dir;
         const int want = FeedId(v);
         // Faster select (TheSplitScreenGuy 2026-11-24): go on as soon as the hovered character is the target.
-        if (f.timer >= 6 && f.timer < 14 && *Ptr<uint8_t>(rec + game::kRecCharId) == want) { f.st = F::OpenMenu; f.timer = 0; return 0; }
+        // The cursor must also be on the target's cell (2026-12-29: a CPU's first pick, Ryu = id 0, matched the record before the
+        // select had filled it in; the game then put its cursor back on its start cell and took Ruby Heart).
+        int tx = v.x, ty = v.y;
+        CellOf(want, &tx, &ty);
+        const bool there = *Ptr<uint8_t>(st + game::kCursorX + side) == uint8_t(tx) && *Ptr<uint8_t>(st + game::kCursorY + side) == uint8_t(ty);
+        const bool ready = *Ptr<uint8_t>(rec + game::kRecCharId) == want && (there || (f.tries >= 5 && f.rounds >= 3));   // (Ruby Heart is there from the start, 2026-12-30; 0 also reads as "nothing there yet": wait for the cursor, 2026-12-29 again)
+        if (f.timer >= 6 && f.timer < 14 && ready) {
+            if (!there) Logf("select feed: side %d pick %d: char 0x%02X taken with the cursor elsewhere", side + 1, pick + 1, want);
+            f.st = F::OpenMenu; f.timer = 0; return 0;
+        }
         if (f.timer < 14) return 0;
-        if (*Ptr<uint8_t>(rec + game::kRecCharId) == want) { f.st = F::OpenMenu; f.timer = 0; }
-        else if (++f.tries > 6) { Logf("select feed: side %d pick %d could not reach char 0x%02X", side + 1, pick + 1, want); f.st = F::Position; f.tries = 0; }
+        if (ready) { f.st = F::OpenMenu; f.timer = 0; }
+        else if (++f.tries > 6) { Logf("select feed: side %d pick %d could not reach char 0x%02X", side + 1, pick + 1, want); f.st = F::Position; f.tries = 0; f.rounds++; }
         else f.st = F::Position;
         return 0;
     }
@@ -2267,6 +2527,13 @@ uint32_t Feed(int side, int pick, VCursor& v, int player) {
             // value, so ones the game swallows while the menu animates in are simply pressed again. Was: wait 45
             // frames, steps every 16, confirms every 40 - about 1.8 s a pick.)
             if (f.timer <= kAutoFirst) return 0;
+            // The menu never opened (the select wasn't taking buttons yet): the steps move the cursor over the characters
+            // instead, forever (2026-12-30: a CPU's Ruby Heart, where the game's cursor starts, hung a tournament).
+            if (*Ptr<uint8_t>(rec + game::kRecCharId) != FeedId(v) || f.timer > 600) {
+                Logf("select feed: side %d pick %d: no assist menu, entered again", side + 1, pick + 1);
+                f.st = F::Position; f.timer = f.tries = 0; f.holdWanted = false;
+                return 0;
+            }
             int cur = *Ptr<uint8_t>(rec + game::kRecAssistType) % 3;
             int want = v.lockAssist % 3;
             if (cur != want) { f.holdWanted = false; return (f.timer - kAutoFirst - 1) % kAutoEvery < 4 ? (want > cur ? game::kDown : game::kUp) : 0; }
@@ -2648,6 +2915,7 @@ void KeepSplitPicks(bool inSelect) {
     }
 }
 
+int g_sharedSpeed = -1;   // the speed this select's matches share (SpeedMenuWord)
 void Update(bool inSelect, void (*log)(const char*)) {
     g_log = log;
     g_stepNo++;
@@ -2657,10 +2925,12 @@ void Update(bool inSelect, void (*log)(const char*)) {
         g_lineupBoth = false;
         g_s->stage = {};
         g_s->music = {};
+        g_s->boss = {};
         g_s->forceStage = -1;
         for (int r = 0; r < 6; r++) g_s->cardShown[r] = g_s->cardGame[r] = -1;
         g_s->bannerBoss[0] = g_s->bannerBoss[1] = -1;
         if (Instance() == 0) g_splitStage = -1;
+        g_hostCell = FindHostCell();
         int mode = selgame::VersusMode();
         for (int s = 0; s < 2; s++) g_size[s] = g_sizeOverride ? g_sizeOverride : selgame::TeamPicks(mode, s);
         // Player Assists skips assist select (teammates choose with the button they call with). In a
@@ -2678,6 +2948,8 @@ void Update(bool inSelect, void (*log)(const char*)) {
         g_arcDup = false;
         g_s->allMsg = g_s->allTimer = 0;
         g_s->nobody = true;
+        g_s->speedDone = false;
+        if (Instance() == 0) g_sharedSpeed = -1;
         for (int p = 0; p < 6; p++) if (input::Connected(p)) g_s->nobody = false;
         if (g_s->nobody) Logf("select: nobody has a controller here (instance %d): CPU picks, stage and music", Instance());
         if (g_presetPending && Instance() == 0) {
@@ -2759,6 +3031,7 @@ void Update(bool inSelect, void (*log)(const char*)) {
                 SaveAll();
                 break;
             }
+    BossUpdate();
     StageUpdate();
     MusicUpdate();
     // Mark picks as fed once the side's pick counter has moved past their slot.
@@ -2838,6 +3111,7 @@ PanelView Panel(int side) {
     r.lead = Lead(side);
     r.nTabs = Tabs(side, r.tabs);
     r.size = TabSize(side);
+    r.list = PanelList(side);
     r.tab = g_team[side].panelTab;
     r.total = Total();
     r.canSaveAll = side == 0 && CanSaveAll();
@@ -2847,9 +3121,33 @@ PanelView Panel(int side) {
     r.slide = t.slide;
     r.sel = t.panelSel;
     r.loaded = t.loaded;
-    r.canSave = !g_s->preset && (t.phase == Phase::Commit || t.phase == Phase::Done) && (t.saveMsg == 0 || (t.saveMsg == 3 && !t.saveTimer));
+    r.canSave = !g_s->preset && !selgame::BossClash() && (t.phase == Phase::Commit || t.phase == Phase::Done) && (t.saveMsg == 0 || (t.saveMsg == 3 && !t.saveTimer));
     r.saveMsg = (t.phase == Phase::Commit || t.phase == Phase::Done) ? t.saveMsg : 0;
     r.saveX = SaveWithX(side);
+    return r;
+}
+
+BossView Boss() {
+    BossView r{};
+    r.leads[0] = r.leads[1] = -1;
+    r.preset = -1;
+    if (!g_wasInSelect || !g_s->boss.open) return r;
+    const auto& b = g_s->boss;
+    r.open = true;
+    r.list = b.list;
+    r.sel = b.list ? b.lsel : b.sel;
+    r.frames = b.frames;
+    r.mover = b.mover;
+    r.leads[0] = Lead(0);
+    r.leads[1] = Lead(1);
+    r.hero = PickOf(g_v[0]);
+    const auto& list = presets::List(presets::kBossList);
+    presets::Preset now = BossNowPreset();
+    for (int i = 0; i < int(list.size()) && r.preset < 0; i++) if (presets::Same(list[size_t(i)], now)) r.preset = i;
+    if (b.list && b.lsel >= 0 && b.lsel < int(list.size())) now = list[size_t(b.lsel)];
+    r.boss = now.picks[0];
+    for (int k = 0; k < selgame::kBossSetN; k++) r.set[k] = now.boss[k];
+    r.msg = b.frames < b.msgTo ? b.msg : nullptr;
     return r;
 }
 
@@ -2868,8 +3166,9 @@ StageView Stage() {
     const auto& g = g_s->stage;
     r.open = g.open;
     r.waiting = g.waiting;
-    const auto& m0 = g_states[0].music;
-    r.waitStep = !m0.open ? 0 : m0.dr ? 2 : 1;
+    const auto& m0 = g_states[HostCell()].music;
+    r.waitMatch = HostCell() + 1;
+    r.waitStep = m0.chosen ? 3 : !m0.open ? 0 : m0.dr ? 2 : 1;
     r.tab = g.tab;
     r.csel = g.csel;
     r.msel = g.tab == kTabFav ? g.fmsel : g.msel;   // (FAVORITES has its own cursor)
@@ -2942,7 +3241,34 @@ bool ReplaySplit(int cells, int size) {
     for (int k = 0; k < kInstances; k++) { g_splitNext[k] = g_splitLast[k]; g_splitNext[k].ok = k < cells; }
     return true;
 }
+void KeepRound() {
+    for (int k = 0; k < kInstances; k++) {
+        const SplitPicks& p = g_splitRound[k] = g_splitLast[k];
+        Logf("select: round 1 picks, match %d: %s %02X %02X %02X vs %02X %02X %02X", k + 1, p.ok ? "kept" : "MISSING", p.pick[0][0].charId & 0xFF,
+             p.pick[0][1].charId & 0xFF, p.pick[0][2].charId & 0xFF, p.pick[1][0].charId & 0xFF, p.pick[1][1].charId & 0xFF, p.pick[1][2].charId & 0xFF);
+    }
+}
+void ReplayNone() { for (auto& k : g_splitNext) k = SplitPicks{}; }
+bool ReplayPairs(int cells, const int players[3][2]) {
+    if (cells < 1 || cells > kInstances) return false;
+    for (int k = 0; k < cells; k++)
+        for (int s = 0; s < 2; s++) if (players[k][s] < 0 || players[k][s] > 5 || !g_splitRound[players[k][s] / 2].ok) return false;
+    for (int k = 0; k < kInstances; k++) {
+        SplitPicks n;
+        n.ok = k < cells;
+        for (int s = 0; s < 2 && n.ok; s++) {
+            const SplitPicks& from = g_splitRound[players[k][s] / 2];
+            const int fs = players[k][s] % 2;
+            for (int i = 0; i < 3; i++) { n.pick[s][i] = from.pick[fs][i]; n.assist[s][i] = from.assist[fs][i]; }
+            n.size = from.size;
+            n.speed = g_splitRound[0].speed;
+        }
+        g_splitNext[k] = n;
+    }
+    return true;
+}
 void ForgetSplit(bool replay) {
+    if (replay) for (auto& k : g_splitRound) k = SplitPicks{};
     for (auto& k : g_splitLast) k = SplitPicks{};
     if (replay) for (auto& k : g_splitNext) k = SplitPicks{};
 }
@@ -3007,6 +3333,89 @@ int AssistTurn(int side) {
 }
 
 bool LineupBoth() { return g_wasInSelect && g_lineupBoth; }
+// The side's step in MvC2's speed menu (select sub-stage 3, its state 7 = FUN_14062A810): 2 = open, waiting for a button; -1 = not in it.
+int SpeedStep(int side) {
+    if (!g_wasInSelect || g_team[side & 1].phase != Phase::Done) return -1;
+    __try {
+        const uintptr_t st = State_();
+        const uint8_t* mb = *Ptr<uint8_t*>(game::kModePtr);
+        if (!st || !mb || mb[1] != 1 || mb[2] != 1 || mb[3] != 3) return -1;
+        const uint8_t* rec = Ptr<uint8_t>(st + game::kCharRecBase + (side & 1) * game::kSideBlockStride);
+        return rec[4] == 7 ? rec[6] : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+// "Free Select" and this side, its picks locked, hasn't come out of the select yet (state 10 = finished): the speed menu is still
+// to come or open. A lone player starts the other team's picks only after it, and the stage selector waits too (one press answered both).
+bool SpeedFollows();
+bool SpeedPending(int side) {
+    const Phase ph = g_team[side & 1].phase;
+    if ((ph != Phase::Commit && ph != Phase::Done) || g_s->preset || SpeedFollows()) return false;   // (a following match asks nobody)
+    __try {
+        const uintptr_t st = State_();
+        const uint8_t* mb = *Ptr<uint8_t*>(game::kModePtr);
+        return st && mb && mb[0x49] > 3 && mb[1] == 1 && mb[2] == 1 && mb[3] == 3 &&
+               *Ptr<uint8_t>(st + game::kCharRecBase + (side & 1) * game::kSideBlockStride + 4) != 10;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool SpeedMenuOpen(int side) {
+    if (SpeedStep(side) != 2 || SpeedFollows()) return false;
+    for (int s = 0; s < 3; s++) if (input::Connected(Owner(side, s))) return true;
+    return false;
+}
+// One speed for every match (TheSplitScreenGuy 2026-12-30: "everybody should use the same speed", "that speed menu should only show up for
+// the first match, and then all the other matches should follow"). The menu belongs to the match that also chooses the stage
+// (HostCell: match 1, or the first one with a real player); the others keep theirs hidden and take its speed. Kept for an
+// all-CPU game. g_sharedSpeed (above Update): -1 until this select's speed is chosen.
+int g_playersSpeed = -1;
+bool SpeedFollows() { return SplitSelect() && Instance() != HostCell(); }
+bool SpeedMenuHidden(int side) { return SpeedFollows() && SpeedStep(side) >= 0; }
+int SpeedNow() {
+    __try { return (*Ptr<uint8_t*>(game::kModePtr))[0x89] & 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
+}
+// Puts a speed in the menu (mode +0x89) and in what the match's start copies from the side records (+0x656).
+void SetSpeed(int v) {
+    __try {
+        uint8_t* mb = *Ptr<uint8_t*>(game::kModePtr);
+        const uintptr_t st = State_();
+        if (!mb || !st) return;
+        mb[0x89] = static_cast<uint8_t>(v);
+        for (int q = 0; q < 2; q++) *Ptr<uint8_t>(st + game::kCharRecBase + q * game::kSideBlockStride + 0x656) = static_cast<uint8_t>(v);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+bool SpeedMenuWord(int side, uint32_t* word) {
+    static int wait[kInstances][2] = {};
+    int& n = wait[Instance()][side & 1];
+    const int step = SpeedStep(side);
+    const bool follows = SpeedFollows();
+    if (step == 3 && !g_s->speedDone) {
+        g_s->speedDone = true;
+        if (!follows) g_sharedSpeed = SpeedNow();
+        Logf("select: game speed chosen: %s (instance %d)", SpeedNow() ? "Turbo" : "Normal", Instance());
+    }
+    if (step != 2) { n = 0; return false; }
+    uint32_t w = 0;
+    bool any = false;
+    if (!follows)
+        for (int s = 0; s < 3; s++)   // (not the other team's players: they are still picking, with the same buttons)
+            if (const int p = Owner(side, s); input::Connected(p)) { any = true; w |= input::Word(p); }
+    if (n++ == 0) Logf("select: game speed menu (Free Select) open for side %d (instance %d%s)", side + 1, Instance(),
+                       follows ? ", hidden: follows the first match" : any ? "" : ", no players");
+    if (follows) {
+        if (g_sharedSpeed < 0) { n = 1; *word = 0; return true; }
+        SetSpeed(g_sharedSpeed);
+    } else if (any) g_playersSpeed = SpeedNow();
+    else if (g_playersSpeed >= 0) SetSpeed(g_playersSpeed);
+    // the chosen speed stays (Turbo 1 until somebody changes it): 1 s for a team without players, else 20 s without an answer
+    const int limit = follows ? 4 : any ? 1200 : 60;
+    if (n > limit) w = (n - limit) % 20 < 4 ? uint32_t(game::kLK) : 0;
+    *word = w & ~0x0008u;
+    return true;
+}
 bool Managed(int side) {
     Phase ph = TeamPhase(side);
     return ph == Phase::Chars || ph == Phase::Assist || ph == Phase::Colors || ph == Phase::Commit;

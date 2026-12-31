@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Force $obj | Out-Null
 $vc = 'C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\VC\Auxiliary\Build\vcvars64.bat'
 $exe = if ($Out) { $Out } else { Join-Path $bdir 'MvC2PartySetup.exe' }
 $srcDir = Join-Path $root 'src\installer'
-$cmd = "`"$vc`" >nul 2>nul && cd /d `"$srcDir`" && rc /nologo /fo `"$obj\installer.res`" installer.rc && cl /nologo /W4 /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE /Fo`"$obj\\`" installer.cpp /link /SUBSYSTEM:WINDOWS /OUT:`"$exe`" `"$obj\installer.res`" user32.lib shell32.lib ole32.lib advapi32.lib gdi32.lib windowscodecs.lib"
+$cmd = "`"$vc`" >nul 2>nul && cd /d `"$srcDir`" && rc /nologo /fo `"$obj\installer.res`" installer.rc && cl /nologo /W4 /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE /Fo`"$obj\\`" installer.cpp /link /SUBSYSTEM:WINDOWS /DEPENDENTLOADFLAG:0x800 /OUT:`"$exe`" `"$obj\installer.res`" user32.lib shell32.lib ole32.lib advapi32.lib gdi32.lib windowscodecs.lib"
 cmd /c $cmd
 if ($LASTEXITCODE -ne 0) { throw "installer build failed ($LASTEXITCODE)" }
 
@@ -72,7 +72,7 @@ if (-not $OnlyCore -or $Cps2Test) {
 }
 # Stages that never ship: they stay in the game folder, only the installers leave them out. Every other stage of our own must be
 # listed in src\installer\stages.txt (2026-12-28): a private or unfinished one can't go in by itself.
-$neverShip = @('test-hills', 'gilded-throne', 'hyperspace-strike', 'zz-video-test')
+$neverShip = @('test-hills', 'gilded-throne', 'hyperspace-strike', 'twinfall-vigil', 'zz-video-test')
 $okStages = @(Get-Content (Join-Path $srcDir 'stages.txt') | % { $_.Trim() } | ? { $_ -and -not $_.StartsWith('#') })
 $notListed = @()
 foreach ($d in Get-ChildItem (Join-Path $Game 'party_stages\custom') -Directory) {

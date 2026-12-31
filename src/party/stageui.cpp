@@ -11,10 +11,13 @@
 #include "overlay.h"
 #include "selui.h"
 #include "stages.h"
+#include "skins.h"
 #include "selgame.h"
 #include "music.h"
 #include "vsel.h"
 #include "customstage.h"
+#include "presetui.h"
+#include "sprdata.h"
 #include <string>
 
 namespace stageui {
@@ -239,9 +242,10 @@ void DrawWaiting(float boost) {
     vsel::StageView v = vsel::Stage();
     if (!v.waiting) return;
     const float px = 3.f * (boost > 1.f ? 1.5f : 1.f);
-    static const char* const kSteps[] = {"MATCH 1 IS CHOOSING THE STAGE", "MATCH 1 IS CHOOSING THE MUSIC",
-                                         "MATCH 1 IS SETTING UP THE DANGER ROOM"};
-    const char* s = kSteps[v.waitStep];
+    static const char* const kSteps[] = {"MATCH %d IS CHOOSING THE STAGE", "MATCH %d IS CHOOSING THE MUSIC",
+                                         "MATCH %d IS SETTING UP THE DANGER ROOM", "WAITING FOR THE OTHER PLAYERS"};
+    char s[64];
+    _snprintf_s(s, _TRUNCATE, kSteps[v.waitStep], v.waitMatch);
     const float w = TextW(s, px) + px * 12, h = px * 7 + px * 12;
     const float x0 = (kAreaW - w) / 2.f, y0 = kAreaH * 0.92f - h;   // low: the skin panels cover the middle
     Q(x0 - 3, y0 - 3, x0 + w + 3, y0 + h + 3, kGold);
@@ -440,7 +444,174 @@ void DrawDr(float boost, const vsel::MusicView& v) {
     hint("B", 0xFFE05050, v.drSub < 0 ? "STAGE" : "BACK");
 }
 
+// ---- The boss screen (vsel::BossView) ----
+// The picture: the boss at the chosen size next to the first challenger, both at the same scale (the scale shrinks when the boss gets too big
+// for the plate), on a floor line. One opaque texture, rebuilt when the boss, its skin or the size changes.
+constexpr uint32_t kBossSetTex = 0xF9D;
+constexpr int kBPW = 600, kBPH = 560;
+bool BossPicture(const vsel::BossView& v, float* headX, float* headY, float* heroX) {
+    static void* obj0[vsel::kInstances] = {};
+    static std::string key0[vsel::kInstances];
+    static float hx = 0, hy = 0, cx0 = 0;
+    const int k = vsel::Instance();
+    const std::string key = std::to_string(v.boss.ch) + "." + std::to_string(v.boss.color) + v.boss.skin + "|" + std::to_string(v.hero.ch) + "." +
+                            std::to_string(v.hero.color) + v.hero.skin + "|" + std::to_string(v.set[0]) + "|" + std::to_string(presets::Generation()) + "|" + std::to_string(skins::Generation());
+    void* obj = gfx::EngineTexture(kBossSetTex);
+    if (!(obj && obj == obj0[k] && key0[k] == key)) {
+        if (!obj) obj = gfx::CreateTexture(kBossSetTex, kBPW, kBPH);
+        if (!obj) return false;
+        gfx::Image img;
+        img.width = kBPW; img.height = kBPH;
+        img.px.assign(size_t(kBPW) * kBPH, 0);
+        const int floorY = kBPH - 46;
+        for (int y = 0; y < kBPH; y++) {   // a dark red wall, the floor lighter
+            const float t = float(y) / kBPH;
+            const uint32_t r = y >= floorY ? 70 : uint32_t(26 + 44 * t), g = y >= floorY ? 44 : uint32_t(20 + 8 * t), b = y >= floorY ? 56 : uint32_t(36 + 12 * t);
+            for (int x = 0; x < kBPW; x++) img.px[size_t(kBPH - 1 - y) * kBPW + x] = 0xFF000000u | b << 16 | g << 8 | r;
+        }
+        int bw = 0, bh = 0, hw = 0, hh = 0;
+        const std::vector<uint32_t> boss = [&] { const auto* p = presetui::IdlePose(v.boss, &bw, &bh); return p ? *p : std::vector<uint32_t>(); }();
+        const std::vector<uint32_t> hero = [&] { const auto* p = presetui::IdlePose(v.hero, &hw, &hh); return p ? *p : std::vector<uint32_t>(); }();
+        const float size = v.set[0] / 100.f;
+        const float s = (std::min)(2.6f, (std::min)((floorY - 70.f) / (std::max)(1.f, (std::max)(bh * size, float(hh))), (kBPW - 60.f) / (std::max)(1.f, bw * size + hw)));
+        auto put = [&](const std::vector<uint32_t>& px, int w, int h, float sc, float cx, bool flip) {
+            const int dw = (std::max)(1, int(w * sc)), dh = (std::max)(1, int(h * sc)), x0 = int(cx - dw / 2.f), y0 = floorY + 14 - dh;
+            for (int x = -dw / 2 - 6; x <= dw / 2 + 6; x++)   // a flat shadow under the feet
+                for (int y = -7; y <= 7; y++) {
+                    const float ex = x / (dw / 2.f + 6.f), ey = y / 7.f;
+                    const int px2 = int(cx) + x, py2 = floorY + 12 + y;
+                    if (ex * ex + ey * ey > 1.f || px2 < 0 || px2 >= kBPW || py2 < 0 || py2 >= kBPH) continue;
+                    uint32_t& d = img.px[size_t(kBPH - 1 - py2) * kBPW + px2];
+                    d = 0xFF000000u | ((d >> 17) & 0x7F) << 16 | ((d >> 9) & 0x7F) << 8 | ((d >> 1) & 0x7F);
+                }
+            for (int y = 0; y < dh; y++)
+                for (int x = 0; x < dw; x++) {
+                    int sx = (std::min)(w - 1, int(x / sc));
+                    if (flip) sx = w - 1 - sx;
+                    const uint32_t c = px[size_t((std::min)(h - 1, int(y / sc))) * w + sx];
+                    const int px2 = x0 + x, py2 = y0 + y;
+                    if (!(c >> 24) || px2 < 0 || px2 >= kBPW || py2 < 0 || py2 >= kBPH) continue;
+                    img.px[size_t(kBPH - 1 - py2) * kBPW + px2] = 0xFF000000u | (c & 0xFFFFFF);
+                }
+        };
+        const float total = bw * size * s + hw * s, gap = (kBPW - total) / 3.f;
+        if (!hero.empty()) put(hero, hw, hh, s, gap + hw * s / 2.f, false);
+        const float bx = kBPW - gap - bw * size * s / 2.f;
+        if (!boss.empty()) put(boss, bw, bh, s * size, bx, true);
+        hx = bx; hy = floorY + 14 - bh * size * s; cx0 = gap + hw * s / 2.f;
+        if (!gfx::Write(obj, img)) { obj0[k] = nullptr; return false; }
+        obj0[k] = obj;
+        key0[k] = key;
+    }
+    *headX = hx; *headY = hy; *heroX = cx0;
+    return true;
+}
+std::string Caps(std::string s) { for (auto& c : s) c = static_cast<char>(toupper(static_cast<unsigned char>(c))); return s; }
+void DrawBoss(const vsel::BossView& v) {
+    constexpr uint32_t kRed = 0xFFE02838;
+    const float pw = 1440.f, ph = 800.f, x0 = (kAreaW - pw) / 2.f, y0 = (kAreaH - ph) / 2.f, a = (std::min)(1.f, (v.frames + 1) / 8.f);
+    Q(0, 0, kAreaW, kAreaH, Alpha(0xB0000000, a));
+    const uint32_t hi = v.mover >= 0 ? cursor::ColorArgb(v.mover) : kGold;
+    Q(x0 - 4, y0 - 4, x0 + pw + 4, y0 + ph + 4, Alpha(kRed, a));
+    Q(x0, y0, x0 + pw, y0 + ph, Alpha(kPanelBg, a));
+    if (a < 0.99f) return;
+    T(x0 + kPad, y0 + kPad + 4, v.list ? "BOSS PRESETS" : "THE BOSS", 3.4f, 0xFFFFFFFF);
+    auto fitName = [](int ch) { const char* n = sprdata::CharName(ch); std::string s = Caps(n ? n : "?"); while (s.size() > 1 && TextW(s.c_str(), 1.7f) > 220.f) s.pop_back(); return s; };
+    const std::string nm = Caps(sprdata::CharName(v.boss.ch) ? sprdata::CharName(v.boss.ch) : "?");
+    // Left: the picture, the crown over the boss, its name and skin.
+    const float px = x0 + kPad, py = y0 + kPad + 56.f;
+    Q(px - 3, py - 3, px + kBPW + 3, py + kBPH + 3, 0xFF404050);
+    float hx = 0, hy = 0, chx = 0;
+    if (BossPicture(v, &hx, &hy, &chx)) {
+        overlay::TexQuad(X(px), Y(py), X(px + kBPW), Y(py + kBPH), kBossSetTex, 0xFFFFFFFF);
+        // who is who: the challenger beside the boss is there to show the size
+        const std::string who = "1P " + fitName(v.hero.ch);
+        const float ly = py + kBPH - 24.f;
+        T(px + chx - TextW(who.c_str(), 1.7f) / 2.f, ly, who.c_str(), 1.7f, cursor::ColorArgb(0));
+        T(px + hx - TextW("BOSS", 1.7f) / 2.f, ly, "BOSS", 1.7f, kGold);
+        const float cx = px + hx, cy = py + (std::max)(8.f, hy - 40.f);   // a small crown
+        Q(cx - 22, cy + 18, cx + 22, cy + 28, kGold);
+        for (int i = -1; i <= 1; i++) { Q(cx + i * 18 - 4, cy + 4, cx + i * 18 + 4, cy + 18, kGold); Q(cx + i * 18 - 2, cy - 2, cx + i * 18 + 2, cy + 4, kGold); }
+    }
+    float npx = 3.f;
+    while (npx > 1.8f && TextW(nm.c_str(), npx) > kBPW) npx -= 0.1f;
+    T(px, py + kBPH + 14, nm.c_str(), npx, kGold);
+    std::string sk = presetui::SkinName(v.boss);
+    while (!sk.empty() && TextW(sk.c_str(), 2.f) > kBPW) sk.pop_back();
+    T(px, py + kBPH + 44, sk.c_str(), 2.f, 0xFFB0B0C0);
+    // Right: the rows, or the presets.
+    const float rx = px + kBPW + 28.f, rw = x0 + pw - kPad - rx;
+    const auto& list = presets::List(presets::kBossList);
+    auto plate = [&](float ry, float rh, bool on, bool start) {
+        Q(rx, ry, rx + rw, ry + rh, start ? (on ? 0xFF2E6A3A : 0xFF1F4A28) : on ? 0xFF3A3A52 : 0xFF1E1E2A);
+        if (on) Frame(rx - 3, ry - 3, rx + rw + 3, ry + rh + 3, 3.f, hi);
+    };
+    auto fit = [&](std::string s, float p, float room) { while (!s.empty() && TextW(s.c_str(), p) > room) s.pop_back(); return s; };
+    if (v.list) {
+        constexpr int kVis = 5;
+        const int n = int(list.size()), top = (std::max)(0, (std::min)(v.sel - kVis / 2, n - kVis));
+        const float rh = 104.f;
+        for (int r = 0; r < kVis && top + r < n; r++) {
+            const presets::Preset& p = list[size_t(top + r)];
+            const float ry = py + r * (rh + 8.f);
+            plate(ry, rh, top + r == v.sel, false);
+            T(rx + 16, ry + 13, fit(Caps(p.name.empty() ? "PRESET" : p.name), 2.5f, rw - 32).c_str(), 2.5f, top + r == v.sel ? 0xFFFFFFFF : 0xFFB8B8C8);
+            // the settings on two lines in three columns (one line had to shrink: on the Deck's 800 lines its dots fell between the pixels, TheSplitScreenGuy 2026-12-31)
+            const char* lab[6] = {"SIZE ", "HEALTH ", "DAMAGE ", "METER ", "BLOCKS ", p.boss[5] ? "ARMOR " : "HYPERS "};
+            const int set[6] = {0, 8, 1, 2, 3, p.boss[5] ? 6 : 4};
+            for (int c = 0; c < 6; c++) {
+                static const float kCol[4] = {0.f, 0.28f, 0.68f, 1.f};   // (the middle one holds "BLOCKS WHEN BROKEN")
+                const float tx = rx + 16 + kCol[c % 3] * (rw - 32), ty = ry + 45 + (c / 3) * 27.f;
+                const std::string val = selgame::BossSetValue(set[c], p.boss[set[c]]);
+                T(tx, ty, lab[c], 2.2f, 0xFFB0B0C0);
+                T(tx + TextW(lab[c], 2.2f) + 2.2f, ty, fit(val, 2.2f, (kCol[c % 3 + 1] - kCol[c % 3]) * (rw - 32) - TextW(lab[c], 2.2f) - 6.f).c_str(), 2.2f, kGold);
+            }
+        }
+        if (top > 0) TC(rx + rw / 2, py - 20, "\x01", 2.f, 0xFFFFFFFF);
+        if (top + kVis < n) TC(rx + rw / 2, py + kVis * (rh + 8.f) + 2, "\x02", 2.f, 0xFFFFFFFF);
+    } else {
+        const float rh = 47.f, gap = 9.5f;
+        for (int r = 0; r < vsel::kBossRows; r++) {
+            const bool on = r == v.sel, start = r == vsel::kBossRows - 1;
+            const float ry = py + r * (rh + gap), ty = ry + rh / 2 - 2.8f * 3.5f;
+            plate(ry, rh, on, start);
+            if (start) { T(rx + 18, ty, "> ON TO THE STAGE", 2.8f, 0xFFFFFFFF); continue; }
+            const std::string label = r == 0 ? "PRESET" : selgame::BossSetLabel(selgame::BossRowSet(r - 1, v.set[5]));
+            T(rx + 18, ty, label.c_str(), 2.8f, on ? 0xFFFFFFFF : 0xFFC8C8D4);
+            std::string val = r == 0 ? (v.preset >= 0 ? Caps(list[size_t(v.preset)].name) : "CUSTOM") : selgame::BossSetValue(selgame::BossRowSet(r - 1, v.set[5]), v.set[selgame::BossRowSet(r - 1, v.set[5])]);
+            val = fit(val, 2.6f, rw - TextW(label.c_str(), 2.8f) - 130.f);
+            const float vw = TextW(val.c_str(), 2.6f), ex = rx + rw - 18;
+            T(ex - TextW(">", 2.6f), ty + 1, ">", 2.6f, on ? kGold : 0xFF707080);
+            T(ex - 34 - vw, ty + 1, val.c_str(), 2.6f, kGold);
+            if (r > 0) T(ex - 34 - vw - 34, ty + 1, "<", 2.6f, on ? kGold : 0xFF707080);
+        }
+        // What the row under the cursor does, or a note.
+        const char* help = v.msg ? v.msg : v.sel == 0 ? "A BOSS WITH ITS SKIN AND ALL OF THESE" : selgame::BossSetHelp(v.sel <= selgame::kBossRowN ? selgame::BossRowSet(v.sel - 1, v.set[5]) : v.set[5] ? 6 : 4);
+        T(rx, py + vsel::kBossRows * (rh + gap) + 6, fit(help, 1.9f, rw).c_str(), 1.9f, v.msg ? 0xFF60D060 : 0xFFB0B0C0);
+    }
+    const float fpx = 2.f, fy = y0 + ph - kPad - fpx * 11;
+    float x = x0 + kPad, w;
+    for (int s = 0; s < 2; s++) {
+        const int p = v.leads[s];
+        if (p < 0 || (s == 1 && p == v.leads[0])) continue;
+        char tag[4] = {char('1' + input::RealPlayer(p)), 'P', 0};
+        Chip(x, fy, tag, fpx, cursor::ColorArgb(p), 0xFF000000, &w);
+        x += w + fpx * 3;
+    }
+    auto hint = [&](const char* btn, uint32_t col, const char* what) {
+        Chip(x, fy, btn, fpx, col, 0xFF000000, &w);
+        x += w + fpx * 2;
+        T(x, fy + fpx * 2, what, fpx, 0xFFFFFFFF);
+        x += TextW(what, fpx) + fpx * 7;
+    };
+    if (v.list) { hint("A", 0xFF60D060, "USE THIS BOSS"); hint("B", 0xFFE05050, "BACK"); return; }
+    hint("A", 0xFF60D060, v.sel == vsel::kBossRows - 1 ? "STAGE" : v.sel == 0 ? "PRESETS" : "CHANGE");
+    hint("X", 0xFF5090F0, "SAVE THE BOSS");
+    hint("Y", 0xFFF0C040, selgame::BossChallengers() == 1 ? "SAVE THE CHALLENGER" : "SAVE THE CHALLENGERS");
+}
+
 void Draw(float boost) {
+    if (const vsel::BossView bv = vsel::Boss(); bv.open) { DrawBoss(bv); return; }
     vsel::MusicView mv = vsel::Music();
     if (mv.open && mv.dr) { DrawDr(boost, mv); return; }
     if (mv.open) { DrawMusic(boost, mv); return; }
@@ -666,6 +837,11 @@ void Draw(float boost) {
         x += TextW("PLATFORMS", fpx) + fpx * 3;
         const bool always = vsel::PlatformsAlwaysHere(), on = always || customstage::PlatformsOn();
         Chip(x, fy, always ? "ALWAYS ON" : on ? "ON" : "OFF", fpx, on ? 0xFF40A060 : 0xFF904040, 0xFFFFFFFF, &w);
+    }
+    if (selgame::BossClash()) {   // B: back to the boss screen
+        const float bw = TextW("BOSS", fpx), ex = x0 + pw - kPad - bw;
+        T(ex, fy + fpx * 2, "BOSS", fpx, 0xFFFFFFFF);
+        Chip(ex - fpx * 12, fy, "B", fpx, 0xFFE05050, 0xFF000000, &w);
     }
 
     // The floor panel over it all (TheSplitScreenGuy 2026-12-21): the picked floor-break stage's floors, A starts the match there.

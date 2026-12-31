@@ -1620,7 +1620,7 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
                   ",\"hyperBgClash\":" + std::to_string(hyperbg::ClashModeSetting()) +
                   ",\"hyperBgSolo\":" + std::to_string(hyperbg::SoloModeSetting()) + ",\"hyperBgTeam\":" + std::to_string(hyperbg::TeamModeSetting()) + ",\"hyperPartsTeam\":" + std::to_string(hyperbg::TeamPartsSetting()) +
                   ",\"hyperParts\":" + std::to_string(hyperbg::PartsSetting()) +
-                  ",\"hyperPartsClash\":" + std::to_string(hyperbg::ClashPartsSetting()) + ",\"randomPalette\":" + (skins::RandomPaletteSetting() ? "1" : "0") + ",\"teamArrows\":" + (selgame::TeamArrows() ? "1" : "0") + ",\"songBanner\":" + (music::SongBanner() ? "1" : "0") + ",\"sphereFx\":" + (selfx::Enabled() ? "1" : "0") + TeamColorsJson() +
+                  ",\"hyperPartsClash\":" + std::to_string(hyperbg::ClashPartsSetting()) + ",\"randomPalette\":" + (skins::RandomPaletteSetting() ? "1" : "0") + ",\"teamArrows\":" + (selgame::TeamArrows() ? "1" : "0") + ",\"bossArmorFx\":" + (selgame::ArmorFx() ? "1" : "0") + ",\"songBanner\":" + (music::SongBanner() ? "1" : "0") + ",\"sphereFx\":" + (selfx::Enabled() ? "1" : "0") + TeamColorsJson() +
                   PerfJson() +
                   ",\"vanillaKey\":" + std::to_string(GetPrivateProfileIntW(L"keys", L"vanillaKey", 45,
                       (g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini").c_str())) + "}", "application/json");
@@ -1766,6 +1766,16 @@ void Route(SOCKET c, bool get, bool post, const std::string& path, const std::st
         std::wstring ini = g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini";
         bool ok = WritePrivateProfileStringW(L"clash", L"teamArrows", on ? L"1" : L"0", ini.c_str()) != FALSE;
         Logf("editsrv: setting teamArrows = %d%s", on ? 1 : 0, ok ? "" : " (party.ini not written)");
+        ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
+        return;
+    }
+    // POST /api/settings/bossArmorFx/<0|1> -> [clash] bossArmorFx (Boss Clash: the super armor on the boss's sprite, at once)
+    if (post && path.rfind("/api/settings/bossArmorFx/", 0) == 0) {
+        const bool on = atoi(path.c_str() + strlen("/api/settings/bossArmorFx/")) != 0;
+        selgame::SetArmorFx(on);
+        std::wstring ini = g_editorDir.substr(0, g_editorDir.find_last_of(L"\\/")) + L"\\party.ini";
+        bool ok = WritePrivateProfileStringW(L"clash", L"bossArmorFx", on ? L"1" : L"0", ini.c_str()) != FALSE;
+        Logf("editsrv: setting bossArmorFx = %d%s", on ? 1 : 0, ok ? "" : " (party.ini not written)");
         ReplyText(c, ok ? 200 : 500, ok ? "ok" : "party.ini not written", "text/plain");
         return;
     }

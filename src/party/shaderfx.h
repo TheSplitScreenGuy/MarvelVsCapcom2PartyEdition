@@ -53,6 +53,8 @@ void SetFighterTint(float r, float g, float b, float amount, float glow);
 // Draw thread (atmos rewrite, every frame): the effect-colour masks of this frame's mixed tiles (fxcolors.h); a tile
 // marked 0x40 + row * 2 (+1 facing right) draws its colours with bit c of rows[row] set as effects (not fighter).
 void SetFxRows(const uint16_t* rows, int n);
+// Draw thread (atmos rewrite, every frame of a Boss Clash): feet x, y and one sprite texel's width, height in NDC, armor, crack, grow, flash.
+void SetBossGlass(const float v[11]);
 void SetEnabled(bool on);       // party.ini [gfx] shaders, editor toggle
 bool Enabled();
 // Fighter lighting: 0 rim glow along the lower edges, 1 normal maps (screen-space, normal_pass.hlsl).

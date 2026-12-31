@@ -26,7 +26,7 @@ constexpr int kW = 800, kHeaderH = 100, kPad = 22, kCardW = (kW - 2 * kPad - 12)
 constexpr int kFolderY = kHeaderH + 16, kSectionY = kFolderY + 62, kCardsY = kSectionY + 24, kRows = (kOpts + 1) / 2;
 constexpr int kBarY = kCardsY + kRows * (kCardH + kCardGap) + 4, kLogY = kBarY + 18, kLogH = 84, kBtnY = kLogY + kLogH + 14, kH = kBtnY + 34 + 18;
 enum { idBrowse = 100, idInstall, idUninstall, idClose, idFolder, idDlgYes = 110, idDlgNo, idNone = -1 };
-enum Dialog { kNoDialog, kAskUninstall, kAskSpace, kDone };
+enum Dialog { kNoDialog, kAskUninstall, kAskSpace, kDone, kUpdate };
 
 struct Ui {
     int sc = 1;
@@ -47,6 +47,11 @@ struct Ui {
     std::atomic<bool> picking{false}, pickDone{false};
     std::string picked;
     bool quit = false;
+    // the check for a newer version, then its download, on a thread of their own
+    std::thread updater;
+    std::atomic<bool> checkDone{false}, loading{false}, loadDone{false};
+    std::string newSetup;   // downloaded: started when the window has closed
+    int noteScroll = 0, noteMost = 0;
 
     int S(int v) const { return v * sc; }
     const atlas::Font& F(int which) const {   // 0 body 14, 1 card 15, 2 small 12, 3 section 12 bold, 4 title 40
@@ -72,10 +77,10 @@ struct Ui {
     }
     Rect BarRect() const { return {S(kPad), S(kBarY), S(kW - kPad), S(kBarY + 8)}; }
     Rect LogRect() const { return {S(kPad), S(kLogY), S(kW - kPad), S(kLogY + kLogH)}; }
-    Rect DlgRect() const { const int w = S(dialog == kDone ? 620 : 500), h = S(dialog == kDone ? 310 : 190); return {(W() - w) / 2, (H() - h) / 2, (W() + w) / 2, (H() + h) / 2}; }
+    Rect DlgRect() const { const int w = S(dialog == kDone || dialog == kUpdate ? 620 : 500), h = S(dialog == kDone ? 310 : dialog == kUpdate ? 470 : 190); return {(W() - w) / 2, (H() - h) / 2, (W() + w) / 2, (H() + h) / 2}; }
     Rect DlgBtn(int id) const {
         const Rect d = DlgRect();
-        const int bw = S(dialog == kAskSpace ? 150 : 120);
+        const int bw = S(dialog == kAskSpace ? 150 : dialog == kUpdate ? 190 : 120);
         if (id == idDlgYes) return {d.r - S(20) - bw, d.b - S(20) - S(34), d.r - S(20), d.b - S(20)};
         return {d.r - S(30) - 2 * bw, d.b - S(20) - S(34), d.r - S(30) - bw, d.b - S(20)};
     }
@@ -134,11 +139,14 @@ struct Ui {
             c.Text(F(0), l, S(kPad) + S(2), y, RGB(214, 206, 230));
             y += canvas::LineH(F(0)) - S(1);
         }
-        if (!g_built.empty()) c.TextIn(F(2), "Build " + g_built, {w - S(300), S(8), w - S(14), S(28)}, kBlue, canvas::Canvas::kRight);
+        if (!g_built.empty()) {
+            c.Fill({w - S(178), S(7), w - S(8), S(31)}, RGB(20, 16, 40));   // (the text ran over the slashes)
+            c.TextIn(F(2), "Version " PARTY_VERSION "  \xC2\xB7  " + g_built, {w - S(300), S(9), w - S(16), S(29)}, kBlue, canvas::Canvas::kRight);
+        }
     }
     void Button(int id, const std::string& label, bool primary) {
         const Rect r = BtnRect(id);
-        const bool dis = busy && id != idClose ? true : (busy && id == idClose);
+        const bool dis = busy && !(id == idClose && loading);
         const bool down = pressed == id && hover == id, hot = hover == id && !dis;
         Color fill = primary ? (down ? RGB(180, 16, 170) : hot ? RGB(244, 70, 234) : kPink) : (down ? kEdge : hot ? RGB(38, 43, 56) : kPanel);
         if (dis) fill = kPanel;
@@ -245,6 +253,11 @@ struct Ui {
             title = "Not much space";
             text = spaceText;
             yes = "Install anyway";
+        } else if (dialog == kUpdate) {
+            title = "Version " + g_up.version + " is out";
+            text = "You are running the setup of version " + g_upMine + ". What's new:";
+            yes = "Download";
+            no = "Not now";
         } else {
             title = "Installed. Two more steps in Steam";
             text = "In Steam, right-click MARVEL vs. CAPCOM Fighting Collection > Properties, then:\n1. Compatibility: tick \"Force the use of a specific Steam Play compatibility tool\" and pick Proton Experimental.\n2. General > Launch Options: enter this (quotes included):";
@@ -261,6 +274,28 @@ struct Ui {
                 cv.Text(F(2), l, d.l + S(20), y, kMuted);
                 y += canvas::LineH(F(2));
             }
+        }
+        if (dialog == kUpdate) {
+            const Rect box{d.l + S(20), y + S(6), d.r - S(20), d.b - S(68)};
+            cv.Box(box, kEditBg, kEdge, S(6));
+            std::vector<std::string> lines;
+            size_t i = 0;
+            while (i <= g_up.notes.size()) {
+                size_t e = g_up.notes.find('\n', i);
+                if (e == std::string::npos) e = g_up.notes.size();
+                const std::vector<std::string> l = canvas::Wrap(F(0), g_up.notes.substr(i, e - i), box.W() - S(28));
+                if (l.empty()) lines.push_back(""); else lines.insert(lines.end(), l.begin(), l.end());
+                i = e + 1;
+            }
+            const int lh = canvas::LineH(F(0)), fit = (box.H() - S(12)) / lh;
+            noteMost = std::max(0, int(lines.size()) - fit);
+            noteScroll = std::clamp(noteScroll, 0, noteMost);
+            for (int k = 0; k < fit && noteScroll + k < int(lines.size()); k++) cv.Text(F(0), lines[size_t(noteScroll + k)], box.l + S(10), box.t + S(6) + k * lh, kText);
+            if (noteMost > 0) {
+                const int th = std::max(S(16), box.H() * fit / int(lines.size())), ty = box.t + (box.H() - th) * noteScroll / noteMost;
+                cv.Round({box.r - S(7), ty + S(3), box.r - S(3), ty + th - S(3)}, S(2), kMuted);
+            }
+            cv.TextIn(F(2), Mb(g_up.size) + " from GitHub", {d.l + S(20), d.b - S(54), d.l + S(180), d.b - S(20)}, kMuted, canvas::Canvas::kVCenter);
         }
         auto btn = [&](int id, const std::string& label, bool primary) {
             const Rect r = DlgBtn(id);
@@ -296,13 +331,21 @@ struct Ui {
         cv.TextIn(F(3), "ABOUT", {S(kPad), S(kBtnY - 4), abR, S(kBtnY + 12)}, kBlue, 0);
         cv.TextIn(F(2), "Developed by Claude Code \xC2\xB7 Directed by TheSplitScreenGuy", {S(kPad), S(kBtnY + 12), abR, S(kBtnY + 28)}, kMuted, canvas::Canvas::kEllipsis);
         cv.TextIn(F(2), "Some sprites made with Gemini \xC2\xB7 some music with ACE-Step", {S(kPad), S(kBtnY + 28), abR, S(kBtnY + 44)}, kMuted, canvas::Canvas::kEllipsis);
-        Button(idInstall, busy && lastWasInstall ? "Installing..." : "Install", true);
+        Button(idInstall, loading ? "Downloading..." : busy && lastWasInstall ? "Installing..." : "Install", true);
         Button(idUninstall, "Uninstall", false);
-        Button(idClose, "Close", false);
+        Button(idClose, loading ? "Cancel" : "Close", false);
         if (open >= 0) Overlay();
         if (dialog != kNoDialog) DialogPanel();
     }
 
+    void StartCheck() { updater = std::thread([this] { CheckForUpdate(); checkDone = true; }); }
+    void StartDownload() {
+        if (busy) return;
+        if (updater.joinable()) updater.join();
+        busy = loading = true;
+        g_cancel = false;
+        updater = std::thread([this] { newSetup = DownloadUpdate(); loadDone = true; });
+    }
     // ---- what clicks and keys do
     void Run(bool install) {
         if (busy) return;
@@ -372,7 +415,7 @@ struct Ui {
     void Activate(int id, int x, int y) {
         if (dialog != kNoDialog) {
             const Dialog d = dialog;
-            if (id == idDlgYes) { dialog = kNoDialog; if (d == kAskUninstall) Run(false); else if (d == kAskSpace) Run(true); }
+            if (id == idDlgYes) { dialog = kNoDialog; if (d == kAskUninstall) Run(false); else if (d == kAskSpace) Run(true); else if (d == kUpdate) StartDownload(); }
             else if (id == idDlgNo) dialog = kNoDialog;
             return;
         }
@@ -386,6 +429,7 @@ struct Ui {
         if (id == idBrowse) Browse();
         else if (id == idInstall && !busy) StartInstall();
         else if (id == idUninstall && !busy) { if (!Trim(folder).empty()) dialog = kAskUninstall; }
+        else if (id == idClose && loading) g_cancel = true;
         else if (id == idClose && !busy) quit = true;
     }
     void Press(int x, int y) {
@@ -418,6 +462,8 @@ struct Ui {
             if (sym == 0xff0d || sym == 0xff8d) Activate(idDlgYes, 0, 0);
             else if (sym == 0xff1b && HasNo()) dialog = kNoDialog;
             else if (sym == 0xff1b) dialog = kNoDialog;
+            else if (dialog == kUpdate && (sym == 0xff52 || sym == 0xff54)) noteScroll += sym == 0xff52 ? -1 : 1;
+            else if (dialog == kUpdate && (sym == 0xff55 || sym == 0xff56)) noteScroll += sym == 0xff55 ? -10 : 10;
             return;
         }
         if (open >= 0 && sym == 0xff1b) { open = -1; return; }
@@ -447,6 +493,20 @@ struct Ui {
             if (!picked.empty()) { folder = picked; caret = folder.size(); found = false; if (!Exists(folder + "/" + kExeName)) ::Log("That folder has no " + std::string(kExeName) + "."); }
             changed = true;
         }
+        if (checkDone && !busy && dialog == kNoDialog) {
+            checkDone = false;
+            if (updater.joinable()) updater.join();
+            LogUpdate();
+            if (g_up.newer) dialog = kUpdate;
+            changed = true;
+        }
+        if (loadDone) {
+            loadDone = false;
+            if (updater.joinable()) updater.join();
+            busy = loading = false;
+            if (newSetup.empty()) g_progress = -1; else quit = true;
+            changed = true;
+        }
         if (workDone) {
             workDone = false;
             if (worker.joinable()) worker.join();
@@ -456,7 +516,7 @@ struct Ui {
         }
         return changed;
     }
-    ~Ui() { if (worker.joinable()) worker.join(); if (picker.joinable()) picker.detach(); }
+    ~Ui() { g_cancel = true; if (updater.joinable()) updater.detach(); if (worker.joinable()) worker.join(); if (picker.joinable()) picker.detach(); }
 };
 
 // The window's icon: the header's sweep and slashes in a square.
@@ -480,7 +540,8 @@ inline int Screenshot(const std::string& path, int openCard, const std::string& 
     u.folder = folder;
     u.caret = folder.size();
     u.open = openCard;
-    u.dialog = dlg == "uninstall" ? kAskUninstall : dlg == "space" ? kAskSpace : dlg == "done" ? kDone : kNoDialog;
+    u.dialog = dlg == "uninstall" ? kAskUninstall : dlg == "space" ? kAskSpace : dlg == "done" ? kDone : dlg == "update" ? kUpdate : kNoDialog;
+    if (u.dialog == kUpdate) { CheckForUpdate(); LogUpdate(); }
     u.spaceText = "Only 812 MB is free on that drive; the options you picked need up to about 1180 MB (less for files you already have). Turn off some stage sets, or free some space first.";
     if (busyShot) {
         u.busy = true;
@@ -497,12 +558,12 @@ inline int Screenshot(const std::string& path, int openCard, const std::string& 
 
 #ifndef _WIN32
 // Opens the window and runs it. false = no window could be opened (why says why): use the text menu instead.
-inline bool Run(std::string& why) {
+inline bool Run(std::string& why, const std::string& given) {
     x11::Conn c;
     if (!c.Open(why)) return false;
     Ui u;
     u.sc = c.screenH >= 1500 ? 2 : 1;
-    u.folder = FindGame();
+    u.folder = !given.empty() && Exists(given + "/" + kExeName) ? given : FindGame();
     u.caret = u.folder.size();
     u.found = !u.folder.empty();
     ::Log(u.found ? "Found the game through Steam." : "Couldn't find the game through Steam: press Browse... and pick its folder.");
@@ -540,6 +601,7 @@ inline bool Run(std::string& why) {
         c.Prop(win, icon, 6, 32, v.data(), uint32_t(v.size()));
     }
     { x11::Req r(8, 0); r.U32(win); c.Send(r); }                                        // MapWindow
+    u.StartCheck();
     bool dirty = true;
     int lastProg = -2;
     size_t lastLines = 0;
@@ -555,6 +617,7 @@ inline bool Run(std::string& why) {
             else if (type == 8) { if (u.hover != idNone) { u.hover = idNone; dirty = true; } }   // LeaveNotify
             else if (type == 4) {                                                       // ButtonPress
                 if (e[1] == 1) u.Press(ex, ey);
+                else if (u.dialog == kUpdate && (e[1] == 4 || e[1] == 5)) u.noteScroll += e[1] == 4 ? -3 : 3;
                 else if (e[1] == 4 && u.LogRect().In(ex, ey)) u.logScroll++;
                 else if (e[1] == 5 && u.LogRect().In(ex, ey)) u.logScroll = std::max(0, u.logScroll - 1);
                 dirty = true;
@@ -574,6 +637,7 @@ inline bool Run(std::string& why) {
             dirty = false;
         }
     }
+    if (!u.newSetup.empty()) StartSetup(u.newSetup, Trim(u.folder), false);
     return true;
 }
 #endif

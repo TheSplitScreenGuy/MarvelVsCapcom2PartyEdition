@@ -44,6 +44,9 @@ bool BossStrip(int side, int pick, int ch);
 // party.cpp, every step: true only in a Party Edition launch where a player picked an Abyss form. Gates the
 // Abyss art in the game's own texture fills (winner screen, select banners), so the arcade boss stays vanilla.
 void SetBossArt(bool on);
+// Round robin (2026-12-29): the winner screen shows these portraits (rows bottom-up, by place in the team) whoever won the match
+// the game ended through; nullptr = off.
+void SetWinnerArt(const std::vector<uint32_t>* art3);
 // The Abyss forms' VERSUS art (screen file 0x1B section 2, shared by 0x18..0x1A): 128x128 RGBA, rows bottom-up.
 bool BossFaceRgba(int ch, std::vector<uint32_t>* out);
 // Abyss 2 / 3 select-tile face (64x64 RGBA, rows top-down) cropped from the winner art; false = none (Abyss 1).

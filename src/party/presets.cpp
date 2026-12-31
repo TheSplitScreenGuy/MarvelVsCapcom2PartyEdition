@@ -15,7 +15,10 @@ SRWLOCK g_fileLock = SRWLOCK_INIT;   // file reads / writes (editor thread + gam
 volatile LONG g_want = 1;            // bumped by every write; the game thread reloads when it differs
 LONG g_have = 0;
 int g_gen = 0;
-std::vector<Preset> g_list[kMaxSize];
+std::vector<Preset> g_list[kLists];
+std::string KeyOf(int list) { return list <= kMaxSize ? std::to_string(list) : list == kBossList ? "boss" : "c" + std::to_string(list - kChalList); }
+const char* const kBossKeys[kBossVals] = {"size", "damage", "meter", "blocking", "armor", "breakBy", "breakDamage", "armorBack", "health"};
+constexpr int kBossMin[kBossVals] = {100, 100, 100, 0, 1, 0, 5, 3, 100}, kBossMax[kBossVals] = {300, 300, 500, 2, 5, 1, 20, 15, 900};
 
 void Logf(const char* fmt, ...) {
     if (!g_log) return;
@@ -136,8 +139,8 @@ int Int(const J* v, int def) { return v && v->t == J::Num ? int(v->n) : def; }
 std::string Text(const J* v) { return v && v->t == J::Str ? v->s : std::string(); }
 
 // The document -> preset lists. Invalid entries are skipped (false only when it isn't a preset file).
-bool Decode(const std::string& text, std::vector<Preset> out[kMaxSize], std::string* err) {
-    for (int i = 0; i < kMaxSize; i++) out[i].clear();
+bool Decode(const std::string& text, std::vector<Preset> out[kLists], std::string* err) {
+    for (int i = 0; i < kLists; i++) out[i].clear();
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) return true;   // empty file = no presets
     Parser ps{text.data(), text.data() + text.size()};
     J root;
@@ -145,9 +148,9 @@ bool Decode(const std::string& text, std::vector<Preset> out[kMaxSize], std::str
     const J* all = root.Get("presets");
     if (!all) return true;
     if (all->t != J::Obj) { if (err) *err = "\"presets\" must be an object"; return false; }
-    for (int size = 1; size <= kMaxSize; size++) {
-        char key[2] = {char('0' + size), 0};
-        const J* lst = all->Get(key);
+    for (int list = 1; list <= kLists; list++) {
+        const int size = ListSize(list);
+        const J* lst = all->Get(KeyOf(list).c_str());
         if (!lst || lst->t != J::Arr) continue;
         for (const J& e : lst->a) {
             if (e.t != J::Obj) continue;
@@ -155,6 +158,9 @@ bool Decode(const std::string& text, std::vector<Preset> out[kMaxSize], std::str
             if (!picks || picks->t != J::Arr || int(picks->a.size()) != size) continue;
             Preset p;
             p.size = size;
+            p.list = list;
+            if (const J* b = e.Get("boss"); list == kBossList && b && b->t == J::Obj)
+                for (int k = 0; k < kBossVals; k++) p.boss[k] = (std::max)(kBossMin[k], (std::min)(kBossMax[k], Int(b->Get(kBossKeys[k]), p.boss[k])));
             p.name = Text(e.Get("name"));
             if (p.name.size() > 64) p.name.resize(64);
             bool good = true;
@@ -170,7 +176,7 @@ bool Decode(const std::string& text, std::vector<Preset> out[kMaxSize], std::str
                 if (q.ch < 0 || q.ch > 0x3A || q.color < 0 || q.color > 5 || q.assist < 0 || q.assist > 2) good = false;
                 // (Duplicates on a team are allowed since 2026-11-24: vsel enters them past MvC2's own check.)
             }
-            if (good) out[size - 1].push_back(p);
+            if (good) out[list - 1].push_back(p);
         }
     }
     return true;
@@ -187,12 +193,13 @@ void Esc(std::string& o, const std::string& s) {
     o += '"';
 }
 
-std::string Encode(const std::vector<Preset> lists[kMaxSize]) {
+std::string Encode(const std::vector<Preset> lists[kLists]) {
     std::string o = "{\"version\":1,\"presets\":{";
-    for (int size = 1; size <= kMaxSize; size++) {
-        if (size > 1) o += ",";
-        o += "\"" + std::to_string(size) + "\":[";
-        const auto& l = lists[size - 1];
+    for (int list = 1; list <= kLists; list++) {
+        const int size = ListSize(list);
+        if (list > 1) o += ",";
+        o += "\"" + KeyOf(list) + "\":[";
+        const auto& l = lists[list - 1];
         for (size_t i = 0; i < l.size(); i++) {
             const Preset& p = l[i];
             o += i ? ",\n  {\"name\":" : "\n  {\"name\":";
@@ -205,7 +212,13 @@ std::string Encode(const std::vector<Preset> lists[kMaxSize]) {
                 Esc(o, q.skin);
                 o += ",\"color\":" + std::to_string(q.color) + ",\"assist\":" + std::to_string(q.assist) + "}";
             }
-            o += "]}";
+            o += "]";
+            if (list == kBossList) {
+                o += ",\"boss\":{";
+                for (int k = 0; k < kBossVals; k++) o += std::string(k ? ",\"" : "\"") + kBossKeys[k] + "\":" + std::to_string(p.boss[k]);
+                o += "}";
+            }
+            o += "}";
         }
         o += l.empty() ? "]" : "\n]";
     }
@@ -221,6 +234,7 @@ bool ReadFileText(std::string* out) {
     size_t n;
     while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && out->size() < 8 * 1024 * 1024) out->append(buf, n);
     fclose(f);
+    if (out->compare(0, 3, "\xEF\xBB\xBF") == 0) out->erase(0, 3);   // (saved by a text editor as "UTF-8 with BOM")
     return true;
 }
 
@@ -251,11 +265,16 @@ void Ensure() {
     if (!have) text.clear();
     if (!Decode(text, g_list, &err)) Logf("presets: %ls unreadable (%s)", g_path.c_str(), err.c_str());
     g_gen++;
-    Logf("presets: loaded %zu / %zu / %zu / %zu (1 / 2 / 3 / 6 fighters)", g_list[0].size(), g_list[1].size(), g_list[2].size(), g_list[5].size());
+    size_t chal = 0;
+    for (int n = 1; n <= 5; n++) chal += g_list[kChalList + n - 1].size();
+    Logf("presets: loaded %zu / %zu / %zu / %zu (1 / 2 / 3 / 6 fighters), %zu boss, %zu challengers", g_list[0].size(), g_list[1].size(), g_list[2].size(), g_list[5].size(), g_list[kBossList - 1].size(), chal);
 }
 
-bool SamePreset(const Preset& a, const Preset& b) {
+}  // namespace
+
+bool Same(const Preset& a, const Preset& b) {
     if (a.size != b.size) return false;
+    if (a.list == kBossList) for (int k = 0; k < kBossVals; k++) if (a.boss[k] != b.boss[k]) return false;
     for (int k = 0; k < a.size; k++) {
         const Pick &x = a.picks[k], &y = b.picks[k];
         if (x.ch != y.ch || x.skin != y.skin || x.assist != y.assist) return false;
@@ -264,35 +283,39 @@ bool SamePreset(const Preset& a, const Preset& b) {
     return true;
 }
 
-}  // namespace
-
 void SetPath(const std::wstring& file) { g_path = file; InterlockedIncrement(&g_want); }
 void SetLog(void (*log)(const char*)) { g_log = log; }
 
-const std::vector<Preset>& List(int size) {
+const std::vector<Preset>& List(int list) {
     Ensure();
-    if (size < 1) size = 1;
-    if (size > kMaxSize) size = kMaxSize;
-    return g_list[size - 1];
+    return g_list[(std::max)(1, (std::min)(kLists, list)) - 1];
 }
 
 int Generation() { Ensure(); return g_gen; }
 
 int Add(const Preset& p) {
-    if (p.size < 1 || p.size > kMaxSize) return -1;
+    const int list = p.list ? p.list : p.size;
+    if (p.size < 1 || p.size > kMaxSize || list < 1 || list > kLists || ListSize(list) != p.size) return -1;
     AcquireSRWLockExclusive(&g_fileLock);
     // Re-read under the lock (the editor may have written since the last load).
     std::string text, err;
-    std::vector<Preset> lists[kMaxSize];
-    if (!ReadFileText(&text)) text.clear();
+    std::vector<Preset> lists[kLists];
+    if (!ReadFileText(&text)) {
+        text.clear();
+        if (GetFileAttributesW(g_path.c_str()) != INVALID_FILE_ATTRIBUTES) {   // there, but another program holds it: never start a new one
+            ReleaseSRWLockExclusive(&g_fileLock);
+            Logf("presets: not saved, %ls can't be read right now", g_path.c_str());
+            return -1;
+        }
+    }
     if (!Decode(text, lists, &err)) {
         ReleaseSRWLockExclusive(&g_fileLock);
         Logf("presets: not saved, %ls unreadable (%s)", g_path.c_str(), err.c_str());
         return -1;
     }
-    for (const Preset& q : lists[p.size - 1])
-        if (SamePreset(q, p)) { ReleaseSRWLockExclusive(&g_fileLock); return 0; }
-    lists[p.size - 1].push_back(p);
+    for (const Preset& q : lists[list - 1])
+        if (Same(p, q)) { ReleaseSRWLockExclusive(&g_fileLock); return 0; }
+    lists[list - 1].push_back(p);
     bool ok = WriteFileText(Encode(lists));
     ReleaseSRWLockExclusive(&g_fileLock);
     InterlockedIncrement(&g_want);
@@ -302,7 +325,7 @@ int Add(const Preset& p) {
 
 std::string ReadJson() {
     std::string text, err;
-    std::vector<Preset> lists[kMaxSize];
+    std::vector<Preset> lists[kLists];
     AcquireSRWLockShared(&g_fileLock);
     bool have = ReadFileText(&text);
     ReleaseSRWLockShared(&g_fileLock);
@@ -311,9 +334,17 @@ std::string ReadJson() {
 }
 
 bool WriteJson(const std::string& json, std::string* err) {
-    std::vector<Preset> lists[kMaxSize];
+    std::vector<Preset> lists[kLists];
     if (!Decode(json, lists, err)) return false;
     AcquireSRWLockExclusive(&g_fileLock);
+    // A file that can't be read (a slip while editing it by hand) shows as empty in the editor: kept as .bad before it is replaced.
+    std::string old, why;
+    std::vector<Preset> was[kLists];
+    if (ReadFileText(&old) && !Decode(old, was, &why)) {
+        const bool kept = CopyFileW(g_path.c_str(), (g_path + L".bad").c_str(), FALSE) != FALSE;
+        Logf("presets: the old file was unreadable (%s), %s", why.c_str(), kept ? "kept as party_presets.json.bad" : "and no copy could be made: not replaced");
+        if (!kept) { ReleaseSRWLockExclusive(&g_fileLock); if (err) *err = "the old presets file can't be read"; return false; }
+    }
     bool ok = WriteFileText(Encode(lists));
     ReleaseSRWLockExclusive(&g_fileLock);
     InterlockedIncrement(&g_want);

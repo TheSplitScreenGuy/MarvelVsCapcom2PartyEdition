@@ -379,6 +379,11 @@ bool g_repeating = false;
 // stage on the same base stage kept the old song - the game only re-requests a song it isn't playing): the mod asks.
 bool g_needReq = false;
 int g_waitSteps = 0;
+// Side-by-side matches (2026-12-29, TheSplitScreenGuy: no music in a tournament): the game asks for a song only when it isn't the one it
+// thinks is playing, and that is one note for all matches - when a match other than the shown one loaded first, its request was
+// dropped and the shown one never asked. Such a request is remembered and played by the mod once the fight runs.
+bool g_battleOn = false;    // battle music was queued since the last stop / menu music
+bool g_hiddenReq = false;   // the wait is for a hidden match's request (short wait)
 volatile LONG g_banner = 1;
 // One play-through of a vanilla song in steps: samples of the last Ogg page (granule position) / 48 kHz x 60.
 std::vector<std::pair<std::string, int>> g_vanLen;
@@ -511,6 +516,7 @@ bool Filter(uint32_t op, uint32_t& a, uint32_t& b, uint32_t& c) {
         return true;
     }
     if (op == 0) {
+        g_battleOn = false;
         StopCustom(); CollRestore();
         g_haveStop = true; g_stopA = a; g_stopB = b; g_stopC = c;
         if (!g_cycling && !g_repeating) { g_curTrack = -1; g_songLen = 0; }
@@ -520,9 +526,10 @@ bool Filter(uint32_t op, uint32_t& a, uint32_t& b, uint32_t& c) {
     if (g_collReplay && b == g_collReq) { g_collReplay = false; return true; }
     StopCustom();
     CollRestore();
-    if (b > kBattleReqMax) { g_songLen = 0; return true; }   // menu / ranking music: no banner, no change
+    if (b > kBattleReqMax) { g_battleOn = false; g_songLen = 0; return true; }   // menu / ranking music: no banner, no change
     g_lastReq = b; g_lastA = a; g_lastC = c;
-    g_needReq = false;
+    g_needReq = g_hiddenReq = false;
+    g_battleOn = true;
     const uint32_t own = b;
     if (!g_enabled) return true;
     int t = Resolve();
@@ -553,6 +560,16 @@ bool Filter(uint32_t op, uint32_t& a, uint32_t& b, uint32_t& c) {
     return true;                         // couldn't play it: the stage's own music
 }
 
+void HiddenPlay(uint32_t a, uint32_t b, uint32_t c) {
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (b > kBattleReqMax) return;
+    Logf("music: battle music %02X asked for by another match%s", b, g_battleOn ? " (already playing)" : "");
+    g_lastReq = b; g_lastA = a; g_lastC = c;
+    if (g_battleOn) return;
+    g_needReq = g_hiddenReq = true;
+    g_waitSteps = 0;
+}
+
 // Pause watch: MvC2 doesn't step while the collection's pause menu is open (or the game is left); the custom
 // voice is paused then and resumed by the next Tick.
 DWORD WINAPI PauseWatch(LPVOID) {
@@ -575,6 +592,7 @@ void Install() {
     done = true;
     Reload();
     simul::SetBgmFilter(&Filter);
+    simul::SetHiddenBgm(&HiddenPlay);
     CloseHandle(CreateThread(nullptr, 0, PauseWatch, nullptr, 0, nullptr));
 }
 
@@ -698,7 +716,7 @@ void Choose(int entry) {
     std::lock_guard<std::mutex> lk(g_mx);
     g_choice = entry;
     g_collLen = 0; g_collSteps = 0;   // (the last match's song: its replay timer must not run into this match)
-    g_needReq = true; g_waitSteps = 0;
+    g_needReq = true; g_hiddenReq = false; g_waitSteps = 0;
     Logf("music: chosen %s", EntryName(entry).c_str());
 }
 int Chosen() { return g_choice; }
@@ -748,7 +766,7 @@ void Tick(bool inMatch) {
         }
         // A new choice, the match running 6 s, and still no battle-music request: ask for it ourselves.
         if (!inMatch) g_waitSteps = 0;
-        else if (g_enabled && g_needReq && ++g_waitSteps >= 360 && g_lastReq <= kBattleReqMax) { g_needReq = false; ask = true; }
+        else if ((g_enabled || g_hiddenReq) && g_needReq && ++g_waitSteps >= (g_hiddenReq ? 30 : 360) && g_lastReq <= kBattleReqMax) { g_needReq = g_hiddenReq = false; ask = true; }
     }
     auto queue = reinterpret_cast<void (*)(uint32_t, uint32_t, uint32_t, uint32_t)>(0x14006B5D0);
     if (change) {   // (outside the lock: the queue runs Filter)

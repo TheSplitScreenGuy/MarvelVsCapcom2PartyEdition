@@ -22,13 +22,18 @@ Marvel vs. Capcom 2 entry stays exactly as it was.
 ## Features
 
 - **Up to six players**, each on their own controller. Teams from 1 vs 1 up to 3 vs 3, including uneven ones like
-  1 vs 2 or 2 vs 3. An optional Ratio setting gives the smaller team more health.
+  1 vs 2 or 2 vs 3. An optional Ratio setting gives the smaller team more health, in Arcade too.
 - **Hero Clash:** a free-for-all where up to six heroes fight on one big stage, with a zooming camera and, if you
   like, several lives each.
+- **Boss Clash:** one boss with super armor against up to five challengers. The boss can be a player or the computer,
+  up to three times the normal size, and a hyper combo shatters the armor.
 - **Team Play:** two teams, with everyone on screen at once and no tagging.
 - **Simultaneous:** every pair of players fights its own match at the same time, in split screen or across two
   monitors.
-- **Presets:** saved teams you load at character select with one button.
+- **Tournaments:** six fighters, one champion. **Knockout** has an animated bracket and an optional losers bracket;
+  in **Round Robin** everyone fights everyone for points. Run three fights at once or one at a time, with 1 to 3
+  heroes each. The computer plays the empty slots.
+- **Presets:** saved teams, bosses and challengers you load at character select with one button.
 - **Custom stages:** new stages made for the mod, stages from the collection's other games rebuilt for MvC2, and
   your own. **The new stages and their art were created using AI. They are optional:** untick them in the installer
   if you don't want them.
@@ -81,6 +86,9 @@ Download the installer from the mod's official release page (GitHub Releases or 
 4. Start the game from Steam and pick **Party Edition** on the Select Game screen.
 
 <img src="src/editor/guide/installer.jpg" alt="The installer, with a tick box for each optional part" width="500">
+
+When you start the installer it looks for a newer version on GitHub. If there is one, it shows what's new and can
+download it for you.
 
 You can run the installer again at any time to add parts or to uninstall. Your skins, music and settings are never
 touched by an install.
