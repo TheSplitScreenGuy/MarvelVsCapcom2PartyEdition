@@ -53,6 +53,21 @@ Marvel vs. Capcom 2 entry stays exactly as it was.
 </tr>
 </table>
 
+### Boss Clash
+
+One giant boss with super armor against up to five challengers. Land a hyper combo to shatter the armor.
+
+![Five X-Men fighting a giant Sentinel in Boss Clash](docs/images/boss-clash.gif)
+
+### Tournaments
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/knockout.gif" alt="A Knockout tournament: three fights at once, the bracket filling in and the champion"><br><b>Knockout</b></td>
+<td width="50%"><img src="docs/images/round-robin.gif" alt="A Round Robin tournament: three fights at once, the standings and the champion"><br><b>Round Robin</b></td>
+</tr>
+</table>
+
 ### Custom stages
 
 A few of the more than 70 new stages. They were created using AI and are an optional part of the install.
